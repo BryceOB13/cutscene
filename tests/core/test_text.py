@@ -127,7 +127,7 @@ def test_resolve_color(tmp_path: Path) -> None:
 
 
 def test_caption_png_matches_rendered_text(config: Config, tmp_path: Path) -> None:
-    out = tmp_path / "cap.png"
+    out = tmp_path / "out" / "cap.png"
     drawn = render_text(
         "every frame has a receipt",
         PackCaptions(),
@@ -159,7 +159,7 @@ def test_emphasis_pixels_carry_the_accent_color(config: Config, tmp_path: Path) 
         scale=1.0,
         box_width=1000,
         emphasis=["receipt"],
-        out=tmp_path / "em.png",
+        out=tmp_path / "out" / "em.png",
     )
     plain = render_text(
         "a receipt and",
@@ -168,7 +168,7 @@ def test_emphasis_pixels_carry_the_accent_color(config: Config, tmp_path: Path) 
         config=config,
         scale=1.0,
         box_width=1000,
-        out=tmp_path / "plain.png",
+        out=tmp_path / "out" / "plain.png",
     )
     accent = _accent_pixels(with_emphasis.png)
     assert accent.sum() > 200
@@ -187,7 +187,7 @@ def test_text_shrinks_to_fit_the_box(config: Config, tmp_path: Path) -> None:
         config=config,
         scale=1.0,
         box_width=200,
-        out=tmp_path / "small.png",
+        out=tmp_path / "out" / "small.png",
     )
     assert drawn.shrunk
     assert drawn.width - 2 * drawn.inset_x <= 200
@@ -203,7 +203,7 @@ def test_same_inputs_same_bytes_and_cache(config: Config, tmp_path: Path) -> Non
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "1.png",
+        out=tmp_path / "out" / "1.png",
     )
     second = render_text(
         "Same bytes",
@@ -212,10 +212,10 @@ def test_same_inputs_same_bytes_and_cache(config: Config, tmp_path: Path) -> Non
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "2.png",
+        out=tmp_path / "out" / "2.png",
     )
     assert first.sha256 == second.sha256
-    assert (tmp_path / "1.png").read_bytes() == (tmp_path / "2.png").read_bytes()
+    assert (tmp_path / "out" / "1.png").read_bytes() == (tmp_path / "out" / "2.png").read_bytes()
     cached = list((config.cache_dir / "text").glob("*.png"))
     assert len(cached) == 1 and len(cached[0].stem) == 16
 
@@ -229,7 +229,7 @@ def test_characters_without_a_glyph_are_reported(config: Config, tmp_path: Path)
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "accented.png",
+        out=tmp_path / "out" / "accented.png",
     )
     assert accented.missing_glyphs == ["é"]
     assert accented.lines == ["Café for josé"]
@@ -240,7 +240,7 @@ def test_characters_without_a_glyph_are_reported(config: Config, tmp_path: Path)
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "dash.png",
+        out=tmp_path / "out" / "dash.png",
     )
     hyphen = render_text(
         "one - two",
@@ -249,7 +249,7 @@ def test_characters_without_a_glyph_are_reported(config: Config, tmp_path: Path)
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "hyphen.png",
+        out=tmp_path / "out" / "hyphen.png",
     )
     assert dashed.missing_glyphs == []
     assert dashed.lines == ["One — two"]
@@ -261,7 +261,7 @@ def test_characters_without_a_glyph_are_reported(config: Config, tmp_path: Path)
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "ascii.png",
+        out=tmp_path / "out" / "ascii.png",
     )
     assert plain.missing_glyphs == []
     again = render_text(
@@ -271,7 +271,7 @@ def test_characters_without_a_glyph_are_reported(config: Config, tmp_path: Path)
         config=config,
         scale=0.5,
         box_width=500,
-        out=tmp_path / "accented2.png",
+        out=tmp_path / "out" / "accented2.png",
     )
     assert again.missing_glyphs == ["é"]
 
@@ -292,7 +292,9 @@ def test_fill_template_escapes_values() -> None:
 def test_render_card_plain(config: Config, tmp_path: Path) -> None:
     timeline = Timeline(fps="30/1", width=360, height=640, background="#101418")
     card = CardSegment(id="end", kind="card", duration=1.0, text="Seven looks. One beat.")
-    out = render_card(card, timeline=timeline, pack=None, config=config, out=tmp_path / "c.png")
+    out = render_card(
+        card, timeline=timeline, pack=None, config=config, out=tmp_path / "out" / "c.png"
+    )
     with Image.open(out) as png:
         assert png.size == (360, 640)
         rgb = np.asarray(png.convert("RGB")).astype(int)
@@ -305,7 +307,9 @@ def test_render_card_uses_pack_colors(config: Config, tmp_path: Path) -> None:
     pack = write_pack(tmp_path / "pack")
     timeline = Timeline(fps="30/1", width=360, height=640, background="#101418")
     card = CardSegment(id="end", kind="card", duration=1.0, text="Hi", sub="there")
-    out = render_card(card, timeline=timeline, pack=pack, config=config, out=tmp_path / "c.png")
+    out = render_card(
+        card, timeline=timeline, pack=pack, config=config, out=tmp_path / "out" / "c.png"
+    )
     rgb = np.asarray(Image.open(out).convert("RGB"))
     assert tuple(rgb[0, 0]) == (0, 0, 0)
 
@@ -323,7 +327,7 @@ def test_template_without_chrome_is_unavailable(
             {"text": "x"},
             width=100,
             height=100,
-            out=tmp_path / "t.png",
+            out=tmp_path / "out" / "t.png",
             config=config,
         )
     assert getattr(info.value, "feature", None) == "chrome"
@@ -346,7 +350,7 @@ def test_render_html_fills_and_escapes(config: Config, tmp_path: Path) -> None:
         },
         width=240,
         height=160,
-        out=tmp_path / "card.png",
+        out=tmp_path / "out" / "card.png",
         config=config,
     )
     with Image.open(out) as png:
@@ -377,7 +381,7 @@ def test_render_card_from_the_example_pack_template(config: Config, tmp_path: Pa
         },
         width=360,
         height=640,
-        out=tmp_path / "card.png",
+        out=tmp_path / "out" / "card.png",
         config=config,
         transparent=False,
     )
@@ -400,7 +404,7 @@ def test_template_caption_style_draws_through_chrome(config: Config, tmp_path: P
         scale=1.0,
         box_width=600,
         emphasis=["receipt"],
-        out=tmp_path / "tpl.png",
+        out=tmp_path / "out" / "tpl.png",
     )
     assert drawn.renderer == "chrome"
     with Image.open(drawn.png) as png:
@@ -446,7 +450,7 @@ def test_render_html_runs_no_script_and_fetches_nothing(config: Config, tmp_path
             {"text": "<script>document.body.style.background='#ff0000'</script>"},
             width=120,
             height=80,
-            out=tmp_path / "hostile.png",
+            out=tmp_path / "out" / "hostile.png",
             config=config,
             transparent=False,
         )

@@ -17,6 +17,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from cutscene.core import _files
 from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
 from cutscene.core.render import _seams
@@ -29,13 +30,9 @@ if TYPE_CHECKING:
 __all__ = ["decoded_digest", "file_sha256", "stream_facts", "verify_outputs"]
 
 
-def file_sha256(path: Path) -> str:
-    """sha256 of a file, read in 1 MB blocks."""
-    h = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
+def file_sha256(path: Path, *, config: Config | None = None) -> str:
+    """sha256 of a file, read in 1 MB blocks; through the read roots when ``config`` is given."""
+    return _files.sha256_of(Path(path), config=config)
 
 
 def stream_facts(path: Path) -> dict[str, Any]:
@@ -102,6 +99,7 @@ def verify_outputs(
         lufs = peak = None
         rate = e.format_fps(fps)
         try:
+            config.recheck(path)
             facts = stream_facts(path)
             video = facts.get("video")
             if video is None:
@@ -148,7 +146,7 @@ def verify_outputs(
             RenditionOutput(
                 rendition=planned.id,
                 path=config.display_path(path),
-                sha256=file_sha256(path) if path.exists() else "0" * 64,
+                sha256=file_sha256(path, config=config) if path.exists() else "0" * 64,
                 size_bytes=size,
                 width=width or planned.width,
                 height=height or planned.height,

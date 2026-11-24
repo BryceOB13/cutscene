@@ -31,6 +31,7 @@ from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
 from cutscene.core import synth
 from cutscene.errors import Contradiction, InvalidInput, Refused
+from cutscene.safefs import WriteLog
 from cutscene.schemas.audio import BeatGrid, LoudnessReport
 from cutscene.schemas.media import AudioInfo, MediaInfo, VideoInfo
 from cutscene.schemas.pack import Pack, PackBundle, resolve_asset
@@ -399,9 +400,9 @@ def _fake_render_audio(
     out_dir: Path,
     cutaways: Any = (),
     draft: bool = False,
+    log: WriteLog | None = None,
 ) -> AudioResult:
-    stems = out_dir / "stems"
-    stems.mkdir(parents=True, exist_ok=True)
+    stems = config.make_dirs(Path(out_dir) / "stems", log=log)
     mix = stems / "mix.wav"
     samples = round(plan.total_frames * 48000 / Fraction(plan.fps))
     seconds = samples / 48000
@@ -416,9 +417,9 @@ def _fake_render_audio(
         "-c:a",
         "pcm_s16le",
         "-y",
-        str(mix),
     ]
-    ff.run_ffmpeg(args)
+    with config.staged_output(mix, log=log) as temp:
+        ff.run_ffmpeg([*args, str(temp)])
     return AudioResult(
         mix=str(mix),
         duration_s=seconds,

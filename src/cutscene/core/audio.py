@@ -69,12 +69,9 @@ returned fewer samples than the timeline needs).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
-import os
 import re
-import shutil
 import struct
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -85,10 +82,12 @@ from typing import Any, Literal
 import numpy as np
 import numpy.typing as npt
 
-from cutscene import errors
+from cutscene import errors, safefs
 from cutscene.config import Config
+from cutscene.core import _files
 from cutscene.core import edl as E
 from cutscene.core import ffmpeg as ff
+from cutscene.safefs import WriteLog
 from cutscene.schemas.base import pointer
 from cutscene.schemas.media import MediaInfo
 from cutscene.schemas.pack import PackBundle, resolve_asset
@@ -184,6 +183,7 @@ def render_audio(
     out_dir: Path,
     cutaways: Sequence[PlacedCutaway] = (),
     draft: bool = False,
+    log: WriteLog | None = None,
 ) -> AudioResult:
     """Mix and master the edit's sound and write the stems and the mix into ``out_dir/stems/``.
 
@@ -196,7 +196,12 @@ def render_audio(
     graph takes seconds next to the picture, and a draft whose audio differed
     from the final's would make the draft's checks say nothing about the final.
 
-    Work files go to ``work_dir/audio`` and are deleted when the mix is done.
+    Work files go to a fresh folder named ``audio-<16 hex>`` inside
+    ``work_dir`` and are deleted when the mix is done, whether it succeeds or
+    not. Every file is written by temporary file and rename, never through a
+    link, and ``stems`` is refused when it is a link out of the output root.
+    The stems are recorded in ``log`` (a fresh one when none is given), so the
+    renderer's manifest lists them.
     Raises :class:`cutscene.errors.InvalidInput` for an anchor that does not
     resolve, ``ToolError(code="loudnorm_not_linear")`` when the second loudness
     pass is not linear, ``ToolError(code="master_unreachable")`` when
@@ -213,13 +218,32 @@ def render_audio(
         )
     for name in ("aresample", "loudnorm", "alimiter"):
         ff.require(name)
+    log = log if log is not None else WriteLog()
     out_real = config.resolve_write(out_dir)
-    stems_dir = out_real / "stems"
-    stems_dir.mkdir(parents=True, exist_ok=True)
-    work = Path(work_dir) / "audio"
-    work.mkdir(parents=True, exist_ok=True)
+    stems_dir = config.make_dirs(out_real / "stems", log=log)
+    work = safefs.make_fresh_dir(config.make_dirs(work_dir, log=log), "audio", log)
+    try:
+        return _render_audio(edl, plan, config, pack, media, cutaways, fps, n, work, stems_dir, log)
+    finally:
+        config.remove_tree(work, log)
 
-    job = _Job(edl=edl, plan=plan, config=config, pack=pack, media=media, fps=fps, n=n, work=work)
+
+def _render_audio(
+    edl: E.Edl,
+    plan: RenderPlan,
+    config: Config,
+    pack: PackBundle | None,
+    media: Mapping[str, MediaInfo],
+    cutaways: Sequence[PlacedCutaway],
+    fps: Fraction,
+    n: int,
+    work: Path,
+    stems_dir: Path,
+    log: WriteLog,
+) -> AudioResult:
+    job = _Job(
+        edl=edl, plan=plan, config=config, pack=pack, media=media, fps=fps, n=n, work=work, log=log
+    )
     job.check_anchors()
     voice = job.voice_bus()
     ambience = job.ambience_bus(cutaways)
@@ -238,23 +262,23 @@ def render_audio(
     ]
     for bus_name, samples in buses:
         path = stems_dir / f"{bus_name}.wav"
-        _write_wav_f32(path, samples)
+        config.write_bytes(path, _wav_f32(samples), log=log)
         stems.append(
             StemOutput(
                 bus=bus_name,
                 path=str(path),
-                sha256=_sha256(path),
+                sha256=_files.sha256_of(path, config=config),
                 duration_s=n / SAMPLE_RATE,
                 silent=not bool(np.any(samples)),
             )
         )
     mix_path = stems_dir / "mix.wav"
-    _write_wav_s24(mix_path, mastered.samples)
+    config.write_bytes(mix_path, _wav_s24(mastered.samples), log=log)
     stems.append(
         StemOutput(
             bus="mix",
             path=str(mix_path),
-            sha256=_sha256(mix_path),
+            sha256=_files.sha256_of(mix_path, config=config),
             duration_s=n / SAMPLE_RATE,
             silent=not bool(np.any(mastered.samples)),
         )
@@ -262,7 +286,7 @@ def render_audio(
 
     from cutscene.core.loudness import measure_loudness
 
-    loudness = measure_loudness(mix_path)
+    loudness = measure_loudness(config.recheck(mix_path))
     warnings = job.warnings + mastered.warnings
     if job.crests_rebuilt:
         warnings.append(
@@ -277,7 +301,6 @@ def render_audio(
         warnings.append(
             f"the mix's true peak is {loudness.true_peak_db:.2f} dBTP, above the {target.true_peak_db:.1f} dBTP ceiling"
         )
-    shutil.rmtree(work, ignore_errors=True)
     return AudioResult(
         mix=str(mix_path),
         sample_rate=SAMPLE_RATE,
@@ -364,6 +387,7 @@ class _Job:
         fps: Fraction,
         n: int,
         work: Path,
+        log: WriteLog,
     ) -> None:
         self.edl = edl
         self.plan = plan
@@ -373,6 +397,7 @@ class _Job:
         self.fps = fps
         self.n = n
         self.work = work
+        self.log = log
         self.lay = E.layout(edl)
         self.warnings: list[str] = []
         self.has_voice = False
@@ -392,6 +417,16 @@ class _Job:
     def _tmp(self, stem: str) -> Path:
         self._counter += 1
         return self.work / f"{self._counter:04d}_{stem}.wav"
+
+    def _write_tmp(self, stem: str, x: FloatArray) -> Path:
+        """Write ``x`` as a float WAV in this run's work folder and return its path."""
+        path = self._tmp(stem)
+        self.config.write_bytes(path, _wav_f32(x), overwrite=False, log=self.log)
+        return self.config.recheck(path)
+
+    def _drop(self, path: Path) -> None:
+        """Delete a work file this run wrote."""
+        self.config.remove(path, self.log)
 
     def frame_sample(self, frame: int) -> int:
         return round(Fraction(frame) * SAMPLE_RATE / self.fps)
@@ -639,10 +674,9 @@ class _Job:
             return mono
         out = mono.astype(np.float64)
         for _ in range(_CREST_PASSES):
-            path = self._tmp("crests")
-            _write_wav_f32(path, out[:, None].astype(np.float32))
+            path = self._write_tmp("crests", out[:, None].astype(np.float32))
             runs = flat_top_runs(path)
-            path.unlink(missing_ok=True)
+            self._drop(path)
             if not runs:
                 break
             for run in runs:
@@ -1181,8 +1215,7 @@ class _Job:
         Without ``peak`` the true peak is not measured (it needs 4x
         oversampling) and the sample peak stands in for it.
         """
-        src = self._tmp("ebur128")
-        _write_wav_f32(src, x)
+        src = self._write_tmp("ebur128", x)
         res = ff.run_ffmpeg(
             [
                 "-filter_threads",
@@ -1198,7 +1231,7 @@ class _Job:
             quiet=False,
             timeout_s=_timeout(len(x)),
         )
-        src.unlink(missing_ok=True)
+        self._drop(src)
         text = res.stderr[res.stderr.rfind("Summary:") :]
         i_match = re.search(r"\bI:\s+(-?[0-9.]+|-inf)\s+LUFS", text)
         tp_match = re.search(r"True peak:\s+Peak:\s+(-?[0-9.]+|-inf)", text)
@@ -1211,8 +1244,7 @@ class _Job:
     def _second_pass(
         self, x: FloatArray, m: _Loud, target_i: float, tp: float, lra_target: float
     ) -> tuple[FloatArray, _Loud]:
-        src = self._tmp("master_in")
-        _write_wav_f32(src, x)
+        src = self._write_tmp("master_in", x)
         chain = (
             f"loudnorm=I={target_i:g}:TP={tp:.2f}:LRA={lra_target:.2f}"
             f":measured_I={m.i:.2f}:measured_TP={m.tp:.2f}:measured_LRA={max(m.lra, 0.1):.2f}"
@@ -1238,7 +1270,7 @@ class _Job:
             quiet=False,
             timeout_s=_timeout(len(x)),
         )
-        src.unlink(missing_ok=True)
+        self._drop(src)
         out = _frombuf(res.stdout)
         if len(out) < len(x):
             raise errors.ToolError(
@@ -1250,8 +1282,7 @@ class _Job:
     # ------------------------------------------------------------ ffmpeg plumbing
 
     def _measure(self, x: FloatArray, *, target: float = -23.0, tp: float = -1.0) -> _Loud:
-        src = self._tmp("measure")
-        _write_wav_f32(src, x)
+        src = self._write_tmp("measure", x)
         res = ff.run_ffmpeg(
             [
                 "-filter_threads",
@@ -1267,7 +1298,7 @@ class _Job:
             quiet=False,
             timeout_s=_timeout(len(x)),
         )
-        src.unlink(missing_ok=True)
+        self._drop(src)
         return _parse_loudnorm(res.stderr)
 
     def _filter(
@@ -1280,16 +1311,14 @@ class _Job:
         thousand samples early at end of stream, and the output is cut back
         to the input's length.
         """
-        src = self._tmp(stem)
-        _write_wav_f32(src, x)
+        src = self._write_tmp(stem, x)
         pad = SAMPLE_RATE
         args = ["-filter_threads", "1", "-i", str(src)]
         side: Path | None = None
         if key is None:
             graph = f"[0:a]apad=pad_len={pad},{chain}[o]"
         else:
-            side = self._tmp(stem + "_key")
-            _write_wav_f32(side, key)
+            side = self._write_tmp(stem + "_key", key)
             args += ["-i", str(side)]
             graph = f"[0:a]apad=pad_len={pad}[m];[1:a]apad=pad_len={2 * pad}[k];[m][k]{chain}[o]"
         args += [
@@ -1306,9 +1335,9 @@ class _Job:
             "pipe:1",
         ]
         res = ff.run_ffmpeg(args, timeout_s=_timeout(len(x)))
-        src.unlink(missing_ok=True)
+        self._drop(src)
         if side is not None:
-            side.unlink(missing_ok=True)
+            self._drop(side)
         out = _frombuf(res.stdout)
         if len(out) < len(x):
             raise errors.ToolError(
@@ -1821,8 +1850,8 @@ def _parse_loudnorm(stderr: str) -> _Loud:
 # ---------------------------------------------------------------- WAV files
 
 
-def _write_wav_f32(path: Path, x: FloatArray) -> None:
-    """Write a 32-bit float WAV (format 3, with a fact chunk) at 48 kHz with ``x.shape[1]`` channels, atomically."""
+def _wav_f32(x: FloatArray) -> bytes:
+    """A 32-bit float WAV (format 3, with a fact chunk) at 48 kHz with ``x.shape[1]`` channels."""
     data = np.ascontiguousarray(x, dtype="<f4").tobytes()
     channels = x.shape[1]
     header = b"RIFF" + struct.pack("<I", 4 + 26 + 12 + 8 + len(data)) + b"WAVE"
@@ -1831,11 +1860,11 @@ def _write_wav_f32(path: Path, x: FloatArray) -> None:
     )
     header += b"fact" + struct.pack("<II", 4, x.shape[0])
     header += b"data" + struct.pack("<I", len(data))
-    _atomic_write(path, header + data)
+    return header + data
 
 
-def _write_wav_s24(path: Path, x: FloatArray) -> None:
-    """Write 24-bit PCM stereo WAV at 48 kHz, atomically. Samples are rounded, not dithered."""
+def _wav_s24(x: FloatArray) -> bytes:
+    """24-bit PCM stereo WAV at 48 kHz. Samples are rounded, not dithered."""
     scaled = np.clip(np.round(x.astype(np.float64) * 8388607.0), -8388608, 8388607).astype("<i4")
     raw = scaled.reshape(-1).view(np.uint8).reshape(-1, 4)[:, :3]
     data = np.ascontiguousarray(raw).tobytes()
@@ -1845,18 +1874,4 @@ def _write_wav_s24(path: Path, x: FloatArray) -> None:
         "<IHHIIHH", 16, 1, channels, SAMPLE_RATE, SAMPLE_RATE * channels * 3, channels * 3, 24
     )
     header += b"data" + struct.pack("<I", len(data))
-    _atomic_write(path, header + data)
-
-
-def _atomic_write(path: Path, payload: bytes) -> None:
-    tmp = path.with_name(path.name + ".part")
-    tmp.write_bytes(payload)
-    os.replace(tmp, path)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return header + data

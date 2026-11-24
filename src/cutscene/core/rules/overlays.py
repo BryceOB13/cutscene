@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 
+from cutscene.core import _files
 from cutscene.core.edl import (
     ClipOverlay,
     ImageOverlay,
@@ -28,6 +29,7 @@ from cutscene.core.edl import (
 from cutscene.core.rules.base import LINE_HEIGHT, RuleContext, fmt_s
 from cutscene.core.rules.captions import style_for
 from cutscene.core.rules.sources import DEFAULT_MIN_REAL_FPS
+from cutscene.errors import CutsceneError
 from cutscene.schemas.base import pointer
 
 __all__ = ["run"]
@@ -42,9 +44,14 @@ def _image_size(ctx: RuleContext, i: int) -> tuple[int, int] | None:
     try:
         from PIL import Image
 
-        with Image.open(real) as img:
+        with (
+            # Already resolved by the asset rules (roots or the pack's folder); opened without
+            # following a link at the name.
+            _files.open_read(real, config=None) as handle,
+            Image.open(handle) as img,
+        ):
             return int(img.width), int(img.height)
-    except (OSError, ValueError):
+    except (OSError, ValueError, CutsceneError):
         return None
 
 

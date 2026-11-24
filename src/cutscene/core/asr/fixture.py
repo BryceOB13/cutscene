@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from cutscene.config import Config
+from cutscene.core import _files
 from cutscene.core.asr.common import segments_from_dicts
-from cutscene.errors import NotFound
+from cutscene.errors import CutsceneError, NotFound
 from cutscene.schemas.transcript import EngineStatus, TranscriptSegment
 
 __all__ = ["FixtureEngine", "find_fixture"]
@@ -59,9 +60,13 @@ def find_fixture(media: Path, config: Config) -> tuple[Path, Mapping[str, Any]] 
         except ValueError:
             continue
         for candidate in sorted(folder.glob(FIXTURE_GLOB)):
+            # A fixture name that leads out of the read roots (a link) is skipped, never read.
+            real_candidate = _files.readable(candidate, config)
+            if real_candidate is None:
+                continue
             try:
-                doc = json.loads(candidate.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                doc = json.loads(config.read_text(real_candidate))
+            except (OSError, CutsceneError, UnicodeDecodeError, json.JSONDecodeError):
                 continue
             if not isinstance(doc, Mapping):
                 continue

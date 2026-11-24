@@ -39,7 +39,7 @@ def test_the_same_cue_lands_at_the_mapped_position(config: Config, tmp_path: Pat
     centers = {}
     for planned in plan.renditions:
         graphics = caption_graphics(
-            edl, plan, planned, config=config, pack=None, work_dir=tmp_path / "work"
+            edl, plan, planned, config=config, pack=None, work_dir=tmp_path / "out" / "work"
         )
         assert len(graphics) == 4
         gmap = graphics_map(edl.timeline, edl.rendition(planned.id))
@@ -60,7 +60,7 @@ def test_caption_frames_text_and_lines(config: Config, tmp_path: Path) -> None:
     edl = load_example("talking_head")
     plan = make_plan(edl)
     graphics = caption_graphics(
-        edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path
+        edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path / "out"
     )
     assert [(g.start_frame, g.end_frame) for g in graphics] == [
         (0, 30),
@@ -82,7 +82,7 @@ def test_draft_halves_size_and_position(config: Config, tmp_path: Path) -> None:
         make_plan(edl).renditions[0],
         config=config,
         pack=None,
-        work_dir=tmp_path / "final",
+        work_dir=tmp_path / "out" / "final",
     )
     draft_plan = make_plan(edl, draft=True)
     draft = caption_graphics(
@@ -91,7 +91,7 @@ def test_draft_halves_size_and_position(config: Config, tmp_path: Path) -> None:
         draft_plan.renditions[0],
         config=config,
         pack=None,
-        work_dir=tmp_path / "draft",
+        work_dir=tmp_path / "out" / "draft",
     )
     for full, half in zip(final, draft, strict=True):
         assert abs((half.y + half.h / 2) - (full.y + full.h / 2) / 2) <= 1.0
@@ -104,7 +104,7 @@ def test_pack_style_scales_with_the_canvas(config: Config, tmp_path: Path) -> No
     edl = load_example("talking_head_pack")
     plan = make_plan(edl)
     graphics, warnings = place_captions(
-        edl, plan, plan.renditions[0], config=config, pack=pack, work_dir=tmp_path / "w"
+        edl, plan, plan.renditions[0], config=config, pack=pack, work_dir=tmp_path / "out" / "w"
     )
     assert warnings == []
     assert len(graphics) == 4
@@ -118,13 +118,20 @@ def test_burn_in_off_gives_no_graphics(config: Config, tmp_path: Path) -> None:
     edl = edl.model_copy(update={"captions": edl.captions.model_copy(update={"burn_in": False})})
     plan = make_plan(edl)
     assert (
-        caption_graphics(edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path)
+        caption_graphics(
+            edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path / "out"
+        )
         == []
     )
     no_captions = edl.model_copy(update={"captions": None})
     assert (
         caption_graphics(
-            no_captions, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path
+            no_captions,
+            plan,
+            plan.renditions[0],
+            config=config,
+            pack=None,
+            work_dir=tmp_path / "out",
         )
         == []
     )
@@ -139,7 +146,7 @@ def test_a_cue_too_short_for_a_frame_is_left_out_with_a_warning(
     edl = edl.model_copy(update={"captions": edl.captions.model_copy(update={"cues": cues})})
     plan = make_plan(edl)
     graphics, warnings = place_captions(
-        edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path
+        edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path / "out"
     )
     assert len(graphics) == 4
     assert any("caption 4" in w and "no output frame" in w for w in warnings)
@@ -152,7 +159,7 @@ def test_a_caption_the_font_cannot_draw_warns(config: Config, tmp_path: Path) ->
     edl = edl.model_copy(update={"captions": edl.captions.model_copy(update={"cues": [cue]})})
     plan = make_plan(edl)
     graphics, warnings = place_captions(
-        edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path / "w"
+        edl, plan, plan.renditions[0], config=config, pack=None, work_dir=tmp_path / "out" / "w"
     )
     assert len(graphics) == 1
     assert len(warnings) == 1

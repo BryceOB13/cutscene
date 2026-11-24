@@ -140,7 +140,7 @@ def _document(edl: str | Mapping[str, Any] | Edl, config: Config) -> tuple[Any, 
         path = config.resolve_read(edl, kind="file")
         name = config.display_path(path)
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = config.read_text(path)
         except UnicodeDecodeError as exc:
             return None, Issue(
                 path="",
@@ -507,7 +507,7 @@ def compact_output(report: ValidationReport, config: Config) -> ValidateEdlOutpu
     if len(issues) > ISSUE_LIMIT:
         text = report.to_json()
         path = config.cache_path("validate", cache_key(text, MODULE_CACHE_VERSION), ".json")
-        path.write_text(text + "\n", encoding="utf-8")
+        config.write_text(path, text + "\n")
         detail = config.display_path(path)
     return ValidateEdlOutput(
         ok=report.ok,

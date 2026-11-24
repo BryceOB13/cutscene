@@ -195,7 +195,8 @@ def test_slow_kicks_do_not_read_at_double_tempo(config: Config, tmp_path: Path) 
         seg = np.arange(min(len(y) - a, int(0.08 * sr))) / sr
         amp = 0.9 if i % 4 == 0 else 0.5
         y[a : a + len(seg)] += amp * np.exp(-seg / 0.02) * np.sin(2 * np.pi * 80 * seg)
-    path = tmp_path / "slow_kicks.wav"
+    (tmp_path / "out").mkdir()
+    path = tmp_path / "out" / "slow_kicks.wav"
     ff.run_ffmpeg(
         ["-y", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0", str(path)],
         stdin=y.astype(np.float32).tobytes(),

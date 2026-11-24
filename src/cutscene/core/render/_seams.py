@@ -20,6 +20,7 @@ from cutscene.errors import Unavailable
 if TYPE_CHECKING:
     from cutscene.config import Config
     from cutscene.core.edl import CardSegment, Edl, Look, Timeline
+    from cutscene.safefs import WriteLog
     from cutscene.schemas.audio import BeatGrid, LoudnessReport
     from cutscene.schemas.media import MediaInfo
     from cutscene.schemas.pack import PackBundle
@@ -162,8 +163,9 @@ def render_audio(
     out_dir: Path,
     cutaways: list[PlacedCutaway],
     draft: bool,
+    log: WriteLog | None = None,
 ) -> AudioResult:
-    """M7: the whole audio graph, mastered, with its stems."""
+    """M7: the whole audio graph, mastered, with its stems (recorded in ``log``)."""
     fn = _attr("cutscene.core.audio", "render_audio")
     return cast(
         "AudioResult",
@@ -177,6 +179,7 @@ def render_audio(
             out_dir=out_dir,
             cutaways=cutaways,
             draft=draft,
+            log=log,
         ),
     )
 

@@ -59,7 +59,7 @@ def test_talking_head_pack_layers(config: Config, tmp_path: Path, synth_set: Any
             config=config,
             pack=pack,
             media=media,
-            work_dir=tmp_path / "work",
+            work_dir=tmp_path / "out" / "work",
         )
         assert layers.rendition == planned.id
         roles = [g.role for g in layers.graphics]
@@ -97,7 +97,7 @@ def test_talking_head_pack_layers(config: Config, tmp_path: Path, synth_set: Any
         config=config,
         pack=pack,
         media=media,
-        work_dir=tmp_path / "w9",
+        work_dir=tmp_path / "out" / "w9",
     )
     four = build_layers(
         edl,
@@ -106,7 +106,7 @@ def test_talking_head_pack_layers(config: Config, tmp_path: Path, synth_set: Any
         config=config,
         pack=pack,
         media=media,
-        work_dir=tmp_path / "w4",
+        work_dir=tmp_path / "out" / "w4",
     )
     # The 4x5 rendition shows master rows 95 to 545: everything moves up by 95 pixels.
     assert nine.graphics[0].x == four.graphics[0].x == 20
@@ -126,7 +126,7 @@ def test_text_overlay_with_beat_anchors(config: Config, tmp_path: Path, synth_se
         config=config,
         pack=None,
         media=_media(synth_set),
-        work_dir=tmp_path,
+        work_dir=tmp_path / "out",
     )
     (title,) = layers.graphics
     assert title.role == "text" and title.text == "Seven looks"
@@ -149,7 +149,7 @@ def test_beat_anchor_without_beats_names_the_pointer(
             config=config,
             pack=None,
             media=_media(synth_set),
-            work_dir=tmp_path,
+            work_dir=tmp_path / "out",
         )
     assert info.value.details["path"] == "/overlays/0/from"
 
@@ -167,12 +167,24 @@ def test_image_keeps_its_shape_and_its_own_size(config: Config, tmp_path: Path) 
     edl = _with_overlays(edl, [by_height, natural, stretched])
     plan = make_plan(edl)
     layers = build_layers(
-        edl, plan, plan.renditions[0], config=config, pack=pack, media={}, work_dir=tmp_path / "w"
+        edl,
+        plan,
+        plan.renditions[0],
+        config=config,
+        pack=pack,
+        media={},
+        work_dir=tmp_path / "out" / "w",
     )
     assert [(g.w, g.h) for g in layers.graphics] == [(90, 30), (180, 60), (50, 50)]
     draft = make_plan(edl, draft=True)
     small = build_layers(
-        edl, draft, draft.renditions[0], config=config, pack=pack, media={}, work_dir=tmp_path / "d"
+        edl,
+        draft,
+        draft.renditions[0],
+        config=config,
+        pack=pack,
+        media={},
+        work_dir=tmp_path / "out" / "d",
     )
     assert [(g.x, g.y, g.w, g.h) for g in small.graphics][0] == (5, 5, 45, 15)
 
@@ -184,7 +196,7 @@ def test_empty_and_offscreen_overlays_warn(config: Config, tmp_path: Path) -> No
     edl = _with_overlays(edl, [empty, offscreen])
     plan = make_plan(edl)
     layers = build_layers(
-        edl, plan, plan.renditions[0], config=config, pack=None, media={}, work_dir=tmp_path
+        edl, plan, plan.renditions[0], config=config, pack=None, media={}, work_dir=tmp_path / "out"
     )
     assert [g.ref for g in layers.graphics] == ["/overlays/1"]
     assert any("/overlays/0" in w and "no output frame" in w for w in layers.warnings)
@@ -196,7 +208,13 @@ def test_cutaway_needs_its_source_facts(config: Config, tmp_path: Path) -> None:
     plan = make_plan(edl)
     with pytest.raises(NotFound) as info:
         build_layers(
-            edl, plan, plan.renditions[0], config=config, pack=None, media={}, work_dir=tmp_path
+            edl,
+            plan,
+            plan.renditions[0],
+            config=config,
+            pack=None,
+            media={},
+            work_dir=tmp_path / "out",
         )
     assert info.value.details["path"] == "/overlays/0/source"
 
@@ -216,7 +234,7 @@ def test_cutaway_without_crop_fills_its_shape(
         config=config,
         pack=None,
         media=_media(synth_set),
-        work_dir=tmp_path,
+        work_dir=tmp_path / "out",
     )
     (cut,) = layers.cutaways
     assert (cut.w, cut.h) == (180, 180)

@@ -190,7 +190,7 @@ def place_captions(
     box_width = max(1, round((room_right - room_left) * geo.out_scale))
     text_scale = factor * geo.out_scale
 
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = config.make_dirs(work_dir)
     graphics: list[PlacedGraphic] = []
     warnings: list[str] = []
     session = chrome_session(config, work_dir) if style.template else contextlib.nullcontext()

@@ -49,6 +49,7 @@ from typing import Any, cast
 import numpy as np
 
 from cutscene.config import Config, cache_key
+from cutscene.core import _files
 from cutscene.core import edl as edlmod
 from cutscene.core import ffmpeg as ff
 from cutscene.core.asr import ENGINES, RECOGNIZERS, AsrEngine, default_engine_name, pick_engine
@@ -61,10 +62,12 @@ from cutscene.core.asr.common import (
 )
 from cutscene.errors import (
     Cancelled,
+    CutsceneError,
     InvalidInput,
     NotFound,
     ToolError,
 )
+from cutscene.safefs import short_path
 from cutscene.schemas.tools import LINE_LIMIT, TranscribeInput, TranscribeOutput
 from cutscene.schemas.transcript import (
     KNOWN_HALLUCINATIONS,
@@ -671,16 +674,15 @@ def _pointer_path(config: Config, fp: tuple[str, int, int]) -> Path:
     return config.cache_path("transcribe", cache_key(fp, "latest", CACHE_VERSION), ".latest")
 
 
-def _write_text(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+def _write_text(config: Config, path: Path, text: str) -> None:
+    """Write a cache file by unguessable temporary file and rename; a link at the name is refused."""
+    config.write_text(path, text)
 
 
-def _read_cached(path: Path, meta: Mapping[str, Any]) -> Transcript | None:
+def _read_cached(config: Config, path: Path, meta: Mapping[str, Any]) -> Transcript | None:
     try:
-        t = Transcript.from_json(path.read_bytes())
-    except (OSError, ValueError):
+        t = Transcript.from_json(config.read_bytes(path))
+    except (OSError, ValueError, CutsceneError):
         return None
     if t.extra.get("cache") != dict(meta):
         return None
@@ -695,16 +697,13 @@ def cached_transcript(path: Path, config: Config) -> Transcript | None:
     file's current real path, size and modification time.
     """
     try:
-        given = Path(path).expanduser()
-        if not given.is_absolute():
-            given = config.base_dir / given
-        real = given.resolve()
+        real = config.resolve_read(path, kind="file")
         fp = _fingerprint(real)
         pointer = _pointer_path(config, fp)
-        key = pointer.read_text(encoding="utf-8").strip()
+        key = config.read_text(pointer).strip()
         entry = config.cache_path("transcribe", key, ".json")
-        t = Transcript.from_json(entry.read_bytes())
-    except (OSError, ValueError):
+        t = Transcript.from_json(config.read_bytes(entry))
+    except (OSError, ValueError, CutsceneError):
         return None
     meta = t.extra.get("cache")
     if (
@@ -715,19 +714,26 @@ def cached_transcript(path: Path, config: Config) -> Transcript | None:
     return t.model_copy(update={"source": config.display_path(real)})
 
 
-def load_transcript(path: Path) -> Transcript:
+def load_transcript(path: Path, *, config: Config | None = None) -> Transcript:
     """Read a ``transcript/1`` file, or a fixture file in the generated set's format.
 
-    Raises :class:`NotFound` when the file is missing and :class:`InvalidInput`
-    when it is neither format.
+    With ``config`` the file must be inside the read roots; it is opened
+    without following a link. Raises :class:`NotFound` when the file is
+    missing and :class:`InvalidInput` when it is neither format.
     """
     p = Path(path)
     try:
-        raw = p.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise NotFound(f"{p} does not exist", fix="pass the path of a transcript/1 file") from None
+        raw = _files.read_text(p, config=config)
+    except NotFound:
+        raise NotFound(
+            f"{short_path(str(p))} does not exist", fix="pass the path of a transcript/1 file"
+        ) from None
+    except UnicodeDecodeError as exc:
+        raise InvalidInput(
+            f"{p.name} is not UTF-8 text: {exc}", fix="pass a transcript/1 file"
+        ) from None
     except OSError as exc:
-        raise ToolError(f"cannot read {p}: {exc}", code="io_error") from None
+        raise ToolError(f"cannot read {short_path(str(p))}: {exc}", code="io_error") from None
     try:
         doc = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -802,13 +808,13 @@ def _transcribe(
     meta = _cache_meta(fp, chosen.name, model_name, lang)
     entry = config.cache_path("transcribe", _entry_key(meta), ".json")
     display = config.display_path(real)
-    if use_cache and entry.is_file():
-        hit = _read_cached(entry, meta)
+    if use_cache:
+        hit = _read_cached(config, entry, meta)
         if hit is not None:
-            _write_text(_pointer_path(config, fp), entry.stem + "\n")
+            _write_text(config, _pointer_path(config, fp), entry.stem + "\n")
             return hit.model_copy(update={"source": display}), True, entry
 
-    state = _audio_state(real)
+    state = _audio_state(config.recheck(real))
     if state is None:
         raise InvalidInput(
             f"{display} is not a media file ffprobe can read",
@@ -891,8 +897,8 @@ def _transcribe(
             )
     finally:
         forget_audio()
-    _write_text(entry, transcript.to_json())
-    _write_text(_pointer_path(config, fp), entry.stem + "\n")
+    _write_text(config, entry, transcript.to_json())
+    _write_text(config, _pointer_path(config, fp), entry.stem + "\n")
     if progress is not None:
         progress(1.0)
     return transcript, False, entry
@@ -1054,9 +1060,13 @@ def _expand(paths: Sequence[str], config: Config) -> list[Path]:
     found: dict[str, Path] = {}
 
     def add_dir(folder: Path) -> None:
+        # rglob does not descend into linked folders; a linked file is read only when it
+        # leads inside the roots, and is skipped otherwise.
         for p in sorted(folder.rglob("*")):
-            if p.is_file() and p.suffix.lower() in MEDIA_SUFFIXES and not p.name.startswith("."):
-                real = config.resolve_read(p, kind="file")
+            if p.suffix.lower() not in MEDIA_SUFFIXES or p.name.startswith("."):
+                continue
+            real = _files.readable(p, config)
+            if real is not None:
                 found.setdefault(str(real), real)
 
     for entry in paths:
@@ -1073,7 +1083,11 @@ def _expand(paths: Sequence[str], config: Config) -> list[Path]:
                     f"no file matches {text}", fix="check the pattern, or pass the files themselves"
                 )
             for m in matches:
-                real = config.resolve_read(m)
+                try:
+                    real = config.resolve_read(m)
+                except CutsceneError:
+                    # A match that leads out of the roots is skipped, not read.
+                    continue
                 if real.is_dir():
                     add_dir(real)
                 elif real.is_file():
@@ -1215,7 +1229,7 @@ def transcribe_tool(args: TranscribeInput, ctx: ToolContext) -> ToolResult[Trans
         tuple((shown, entry.stem) for shown, _, _, entry in done), "packed", CACHE_VERSION
     )
     packed_path = config.cache_path("transcribe", call_key, ".packed.txt")
-    _write_text(packed_path, packed_full)
+    _write_text(config, packed_path, packed_full)
     entries = [
         TranscriptEntry(
             path=shown,
@@ -1236,7 +1250,7 @@ def transcribe_tool(args: TranscribeInput, ctx: ToolContext) -> ToolResult[Trans
         files=entries,
     )
     index_path = config.cache_path("transcribe", call_key, ".index.json")
-    _write_text(index_path, index.to_json())
+    _write_text(config, index_path, index.to_json())
 
     lines = _cap_flag_lines(
         failed + [line for shown, t, _, _ in done if (line := _flag_line(shown, t))],

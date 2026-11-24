@@ -15,11 +15,11 @@ output, and groups the words into phrases.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import subprocess
-import tempfile
 import urllib.request
 import wave
 from collections.abc import Callable, Mapping
@@ -28,6 +28,7 @@ from typing import Any
 
 import numpy as np
 
+from cutscene import safefs
 from cutscene.config import Config, user_cache_dir
 from cutscene.core.asr.common import (
     ASR_SAMPLE_RATE,
@@ -38,6 +39,7 @@ from cutscene.core.asr.common import (
     module_present,
 )
 from cutscene.errors import ToolError, Unavailable
+from cutscene.safefs import WriteLog
 from cutscene.schemas.transcript import EngineStatus, TranscriptSegment, Word
 
 __all__ = ["BINARIES", "DEFAULT_MODEL", "WhisperCppEngine", "parse_full_json"]
@@ -128,13 +130,16 @@ def parse_full_json(doc: Mapping[str, Any]) -> tuple[list[TranscriptSegment], st
     return group_words(words), (str(language) if language else None)
 
 
-def _write_wav(samples: np.ndarray, out: Path) -> None:
+def _wav_bytes(samples: np.ndarray) -> bytes:
+    """16-bit mono PCM WAV at the recognizer's sample rate."""
     pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).round().astype("<i2")
-    with wave.open(str(out), "wb") as w:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(ASR_SAMPLE_RATE)
         w.writeframes(pcm.tobytes())
+    return buffer.getvalue()
 
 
 class WhisperCppEngine:
@@ -200,12 +205,13 @@ class WhisperCppEngine:
         samples = load_audio(audio)
         if progress is not None:
             progress(0.0)
-        work_root = config.cache_dir / "transcribe"
-        work_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="wcpp_", dir=work_root) as tmp:
-            wav = Path(tmp) / "audio.wav"
-            _write_wav(samples, wav)
-            out_base = Path(tmp) / "out"
+        # A fresh folder of this call's own under the cache's transcribe namespace,
+        # deleted when the call ends.
+        log = WriteLog()
+        tmp = config.work_dir("transcribe", log)
+        try:
+            wav = config.write_bytes(tmp / "audio.wav", _wav_bytes(samples), log=log)
+            out_base = tmp / "out"
             argv = [
                 exe,
                 "-m",
@@ -236,7 +242,7 @@ class WhisperCppEngine:
                     fix="use a smaller model, or pass engine: mlx-whisper or faster-whisper",
                 ) from None
             out_json = out_base.with_suffix(".json")
-            if proc.returncode != 0 or not out_json.is_file():
+            if proc.returncode != 0 or not os.path.isfile(out_json):
                 tail = "\n".join((proc.stderr or "").strip().splitlines()[-8:])
                 raise ToolError(
                     f"whisper.cpp exited with code {proc.returncode} on {audio.name}: {tail}",
@@ -244,13 +250,15 @@ class WhisperCppEngine:
                     fix="run whisper-cli by hand on the file to see the full error",
                 )
             try:
-                doc = json.loads(out_json.read_text(encoding="utf-8", errors="replace"))
+                doc = json.loads(config.read_bytes(out_json).decode("utf-8", errors="replace"))
             except json.JSONDecodeError as exc:
                 raise ToolError(
                     f"whisper.cpp wrote JSON that does not parse: {exc}",
                     code="asr_failed",
                     fix="update whisper.cpp",
                 ) from None
+        finally:
+            config.remove_tree(tmp, log)
         segments, detected = parse_full_json(doc if isinstance(doc, Mapping) else {})
         self.last_language = language or detected
         if progress is not None:
@@ -258,7 +266,15 @@ class WhisperCppEngine:
         return segments
 
     def fetch(self, model: str | None, *, config: Config) -> EngineStatus:
-        """Download a named ggml model into :func:`models_dir`."""
+        """Download a named ggml model into :func:`models_dir`.
+
+        The model folder is the engine's own (``WHISPER_CPP_MODELS`` or the
+        default under the user's cache), never a path from a tool call, and is
+        the one place outside the configured roots cutscene writes. The file
+        is downloaded to an unguessable temporary name and renamed into
+        place, so a link at the model's name is refused rather than written
+        through.
+        """
         name = model or DEFAULT_MODEL
         target = model_file(name)
         if target.is_file() or Path(name).expanduser().suffix == ".bin":
@@ -270,13 +286,12 @@ class WhisperCppEngine:
 
                 hf_hub_download(repo_id=_HF_REPO, filename=target.name, local_dir=target.parent)
             else:
-                partial = target.with_suffix(".part")
+                folder = safefs.canonical(Path(os.path.realpath(target.parent)))
                 with (
                     urllib.request.urlopen(_HF_URL.format(name=target.name), timeout=60) as resp,
-                    partial.open("wb") as fh,
+                    safefs.open_write(folder / target.name, overwrite=False) as fh,
                 ):
                     shutil.copyfileobj(resp, fh, length=1 << 20)
-                partial.replace(target)
         except Exception as exc:  # noqa: BLE001 - network errors vary
             return EngineStatus(
                 engine=self.name,

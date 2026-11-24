@@ -62,23 +62,27 @@ import contextlib
 import contextvars
 import hashlib
 import html
+import io
 import json
 import math
 import os
 import re
 import select
-import shutil
+import stat
 import subprocess
-import tempfile
 import time
+import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field, ValidationError
 
+from cutscene import safefs
 from cutscene.config import cache_key
-from cutscene.errors import InvalidInput, NotFound, ToolError, Unavailable
+from cutscene.core import _files
+from cutscene.errors import CutsceneError, InvalidInput, NotFound, ToolError, Unavailable
+from cutscene.safefs import WriteLog
 from cutscene.schemas.base import Model
 from cutscene.schemas.issues import issues_from_error
 from cutscene.schemas.pack import PackBundle, PackCaptions, PackPlate
@@ -221,8 +225,8 @@ def resolve_style(ref: str | None, pack: PackBundle | None) -> PackCaptions:
         rel += ".json"
     path = pack.resolve(rel)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(_files.read_text(path, config=None))
+    except (OSError, CutsceneError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InvalidInput(
             f"style file {rel} in pack {pack.pack.name} is not JSON: {exc}",
             fix='make the file a JSON object of caption style keys, such as {"size_px": 46}',
@@ -244,10 +248,13 @@ def resolve_style(ref: str | None, pack: PackBundle | None) -> PackCaptions:
     except ValidationError as exc:
         issues = [issue.to_json_dict() for issue in issues_from_error(PackCaptions, merged, exc)]
         first = issues[0] if issues else {"message": str(exc), "fix": None}
+        details: dict[str, Any] = {"issues": issues[:ISSUES_IN_ERROR]}
+        if len(issues) > ISSUES_IN_ERROR:
+            details["issues_left_out"] = len(issues) - ISSUES_IN_ERROR
         raise InvalidInput(
             f"style file {rel} in pack {pack.pack.name}: {first['message']}",
             fix=first.get("fix") or "correct the style file's values",
-            details={"issues": issues},
+            details=details,
         ) from None
 
 
@@ -528,57 +535,53 @@ def _font_identity(path: Path | None) -> str:
         import PIL
 
         return f"pillow-default-{PIL.__version__}"
-    stat = path.stat()
-    return f"{path}|{stat.st_size}|{stat.st_mtime_ns}"
+    st = path.lstat()
+    return f"{path}|{st.st_size}|{st.st_mtime_ns}"
 
 
 # ---------------------------------------------------------------- the cache
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
-def _cache_get(config: Config, key: str, keyed_on: Mapping[str, Any]) -> dict[str, Any] | None:
+def _cache_get(
+    config: Config, key: str, keyed_on: Mapping[str, Any]
+) -> tuple[dict[str, Any], bytes] | None:
+    """A cached PNG and its metadata, read through the cache root without following a link."""
     meta_path = config.cache_path("text", key, ".json")
     png_path = config.cache_path("text", key, ".png")
-    if not meta_path.is_file() or not png_path.is_file():
-        return None
     try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        meta = json.loads(config.read_bytes(meta_path, limit=1 << 20))
+        png = config.read_bytes(png_path)
+    except (OSError, CutsceneError, ValueError):
         return None
     if not isinstance(meta, dict) or meta.get("keyed_on") != json.loads(json.dumps(keyed_on)):
         return None
-    if meta.get("sha256") != _sha256(png_path):
+    if meta.get("sha256") != _sha256_bytes(png):
         return None
-    meta["cache_png"] = str(png_path)
-    return meta
+    return meta, png
 
 
 def _cache_put(
-    config: Config, key: str, keyed_on: Mapping[str, Any], png: Path, info: Mapping[str, Any]
+    config: Config, key: str, keyed_on: Mapping[str, Any], png: bytes, info: Mapping[str, Any]
 ) -> None:
+    """Keep a PNG and its metadata in the ``text`` namespace; a cache that cannot be written is skipped."""
     png_path = config.cache_path("text", key, ".png")
     meta_path = config.cache_path("text", key, ".json")
     try:
-        tmp = png_path.with_suffix(".png.tmp")
-        shutil.copyfile(png, tmp)
-        os.replace(tmp, png_path)
+        config.write_bytes(png_path, png)
         meta = {"keyed_on": dict(keyed_on), **info}
-        meta_path.write_text(json.dumps(meta, sort_keys=True), encoding="utf-8")
-    except OSError:
+        config.write_text(meta_path, json.dumps(meta, sort_keys=True))
+    except (OSError, CutsceneError):
         return
 
 
-def _place(src: Path, out: Path) -> None:
-    out.parent.mkdir(parents=True, exist_ok=True)
-    if src.resolve() != out.resolve():
-        shutil.copyfile(src, out)
+def _place(png: bytes, out: Path, config: Config) -> None:
+    """Write PNG bytes to ``out`` inside the write roots, by temporary file and rename."""
+    config.make_dirs(out.parent)
+    config.write_bytes(out, png)
 
 
 # ---------------------------------------------------------------- Pillow rendering
@@ -765,9 +768,10 @@ def render_text(
         "font": _font_identity(font_path),
     }
     key = cache_key(json.dumps(keyed_on, sort_keys=True))
-    hit = _cache_get(config, key, keyed_on)
-    if hit is not None:
-        _place(Path(hit["cache_png"]), out)
+    cached = _cache_get(config, key, keyed_on)
+    if cached is not None:
+        hit, png = cached
+        _place(png, out, config)
         return RenderedText(
             png=out,
             width=hit["width"],
@@ -798,9 +802,9 @@ def render_text(
         shrunk = True
         size = max(_MIN_FONT_PX, size * box_width / block_w * 0.995)
         font = _load_font(font_path, size)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    image.save(out, format="PNG", optimize=False)
-    digest = _sha256(out)
+    data = _files.image_bytes(image, "PNG", optimize=False)
+    _place(data, out, config)
+    digest = _sha256_bytes(data)
     info = {
         "width": image.width,
         "height": image.height,
@@ -811,7 +815,7 @@ def render_text(
         "sha256": digest,
         "missing_glyphs": missing,
     }
-    _cache_put(config, key, keyed_on, out, info)
+    _cache_put(config, key, keyed_on, data, info)
     return RenderedText(
         png=out,
         width=image.width,
@@ -849,6 +853,7 @@ def _render_template_text(
             fix='add "pack": "<pack name>" at the top of the document',
         )
     template = pack.resolve(style.template)
+    allowed = (template.parent, *((pack.root,) if pack.root is not None else ()))
     size = style.size_px * scale
     marks = _emphasis_marks(lines, list(emphasis))
     markup_lines = []
@@ -869,21 +874,19 @@ def _render_template_text(
     }
     raw = {"html": "<br>".join(markup_lines)}
     height = max(64, math.ceil(size * _LINE_ADVANCE * (len(lines) + 2)) + 2 * math.ceil(size))
-    tmp = out.with_name(out.stem + ".page.png")
-    _render_html_cached(
+    shot_png = _html_png(
         template,
         values,
         raw,
         width=int(box_width),
         height=height,
-        out=tmp,
         config=config,
         transparent=True,
+        allowed=allowed,
     )
-    with PILImage.open(tmp) as shot:
+    with PILImage.open(io.BytesIO(shot_png)) as shot:
         page = shot.convert("RGBA")
     bbox = page.getchannel("A").getbbox()
-    tmp.unlink(missing_ok=True)
     if bbox is None:
         raise ToolError(
             f"template {style.template} drew nothing for {' '.join(lines)!r}",
@@ -891,8 +894,8 @@ def _render_template_text(
             fix="make the template draw its {{text}} or {{html}} placeholder on a transparent page",
         )
     block = page.crop(bbox)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    block.save(out, format="PNG", optimize=False)
+    data = _files.image_bytes(block, "PNG", optimize=False)
+    _place(data, out, config)
     return RenderedText(
         png=out,
         width=block.width,
@@ -902,7 +905,7 @@ def _render_template_text(
         text=" ".join(lines),
         font_px=round(size, 3),
         shrunk=False,
-        sha256=_sha256(out),
+        sha256=_sha256_bytes(data),
     )
 
 
@@ -932,7 +935,9 @@ def render_card(
     size of the pack's style (69 px on a 1080 px canvas by default), the sub
     line at 0.85 times, each wrapped to fit 80% of the width. Colors: the
     card's own, else the pack's ``ink`` and ``ground``, else white on the
-    timeline's background. The PNG is opaque RGB.
+    timeline's background. The PNG is opaque RGB. ``out`` must be inside the
+    write roots; it is written by temporary file and rename, never through a
+    link.
     """
     from PIL import Image as PILImage
 
@@ -946,11 +951,14 @@ def render_card(
         else timeline.background
     )
     ink, ground = ink.upper(), ground.upper()
-    out.parent.mkdir(parents=True, exist_ok=True)
     if seg.template is not None:
         from cutscene.schemas.pack import resolve_asset
 
         template = resolve_asset(seg.template, config, pack)
+        allowed = (
+            template.parent,
+            *((pack.root,) if pack is not None and pack.root is not None else ()),
+        )
         accent = resolve_color("accent", pack)
         values = {
             "text": seg.text or "",
@@ -961,23 +969,21 @@ def render_card(
             "width": str(width),
             "height": str(height),
         }
-        page_png = out.with_name(out.stem + ".page.png")
-        _render_html_cached(
+        shot_png = _html_png(
             template,
             values,
             {},
             width=width,
             height=height,
-            out=page_png,
             config=config,
             transparent=True,
+            allowed=allowed,
         )
-        with PILImage.open(page_png) as shot:
+        with PILImage.open(io.BytesIO(shot_png)) as shot:
             page = shot.convert("RGBA")
-        page_png.unlink(missing_ok=True)
         card = PILImage.new("RGBA", (width, height), (*_rgb(ground), 255))
         card = PILImage.alpha_composite(card, page)
-        card.convert("RGB").save(out, format="PNG", optimize=False)
+        _place(_files.image_bytes(card.convert("RGB"), "PNG", optimize=False), out, config)
         return out
 
     base = resolve_style(None, pack)
@@ -1019,7 +1025,7 @@ def render_card(
                 draw.text((x, top + ascent + i * advance), line, font=font, fill=255, anchor="ls")
             top += block_h + gap
         card.paste(PILImage.new("RGB", (width, height), _rgb(ink)), (0, 0), mask)
-    card.save(out, format="PNG", optimize=False)
+    _place(_files.image_bytes(card, "PNG", optimize=False), out, config)
     return out
 
 
@@ -1036,6 +1042,10 @@ def _fit_lines(text: str, font: ImageFont.FreeTypeFont, room: float) -> list[str
 
 
 # ---------------------------------------------------------------- HTML templates through Chrome
+
+ISSUES_IN_ERROR = 3
+"""Problems an error envelope lists at most; the rest are counted, so the envelope stays within
+the 500 tokens CONTRACTS.md section 2 allows a result that is not ``ok``."""
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _CHROME_TIMEOUT_S = 60.0
@@ -1059,8 +1069,8 @@ def _fill_template(text: str, values: Mapping[str, str], raw: Mapping[str, str])
 
 def _page_html(template: Path, values: Mapping[str, str], raw: Mapping[str, str]) -> str:
     try:
-        text = template.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        text = _files.read_text(template, config=None)
+    except (OSError, CutsceneError, UnicodeDecodeError) as exc:
         raise InvalidInput(
             f"template {template.name} could not be read as UTF-8 text: {exc}",
             fix="save the template as a UTF-8 HTML file",
@@ -1093,37 +1103,45 @@ def render_html(
     Every ``{{name}}`` placeholder is replaced by ``values[name]``, HTML-escaped;
     a placeholder with no value becomes empty. Relative links in the template
     resolve against the template's folder, so a pack's fonts and images load.
-    The page runs with a throwaway profile inside the output's folder, scripts
-    and network requests blocked (a content security policy, a host resolver
-    that resolves nothing, and blocked http, https and websocket URLs), and a
-    device scale of 1. With ``transparent`` the page's default background is
-    transparent, so the PNG keeps an alpha channel. Raises
+    The page runs with a throwaway profile in a fresh folder under the
+    ``text`` cache namespace, scripts and network requests blocked (a content
+    security policy, a host resolver that resolves nothing, and blocked http,
+    https and websocket URLs), and a device scale of 1. Every request the page
+    makes is intercepted: only ``data:`` URLs and ``file:`` URLs whose real
+    path is inside the template's folder, or inside the read roots, are
+    answered; anything else fails, so a template cannot pull a file from
+    outside the roots into the picture. With ``transparent`` the page's
+    default background is transparent, so the PNG keeps an alpha channel.
+    ``out`` must be inside the write roots. Raises
     ``Unavailable(feature="chrome")`` when no Chrome or Chromium binary is
     found.
     """
-    return _render_html_cached(
+    png = _html_png(
         template,
         values,
         {},
         width=width,
         height=height,
-        out=out,
         config=config,
         transparent=transparent,
+        allowed=(template.parent,),
     )
+    _place(png, out, config)
+    return out
 
 
-def _render_html_cached(
+def _html_png(
     template: Path,
     values: Mapping[str, str],
     raw: Mapping[str, str],
     *,
     width: int,
     height: int,
-    out: Path,
     config: Config,
     transparent: bool,
-) -> Path:
+    allowed: Sequence[Path],
+) -> bytes:
+    """The screenshot of a filled template as PNG bytes, from the ``text`` cache when it is there."""
     if width < 1 or height < 1 or width > 16384 or height > 16384:
         raise InvalidInput(
             f"page size {width}x{height} is outside 1 to 16384 pixels",
@@ -1142,31 +1160,35 @@ def _render_html_cached(
         "transparent": transparent,
     }
     key = cache_key(json.dumps(keyed_on, sort_keys=True))
-    hit = _cache_get(config, key, keyed_on)
-    if hit is not None:
-        _place(Path(hit["cache_png"]), out)
-        return out
+    cached = _cache_get(config, key, keyed_on)
+    if cached is not None:
+        return cached[1]
     chrome = _require_chrome(config)
-    out.parent.mkdir(parents=True, exist_ok=True)
     session = _session_var.get()
-    if session is not None and session.chrome == chrome:
-        png = session.screenshot(page, width=width, height=height, transparent=transparent)
+    if session is not None and session.chrome == chrome and session.config is config:
+        png = session.screenshot(
+            page, width=width, height=height, transparent=transparent, allowed=allowed
+        )
     else:
-        with _ChromeSession(chrome, out.parent) as fresh:
-            png = fresh.screenshot(page, width=width, height=height, transparent=transparent)
-    out.write_bytes(png)
-    _cache_put(config, key, keyed_on, out, {"sha256": _sha256(out)})
-    return out
+        with _ChromeSession(chrome, config, config.cache_path("text", "chrome")) as fresh:
+            png = fresh.screenshot(
+                page, width=width, height=height, transparent=transparent, allowed=allowed
+            )
+    _cache_put(config, key, keyed_on, png, {"sha256": _sha256_bytes(png)})
+    return png
 
 
 def _folder_identity(folder: Path) -> list[str]:
-    """Names, sizes and modification times of the files a template can load from its folder tree."""
+    """Names, sizes and modification times of the files a template can load from its folder tree.
+
+    Links are listed by their own size and time and never followed.
+    """
     entries: list[str] = []
     try:
         for path in sorted(folder.rglob("*"))[:500]:
-            if path.is_file():
-                stat = path.stat()
-                entries.append(f"{path.relative_to(folder)}|{stat.st_size}|{stat.st_mtime_ns}")
+            st = path.lstat()
+            if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                entries.append(f"{path.relative_to(folder)}|{st.st_size}|{st.st_mtime_ns}")
     except OSError:
         return entries
     return entries
@@ -1205,7 +1227,7 @@ def chrome_session(config: Config, work_dir: Path) -> Iterator[None]:
     if chrome is None or os.name != "posix" or _session_var.get() is not None:
         yield
         return
-    session = _ChromeSession(chrome, work_dir)
+    session = _ChromeSession(chrome, config, work_dir)
     token = _session_var.set(session)
     try:
         yield
@@ -1215,12 +1237,20 @@ def chrome_session(config: Config, work_dir: Path) -> Iterator[None]:
 
 
 class _ChromeSession:
-    """Headless Chrome driven over the DevTools protocol on a pipe (file descriptors 3 and 4)."""
+    """Headless Chrome driven over the DevTools protocol on a pipe (file descriptors 3 and 4).
 
-    def __init__(self, chrome: str, work_dir: Path) -> None:
+    Its profile and pages live in a fresh folder named ``chrome-<16 hex>``
+    inside ``work_dir`` (which must be inside the write roots); the folder is
+    this session's own and is deleted when the session closes.
+    """
+
+    def __init__(self, chrome: str, config: Config, work_dir: Path) -> None:
         self.chrome = chrome
-        work_dir.mkdir(parents=True, exist_ok=True)
-        self._dir = Path(tempfile.mkdtemp(prefix="chrome-", dir=work_dir))
+        self.config = config
+        self._log = WriteLog()
+        parent = config.make_dirs(work_dir, log=self._log)
+        self._dir = safefs.make_fresh_dir(parent, "chrome", self._log)
+        self._allowed: tuple[Path, ...] = ()
         self._proc: subprocess.Popen[bytes] | None = None
         self._next_id = 0
         self._buffer = b""
@@ -1306,7 +1336,8 @@ class _ChromeSession:
             for fd in (self._write, self._read):
                 with contextlib.suppress(OSError):
                     os.close(fd)
-        shutil.rmtree(self._dir, ignore_errors=True)
+        with contextlib.suppress(CutsceneError, OSError):
+            self.config.remove_tree(self._dir, self._log)
 
     # -- protocol
 
@@ -1336,6 +1367,9 @@ class _ChromeSession:
         event_seen = wait_event is None
         while result is None or not event_seen:
             reply = self._receive(deadline, method)
+            if reply.get("method") == "Fetch.requestPaused":
+                self._answer_request(reply)
+                continue
             if reply.get("id") == msg_id:
                 if "error" in reply:
                     raise ToolError(
@@ -1372,16 +1406,77 @@ class _ChromeSession:
         parsed = json.loads(raw.decode("utf-8"))
         return parsed if isinstance(parsed, dict) else {}
 
-    def screenshot(self, page: str, *, width: int, height: int, transparent: bool) -> bytes:
-        """Load one page at a fixed viewport and return its PNG bytes."""
+    def _post(self, method: str, params: Mapping[str, Any], session_id: str | None) -> None:
+        """Send a command without waiting for its answer (the answer is read and dropped later)."""
+        self._next_id += 1
+        message: dict[str, Any] = {"id": self._next_id, "method": method, "params": dict(params)}
+        if session_id is not None:
+            message["sessionId"] = session_id
+        view = memoryview(json.dumps(message).encode("utf-8") + b"\0")
+        while view:
+            written = os.write(self._write, view)
+            view = view[written:]
+
+    def _allows(self, url: str) -> bool:
+        """True for a ``data:`` URL, or a ``file:`` URL whose real path is inside an allowed folder or the read roots."""
+        if url.startswith("data:") or url == "about:blank":
+            return True
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+            return False
+        text = urllib.parse.unquote(parsed.path)
+        if "\x00" in text:
+            return False
+        real = safefs.canonical(Path(os.path.realpath(text)))
+        if any(safefs.inside(real, folder) for folder in self._allowed):
+            return True
+        return self.config.can_read(real)
+
+    def _answer_request(self, event: Mapping[str, Any]) -> None:
+        params = event.get("params") or {}
+        request_id = params.get("requestId")
+        url = str((params.get("request") or {}).get("url", ""))
+        session_id = event.get("sessionId")
+        if not isinstance(request_id, str):
+            return
+        if self._allows(url):
+            self._post("Fetch.continueRequest", {"requestId": request_id}, session_id)
+        else:
+            self._post(
+                "Fetch.failRequest",
+                {"requestId": request_id, "errorReason": "AccessDenied"},
+                session_id,
+            )
+
+    def screenshot(
+        self,
+        page: str,
+        *,
+        width: int,
+        height: int,
+        transparent: bool,
+        allowed: Sequence[Path] = (),
+    ) -> bytes:
+        """Load one page at a fixed viewport and return its PNG bytes.
+
+        Requests are paused and answered one by one: the page itself, ``data:``
+        URLs and ``file:`` URLs inside ``allowed`` (the template's folder and
+        pack) or inside the read roots continue; everything else fails.
+        """
         self._pages += 1
         html_path = self._dir / f"page{self._pages}.html"
-        html_path.write_text(page, encoding="utf-8")
+        self.config.write_text(html_path, page, overwrite=False, log=self._log)
+        folders = [self._dir]
+        for folder in allowed:
+            with contextlib.suppress(OSError, RuntimeError):
+                folders.append(safefs.canonical(Path(os.path.realpath(folder))))
+        self._allowed = tuple(folders)
         target = self._send("Target.createTarget", {"url": "about:blank"})["targetId"]
         session = self._send("Target.attachToTarget", {"targetId": target, "flatten": True})[
             "sessionId"
         ]
         try:
+            self._send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}, session_id=session)
             self._send("Page.enable", {}, session_id=session)
             self._send("Network.enable", {}, session_id=session)
             self._send(
@@ -1425,7 +1520,8 @@ class _ChromeSession:
         finally:
             with contextlib.suppress(ToolError):
                 self._send("Target.closeTarget", {"targetId": target})
-            html_path.unlink(missing_ok=True)
+            with contextlib.suppress(CutsceneError, OSError):
+                self.config.remove(html_path, self._log)
         data = base64.b64decode(shot["data"])
         return _exact_size(data, width, height)
 

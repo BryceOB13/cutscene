@@ -43,6 +43,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cutscene.core import _files
 from cutscene.core.captions import RenditionGeometry, pixel, place_captions, rendition_geometry
 from cutscene.core.edl import (
     AnchorError,
@@ -72,8 +73,8 @@ if TYPE_CHECKING:
 __all__ = ["build_layers"]
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _edges(start: float, length: float) -> tuple[int, int]:
@@ -124,7 +125,7 @@ def build_layers(
     total = plan.total_frames
     beats = list(plan.beats_s) if plan.beats_s else None
     cue_starts = [cue.from_ for cue in edl.captions.cues] if edl.captions else None
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = config.make_dirs(work_dir)
 
     graphics: list[PlacedGraphic] = []
     cutaways: list[PlacedCutaway] = []
@@ -258,7 +259,8 @@ def _place_image(
 
     path = resolve_asset(overlay.image, config, pack)
     try:
-        with Image.open(path) as opened:
+        # resolve_asset has tested the path against the roots or the pack's folder.
+        with _files.open_image(path, config=None) as opened:
             image = ImageOps.exif_transpose(opened).convert("RGBA")
     except OSError as exc:
         raise InvalidInput(
@@ -281,12 +283,13 @@ def _place_image(
     if (w, h) != (iw, ih):
         image = image.resize((w, h), Image.Resampling.LANCZOS)
     out = work_dir / f"{geo.planned.id}_overlay_{index:02d}.png"
-    image.save(out, format="PNG", optimize=False)
+    data = _files.image_bytes(image, "PNG", optimize=False)
+    config.write_bytes(out, data)
     return PlacedGraphic(
         ref=ref,
         role="overlay",
         png=str(out),
-        sha256=_sha256(out),
+        sha256=_sha256(data),
         x=x,
         y=y,
         w=w,

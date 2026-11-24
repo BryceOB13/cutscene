@@ -33,13 +33,13 @@ Error codes: ``no_beats`` (the track holds fewer than four beats, or no sound),
 
 from __future__ import annotations
 
-import hashlib
 import importlib
+import io
 import json
 import math
 import os
 import re
-import tempfile
+import stat
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -49,9 +49,11 @@ import numpy as np
 from pydantic import ValidationError
 
 from cutscene.config import Config, cache_key
+from cutscene.core import _files
 from cutscene.core import ffmpeg as ff
 from cutscene.core.loudness import decode_mono
-from cutscene.errors import InvalidInput, NotFound, ToolError
+from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused, ToolError
+from cutscene.safefs import short_path
 from cutscene.schemas.audio import BeatGrid, LoudSection
 from cutscene.schemas.tools import BeatGridInput, BeatGridOutput
 from cutscene.tools.registry import ToolContext, ToolResult, tool
@@ -562,13 +564,16 @@ def _index_of(beats: list[float], t: float) -> int:
     return int(np.argmin(np.abs(np.asarray(beats) - t)))
 
 
-def write_click(track: Path, grid: BeatGrid, out: Path) -> Path:
+def write_click(track: Path, grid: BeatGrid, out: Path, *, config: Config | None = None) -> Path:
     """Write the track with a 30 ms tone on every beat: 1.5 kHz, and 2.2 kHz on bar starts.
 
     The music is lowered 4 dB under the tones. ``out`` ending in ``.wav``
     gets 16-bit PCM; any other extension is encoded by ffmpeg (``.m4a`` as
     AAC at 160 kbit/s with ffmpeg's fast coder, about 3.5 times quicker than
-    its default and plenty for checking timing by ear). Returns ``out``.
+    its default and plenty for checking timing by ear). The file is written
+    to an unguessable temporary name and renamed onto ``out``, never through
+    a link; with ``config``, ``out`` must be inside the write roots. Returns
+    ``out``.
     """
     x = decode_mono(track, sample_rate=CLICK_RATE).astype(np.float64) * 10 ** (-4 / 20)
     n_blip = int(0.03 * CLICK_RATE)
@@ -586,41 +591,45 @@ def write_click(track: Path, grid: BeatGrid, out: Path) -> Path:
         x[i:j] += blip[: j - i]
     pcm = np.clip(x, -1.0, 1.0)
     out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=out.parent, prefix=".click-", suffix=out.suffix)
-    os.close(fd)
-    tmp = Path(tmp_name)
-    try:
-        if out.suffix.lower() == ".wav":
-            with wave.open(str(tmp), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(CLICK_RATE)
-                w.writeframes((pcm * 32767).astype("<i2").tobytes())
-        else:
-            args = ["-y", "-f", "f32le", "-ar", str(CLICK_RATE), "-ac", "1", "-i", "pipe:0"]
-            if out.suffix.lower() in (".m4a", ".mp4", ".aac"):
-                args += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k"]
-            args += ["-map_metadata", "-1", str(tmp)]
-            ff.run_ffmpeg(args, stdin=pcm.astype("<f4").tobytes(), timeout_s=600.0)
-        if tmp.stat().st_size == 0:
+    _files.make_dirs(out.parent, config=config)
+    if out.suffix.lower() == ".wav":
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(CLICK_RATE)
+            w.writeframes((pcm * 32767).astype("<i2").tobytes())
+        _files.write_bytes(out, buffer.getvalue(), config=config)
+        return out
+    with _files.staged_output(out, config=config) as tmp:
+        args = ["-y", "-f", "f32le", "-ar", str(CLICK_RATE), "-ac", "1", "-i", "pipe:0"]
+        if out.suffix.lower() in (".m4a", ".mp4", ".aac"):
+            args += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k"]
+        args += ["-map_metadata", "-1", str(tmp)]
+        ff.run_ffmpeg(args, stdin=pcm.astype("<f4").tobytes(), timeout_s=600.0)
+        if os.lstat(tmp).st_size == 0:
             raise ToolError(f"the click track {out.name} came out empty", code="click_failed")
-        os.replace(tmp, out)
-    finally:
-        tmp.unlink(missing_ok=True)
     return out
 
 
 # ---------------------------------------------------------------- loading and caching
 
 
-def load_beats(path: Path) -> BeatGrid:
-    """Read a ``beats/1`` file. ``NotFound`` when it is missing, ``InvalidInput`` when it is not beats/1."""
+def load_beats(path: Path, *, config: Config | None = None) -> BeatGrid:
+    """Read a ``beats/1`` file. ``NotFound`` when it is missing, ``InvalidInput`` when it is not beats/1.
+
+    With ``config`` the file must be inside the read roots; it is opened
+    without following a link.
+    """
     p = Path(path)
-    if not p.is_file():
-        raise NotFound(f"no beats file at {os.fspath(p)}", fix="pass the path of a beats/1 file")
     try:
-        return BeatGrid.from_json(p.read_bytes())
+        raw = _files.read_bytes(p, config=config)
+    except NotFound:
+        raise NotFound(
+            f"no beats file at {short_path(os.fspath(p))}", fix="pass the path of a beats/1 file"
+        ) from None
+    try:
+        return BeatGrid.from_json(raw)
     except ValidationError as exc:
         errs = exc.errors()
         where = "/" + "/".join(str(part) for part in errs[0]["loc"]) if errs else "/"
@@ -638,38 +647,32 @@ def _fingerprint(track: Path, config: Config) -> tuple[str | None, dict[str, Any
     except ImportError:
         probe = None
     file_fingerprint = getattr(probe, "file_fingerprint", None) if probe is not None else None
-    real = track.resolve()
+    real = config.resolve_read(track, kind="file")
     st = real.stat()
     if file_fingerprint is not None:
         digest, kind = file_fingerprint(real, config)
         return digest, {"sha256": digest, "hash_kind": kind}
     if st.st_size <= _HASH_LIMIT:
-        h = hashlib.sha256()
-        with real.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        digest = h.hexdigest()
+        digest = _files.sha256_of(real, config=config)
         return digest, {"sha256": digest, "hash_kind": "full"}
     return None, {"path": str(real), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
-def _write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+def _read_key(path: Path, config: Config) -> dict[str, Any] | None:
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp_name, path)
-    finally:
-        Path(tmp_name).unlink(missing_ok=True)
-
-
-def _read_key(path: Path) -> dict[str, Any] | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(config.read_bytes(path, limit=1 << 20))
+    except (OSError, ValueError, CutsceneError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _nonempty_file(path: Path) -> bool:
+    """True for a regular file (not a link) with at least one byte."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size > 0
 
 
 def beat_grid_entry(
@@ -695,24 +698,31 @@ def beat_grid_entry(
     source = config.display_path(path)
     grid: BeatGrid | None = None
     cached = False
-    if use_cache and grid_path.is_file() and _read_key(key_path) == keyed_on:
+    if use_cache and grid_path.is_file() and _read_key(key_path, config) == keyed_on:
         try:
-            grid = load_beats(grid_path)
+            grid = load_beats(grid_path, config=config)
             cached = True
-        except InvalidInput:
+        except (InvalidInput, NotFound, PathRefused):
             grid = None
     if grid is None:
-        grid = _analyze(path, source=source, sha256=sha, snap=snap, progress=progress, check=check)
-        _write_text(grid_path, grid.to_json())
-        _write_text(key_path, json.dumps(keyed_on, sort_keys=True) + "\n")
+        grid = _analyze(
+            config.recheck(path),
+            source=source,
+            sha256=sha,
+            snap=snap,
+            progress=progress,
+            check=check,
+        )
+        config.write_text(grid_path, grid.to_json())
+        config.write_text(key_path, json.dumps(keyed_on, sort_keys=True) + "\n")
     elif grid.source != source:
         grid = grid.model_copy(update={"source": source})
     click_out: Path | None = None
     if click:
-        if not (use_cache and cached and click_path.is_file() and click_path.stat().st_size > 0):
+        if not (use_cache and cached and _nonempty_file(click_path)):
             if check is not None:
                 check()
-            write_click(path, grid, click_path)
+            write_click(config.recheck(path), grid, click_path, config=config)
         click_out = click_path
     return grid, grid_path, click_out, cached
 

@@ -22,6 +22,16 @@ A draft (the default) renders at half size from proxies into
 ``<out_dir>/draft/`` and replaces the previous draft. A final render refuses to
 replace existing outputs without ``overwrite``.
 
+Files. Every file goes through the configuration's file methods: written to an
+unguessable temporary name and renamed into place, never through a symbolic or
+hard link, inside the output root only. A render records what it writes in a
+:class:`cutscene.safefs.WriteLog` and lists it in
+``<folder>/.cutscene-written.json``. Replacing a draft, or a final with
+``overwrite``, first deletes the files that list names, and only those that
+are unchanged since; anything else with a name the render needs is refused
+with code ``exists``. Work files go to a fresh folder under the ``render``
+cache namespace that is deleted when the render ends.
+
 Error codes added here: ``source_too_short`` (a source ended before a frame
 the edit needs). Others come from the shared set: ``invalid_input``,
 ``exists``, ``path_outside_roots``, ``readback_mismatch``, ``cancelled``,
@@ -32,7 +42,7 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +54,7 @@ import numpy as np
 
 from cutscene import __version__
 from cutscene.config import cache_key
+from cutscene.core import _files
 from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
 from cutscene.core.provenance import count_rows, read_provenance, write_provenance
@@ -64,7 +75,7 @@ from cutscene.core.render.plan import (
     select_renditions,
 )
 from cutscene.core.render.receipt import ffmpeg_build, load_receipt, machine, utc_now, write_receipt
-from cutscene.core.render.verify import file_sha256, verify_outputs
+from cutscene.core.render.verify import verify_outputs
 from cutscene.core.render.video import EvalContext, Leaf, Proc, evaluate
 from cutscene.errors import (
     Contradiction,
@@ -74,6 +85,7 @@ from cutscene.errors import (
     Refused,
     ToolError,
 )
+from cutscene.safefs import WriteLog
 from cutscene.schemas.pack import resolve_asset
 from cutscene.schemas.render import (
     AssetReceipt,
@@ -141,7 +153,17 @@ RENDERED_FEATURES: frozenset[str] = frozenset(
 SEGMENT_WORKERS = 3
 """Segments rendered at once. Each runs a decoder and an FFV1 encoder."""
 
-_DRAFT_FILES = ("receipt.json", "provenance.csv", "plan.json", "edl.json", "checks.json")
+_RENDER_FILES = ("receipt.json", "provenance.csv", "plan.json", "edl.json")
+"""Files a render writes beside its outputs."""
+
+_STEM_FILES = ("voice.wav", "ambience.wav", "music.wav", "sfx.wav", "mix.wav")
+"""Files the audio graph writes into ``stems/``."""
+
+ISSUES_IN_ERROR = 3
+"""Validation issues a refused render's error envelope carries at most. The rest are counted and
+the whole report goes to a ``validation/1`` file in the cache, so the envelope stays within the
+500 tokens CONTRACTS.md section 2 allows a result that is not ``ok``; ``validate_edl`` returns
+every issue for an agent that wants them all in one call."""
 
 
 def _no_progress(done: float, total: float | None, message: str) -> None:
@@ -218,7 +240,7 @@ def _assets(
             AssetReceipt(
                 ref=ptr,
                 path=ref,
-                sha256=file_sha256(path),
+                sha256=_files.sha256_of(path, config=config, builtin_packs=True),
                 role=role,
                 license=license_text,
             )
@@ -236,10 +258,9 @@ def _dedupe(items: Sequence[str]) -> list[str]:
     return out
 
 
-def _work_folder(config: Config, *parts: object) -> Path:
-    folder = config.cache_path("render", cache_key(*parts))
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+def _keep_folder(config: Config, *parts: object) -> Path:
+    """A kept folder under the ``render`` namespace (card and graphic PNGs), created without following links."""
+    return config.make_dirs(config.cache_path("render", cache_key(*parts)))
 
 
 def _load_pack(doc: e.Edl, config: Config, pack: PackBundle | None) -> PackBundle | None:
@@ -254,24 +275,118 @@ def _validate(
     report = _seams.validate(doc, config, pack, media)
     if report.errors:
         first = report.errors[0]
+        issues = [*report.errors, *report.warnings]
+        details: dict[str, Any] = {
+            "issues": [_short_issue(i.to_json_dict()) for i in issues[:ISSUES_IN_ERROR]]
+        }
+        if len(issues) > ISSUES_IN_ERROR:
+            details["issues_left_out"] = len(issues) - ISSUES_IN_ERROR
+            detail = _issue_detail(report, config)
+            if detail is not None:
+                details["detail"] = detail
         raise InvalidInput(
             f"the edit list has {len(report.errors)} error(s); first: {first.path or '/'} "
             f"{first.rule}: {first.message}",
             fix=first.fix,
-            details={"issues": [i.to_json_dict() for i in [*report.errors, *report.warnings]]},
+            details=details,
         )
     return [f"{i.path or '/'} {i.rule}: {i.message}" for i in report.warnings]
 
 
-def _clear_draft(target: Path) -> None:
-    if not target.is_dir():
+def _short_issue(issue: dict[str, Any]) -> dict[str, Any]:
+    """An issue with its message and fix cut to 160 characters, for an error envelope."""
+    out = dict(issue)
+    for key in ("message", "fix", "path"):
+        value = out.get(key)
+        if isinstance(value, str) and len(value) > 160:
+            out[key] = value[:157] + "..."
+    return out
+
+
+def _problem_details(problems: Sequence[str]) -> dict[str, Any]:
+    """Readback problems for a ``Contradiction``: the first few, each cut to 160 characters."""
+    shown = [p if len(p) <= 160 else p[:157] + "..." for p in problems[:ISSUES_IN_ERROR]]
+    details: dict[str, Any] = {"problems": shown}
+    if len(problems) > ISSUES_IN_ERROR:
+        details["problems_left_out"] = len(problems) - ISSUES_IN_ERROR
+    return details
+
+
+def _issue_detail(report: Any, config: Config) -> str | None:
+    """Write the full validation report to the ``validate`` cache; its display path, or None when it cannot be written."""
+    text = report.to_json()
+    try:
+        path = config.write_text(
+            config.cache_path("validate", cache_key("render-issues", text), ".json"), text
+        )
+    except CutsceneError:
+        return None
+    return config.display_path(path)
+
+
+def _in_the_way(target: Path, names: Sequence[str]) -> list[Path]:
+    """The names inside ``target`` that something already occupies (a link counts)."""
+    found: list[Path] = []
+    for name in names:
+        path = target / name
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        found.append(path)
+    return found
+
+
+def _refuse_in_the_way(found: Sequence[Path], target: Path, config: Config, *, draft: bool) -> None:
+    shown = [config.display_path(p) for p in found]
+    first = found[0].relative_to(target).as_posix()
+    if draft:
+        message = (
+            f"{len(found)} file(s) in {config.display_path(target)} have names this draft writes "
+            f"and were not written by the last render there (first {first})"
+        )
+        fix = "move them out of the draft folder, or render into another out_dir"
+    else:
+        message = (
+            f"{len(found)} output file(s) already exist in {config.display_path(target)}, "
+            f"first {first}"
+        )
+        fix = "pass overwrite true to replace them, or render into another out_dir"
+    details: dict[str, Any] = {"existing": shown[:8]}
+    if len(shown) > 8:
+        details["existing_left_out"] = len(shown) - 8
+    raise Refused(message, code="exists", fix=fix, details=details)
+
+
+def _stale_checks(target: Path) -> bool:
+    """True when ``target/checks.json`` is a regular file the clearing step left in place."""
+    try:
+        st = os.lstat(target / "checks.json")
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
+def _drop_work_file(job: Job, path: Path) -> None:
+    """Delete an FFV1 intermediate from this render's own work folder (a fresh folder only this run writes)."""
+    if path.parent != job.work_dir:
         return
-    for item in target.iterdir():
-        if item.is_file() and (item.suffix == ".mp4" or item.name in _DRAFT_FILES):
-            item.unlink()
-    stems = target / "stems"
-    if stems.is_dir():
-        shutil.rmtree(stems, ignore_errors=True)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(st.st_mode):
+        os.unlink(path)
+
+
+def _record_manifest(config: Config, target: Path, log: WriteLog) -> None:
+    """List what this run wrote in ``target``, keeping earlier entries that still hold.
+
+    A folder that moved or became a link is left alone.
+    """
+    _files.extend_manifest(config, target, log)
 
 
 def render(
@@ -306,7 +421,8 @@ def render(
         edl_path = config.display_path(config.resolve_read(edl, kind="file"))
     doc = e.load_edl(edl, config)
     base = config.resolve_write(out_dir)
-    target = base / "draft" if draft else base
+    target = config.resolve_write(base / "draft") if draft else base
+    log = WriteLog()
     report(0.0, 1.0, "validating")
     required_features()
     pack = _load_pack(doc, config, pack)
@@ -325,37 +441,41 @@ def render(
     warnings = [*plan.warnings, *warnings]
     t_plan = time.monotonic()
     if plan_only:
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "plan.json").write_text(plan.to_json(), encoding="utf-8")
+        config.make_dirs(target, log=log)
+        try:
+            config.write_text(target / "plan.json", plan.to_json(), log=log)
+        finally:
+            _record_manifest(config, target, log)
         report(1.0, 1.0, "plan written")
         return RenderResult(plan=plan, warnings=_dedupe(warnings))
 
     stem = output_name(doc, name)
     chosen = select_renditions(doc, renditions)
     outputs = [target / f"{stem}_{r.id}.mp4" for r in chosen]
+    config.make_dirs(target, log=log)
     if draft:
-        target.mkdir(parents=True, exist_ok=True)
-        _clear_draft(target)
+        config.clear_written(target)
+        found = _in_the_way(
+            target,
+            [*(p.name for p in outputs), *_RENDER_FILES, *(f"stems/{n}" for n in _STEM_FILES)],
+        )
+        if found:
+            _refuse_in_the_way(found, target, config, draft=True)
     else:
-        protected = [*outputs, target / "receipt.json", target / "provenance.csv"]
-        existing = [p for p in protected if p.exists()]
-        if existing and not overwrite:
-            raise Refused(
-                f"{len(existing)} output file(s) already exist in {config.display_path(target)}, "
-                f"first {existing[0].name}",
-                code="exists",
-                fix="pass overwrite true to replace them, or render into another out_dir",
-                details={"existing": [config.display_path(p) for p in existing[:8]]},
-            )
-        target.mkdir(parents=True, exist_ok=True)
+        found = _in_the_way(target, [*(p.name for p in outputs), "receipt.json", "provenance.csv"])
+        if found and not overwrite:
+            _refuse_in_the_way(found, target, config, draft=False)
         if overwrite:
-            stale = target / "checks.json"
-            if stale.exists():
-                stale.unlink()
+            config.clear_written(target)
+    if _stale_checks(target):
+        warnings.append(
+            f"{config.display_path(target / 'checks.json')} predates this render; run run_checks again"
+        )
 
     sha = plan.edl_sha256
-    work_dir = _work_folder(config, "work", sha, draft, os.getpid(), time.time_ns())
-    keep_dir = _work_folder(config, "keep", sha, draft)
+    work_dir = config.work_dir("render", log)
+    keep_dir = _keep_folder(config, "keep", sha, draft)
+    replace = overwrite or draft
     job = Job(
         edl=doc,
         config=config,
@@ -377,8 +497,7 @@ def render(
     try:
         layers: list[OverlayLayers] = []
         for planned in plan.renditions:
-            folder = keep_dir / f"layers_{planned.id}"
-            folder.mkdir(parents=True, exist_ok=True)
+            folder = config.make_dirs(keep_dir / f"layers_{planned.id}")
             layers.append(_seams.build_layers(doc, plan, planned, config, pack, media, folder))
             job.check_cancelled()
         t_audio0 = time.monotonic()
@@ -392,6 +511,7 @@ def render(
             target,
             list(layers[0].cutaways) if layers else [],
             draft,
+            log,
         )
         mix = Path(audio.mix)
         if not mix.is_file():
@@ -420,43 +540,46 @@ def render(
             )
             video_s += time.monotonic() - tv
             te = time.monotonic()
-            partial = out_path.with_name(out_path.stem + ".partial.mp4")
-            encoder = Proc(
-                encoder_args(planned.width, planned.height, job.fps, mix, partial, draft=draft),
-                stdin=True,
-            )
-            try:
-                compose_rendition(
-                    job,
-                    rendition,
-                    planned,
-                    segments,
-                    list(zip(layer.cutaways, cut_files, strict=True)),
-                    layer.graphics,
-                    encoder,
-                    rows,
+            with config.staged_output(out_path, overwrite=replace, log=log) as partial:
+                encoder = Proc(
+                    encoder_args(
+                        planned.width,
+                        planned.height,
+                        job.fps,
+                        config.recheck(mix),
+                        config.recheck(partial, write=True),
+                        draft=draft,
+                    ),
+                    stdin=True,
                 )
-                encoder.finish()
-                partial.replace(out_path)
-            except BaseException:
-                encoder.kill()
-                if partial.exists():
-                    partial.unlink()
-                raise
+                try:
+                    compose_rendition(
+                        job,
+                        rendition,
+                        planned,
+                        segments,
+                        list(zip(layer.cutaways, cut_files, strict=True)),
+                        layer.graphics,
+                        encoder,
+                        rows,
+                    )
+                    encoder.finish()
+                except BaseException:
+                    encoder.kill()
+                    raise
             encode_s += time.monotonic() - te
             for sf in [*segments, *cut_files]:
-                if sf.path.exists():
-                    sf.path.unlink()
+                _drop_work_file(job, sf.path)
             step(f"encoded {planned.id}")
 
         prov_path = target / "provenance.csv"
-        prov_count = write_provenance(rows, prov_path)
+        prov_count = write_provenance(rows, prov_path, config=config, log=log, overwrite=replace)
         tver = time.monotonic()
         files, verification, problems = verify_outputs(
             list(zip(plan.renditions, outputs, strict=True)),
             total_frames=plan.total_frames,
             fps=job.fps,
-            provenance_rows=count_rows(prov_path),
+            provenance_rows=count_rows(prov_path, config=config),
             config=config,
         )
         t_verify = time.monotonic() - tver
@@ -540,9 +663,11 @@ def render(
             ),
             warnings=_dedupe(all_warnings),
         )
-        receipt_path = write_receipt(receipt, target / "receipt.json")
-        (target / "plan.json").write_text(plan.to_json(), encoding="utf-8")
-        (target / "edl.json").write_text(_canonical_edl(doc), encoding="utf-8")
+        receipt_path = write_receipt(
+            receipt, target / "receipt.json", config=config, log=log, overwrite=replace
+        )
+        config.write_text(target / "plan.json", plan.to_json(), log=log)
+        config.write_text(target / "edl.json", _canonical_edl(doc), log=log)
         result = RenderResult(
             plan=plan,
             files=files,
@@ -558,11 +683,14 @@ def render(
                 result=result,
                 verified=verification.model_dump(mode="json"),
                 fix="render again; if it repeats, the receipt lists what each file decoded to",
-                details={"problems": problems[:8]},
+                details=_problem_details(problems),
             )
         return result
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        try:
+            config.remove_tree(work_dir, log)
+        finally:
+            _record_manifest(config, target, log)
 
 
 # ---------------------------------------------------------------- reference frames
@@ -599,7 +727,7 @@ def reference_frame(
     """
     prov = config.resolve_read(receipt.provenance, kind="file")
     row: ProvenanceRow | None = None
-    for candidate in read_provenance(prov, rendition=rendition):
+    for candidate in read_provenance(prov, rendition=rendition, config=config):
         if candidate.out_frame == out_frame:
             row = candidate
             break
@@ -613,33 +741,69 @@ def reference_frame(
         refs[0] = FrameRef(source_id=refs[0].source_id, frame=source_frame)
     folder = _receipt_folder(receipt, config)
     doc: e.Edl | None = None
-    if folder is not None and (folder / "edl.json").is_file():
+    if folder is not None:
         try:
-            doc = e.load_edl(json.loads((folder / "edl.json").read_text(encoding="utf-8")))
+            doc = e.load_edl(json.loads(_files.read_text(folder / "edl.json", config=config)))
         except (CutsceneError, ValueError):
             doc = None
+    if doc is not None and e.edl_sha256(doc) != receipt.edl_sha256:
+        doc = None
     ground = doc.timeline.background if doc is not None else "#000000"
+    pack_box: list[PackBundle | None] = []
+
+    def edit_pack() -> PackBundle | None:
+        if not pack_box:
+            pack_box.append(_load_pack(doc, config, None) if doc is not None else None)
+        return pack_box[0]
 
     def resolve(display: str) -> Path:
         return config.resolve_read(display, must_exist=False)
 
     def missing_card(leaf: Leaf) -> Path:
         if doc is None:
-            raise NotFound(f"card {leaf.file} is gone and edl.json is not beside the receipt")
+            raise NotFound(
+                f"card {leaf.file} is gone and the edl.json beside the receipt is missing "
+                "or is not the edit the receipt names"
+            )
         seg_id = Path(leaf.file).stem.removeprefix("card_")
         seg = doc.segment(seg_id)
         if not isinstance(seg, e.CardSegment):
             raise NotFound(f"card {leaf.file} names no card segment")
-        pack = _load_pack(doc, config, None)
-        out = resolve(leaf.file)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        return _seams.render_card(seg, doc.timeline, pack, config, out)
+        # Rebuilt into the cache, never at the receipt's path: that path is only a lookup.
+        out = config.cache_path(
+            "render", cache_key("card", receipt.edl_sha256, seg_id, receipt.draft), ".png"
+        )
+        return _seams.render_card(seg, doc.timeline, edit_pack(), config, out)
 
     def missing_proxy(leaf: Leaf) -> Path:
         assert leaf.proxy_of is not None
         source = config.resolve_read(leaf.proxy_of, kind="file")
         info = _seams.probe_file(source, config)
         return ensure_proxy(source, info, config)
+
+    trusted: dict[str | None, tuple[str, ...]] = {}
+
+    def look_filters(leaf: Leaf) -> tuple[str, ...]:
+        """The look's filters rebuilt from edl.json through M6's allowlist.
+
+        A receipt is a file anyone can edit, so its ``look_filters`` strings
+        are never handed to ffmpeg. The leaf's look id picks the look in the
+        edit list that the receipt names (by sha256); a receipt that grades
+        with a look the edit does not define is refused.
+        """
+        if leaf.look is None and not leaf.look_filters:
+            return ()
+        if doc is None or leaf.look is None or leaf.look not in doc.looks:
+            raise InvalidInput(
+                f"a transform in the receipt grades with look {leaf.look}, and the edl.json "
+                "beside the receipt does not define it",
+                fix="render the edit again; the receipt and edl.json do not belong together",
+            )
+        if leaf.look not in trusted:
+            trusted[leaf.look] = tuple(
+                _seams.look_filters(doc.looks[leaf.look], config, edit_pack())
+            )
+        return trusted[leaf.look]
 
     ctx = EvalContext(
         transforms=receipt.transforms,
@@ -648,6 +812,7 @@ def reference_frame(
         missing_card=missing_card,
         missing_proxy=missing_proxy,
         ground=ground,
+        look_filters=look_filters,
     )
     return evaluate(row.transform_id, iter(refs), ctx)
 
@@ -662,6 +827,8 @@ def render_segment_files(
     config: Config,
     rendition: str | None = None,
     pack: PackBundle | None = None,
+    overwrite: bool = True,
+    log: WriteLog | None = None,
 ) -> list[Path]:
     """Write each storyline segment as its own H.264 file with its own sound, named ``NN_<segment id>.mp4``.
 
@@ -670,12 +837,16 @@ def render_segment_files(
     overlay or caption. A clip whose sound goes to the voice or ambience bus
     at speed 1 carries its source audio for its span; every other segment
     carries silence of its length. Files are numbered from 01 in storyline
-    order and replace files of the same name. Each is decoded after writing,
+    order. Each file is written to an unguessable temporary name and renamed
+    into place, so a symbolic or hard link at its name is refused rather than
+    written through; with ``overwrite`` false an existing file is refused
+    (code ``exists``). The files are recorded in ``log`` when one is given, so
+    the caller can list them in its manifest. Each is decoded after writing,
     and a frame count that differs from the plan raises ``Contradiction``.
     """
     doc = e.load_edl(edl, config)
-    base = config.resolve_write(out_dir)
-    base.mkdir(parents=True, exist_ok=True)
+    log = log if log is not None else WriteLog()
+    base = config.make_dirs(out_dir, log=log)
     required_features()
     pack = _load_pack(doc, config, pack)
     media = _seams.media_for_edl(doc, config, pack)
@@ -690,8 +861,8 @@ def render_segment_files(
         out_dir=base,
     )
     planned = plan.renditions[0]
-    work_dir = _work_folder(config, "segments", plan.edl_sha256, os.getpid(), time.time_ns())
-    keep_dir = _work_folder(config, "keep", plan.edl_sha256, False)
+    work_dir = config.work_dir("render", log)
+    keep_dir = _keep_folder(config, "keep", plan.edl_sha256, False)
     job = Job(
         edl=doc,
         config=config,
@@ -725,17 +896,18 @@ def render_segment_files(
                 audio_source = job.source_path(seg.source)
                 src_fps = e.parse_fps(info.video.fps or "30/1")
                 audio_start = float(Fraction(pseg.source_in_frame or 0) / src_fps)
-        ff.run_ffmpeg(
-            segment_file_args(
-                sf.path,
-                out,
-                duration_s=pseg.frames / float(job.fps),
-                audio_source=audio_source,
-                audio_start_s=audio_start,
-            ),
-            timeout_s=None,
-        )
-        sf.path.unlink()
+        with config.staged_output(out, overwrite=overwrite, log=log) as temp:
+            ff.run_ffmpeg(
+                segment_file_args(
+                    sf.path,
+                    config.recheck(temp, write=True),
+                    duration_s=pseg.frames / float(job.fps),
+                    audio_source=config.recheck(audio_source) if audio_source else None,
+                    audio_start_s=audio_start,
+                ),
+                timeout_s=None,
+            )
+        _drop_work_file(job, sf.path)
         return out
 
     shown = [i for i in range(len(doc.video)) if plan.segments[i].frames > 0]
@@ -743,9 +915,9 @@ def render_segment_files(
         with ThreadPoolExecutor(max_workers=SEGMENT_WORKERS) as pool:
             written = list(pool.map(one, shown))
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        config.remove_tree(work_dir, log)
     for i, out in zip(shown, written, strict=True):
-        frames = ff.count_frames(out)
+        frames = ff.count_frames(config.recheck(out))
         expected = plan.segments[i].frames
         if frames != expected:
             raise Contradiction(

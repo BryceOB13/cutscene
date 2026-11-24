@@ -215,6 +215,10 @@ _NOISE_FLAG_TEXT = re.compile(r"^[aptu]([+][aptu])*$")
 _RATIONAL_TEXT = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:/[0-9]+(?:\.[0-9]+)?)?$")
 _BOOL_TEXT = {"true": "1", "false": "0", "1": "1", "0": "0"}
 
+PROBLEMS_LISTED = 3
+"""Problems a refused look lists in its error at most; the rest are counted (``validate_edl``
+returns them all), so the envelope stays within the 500 tokens of CONTRACTS.md section 2."""
+
 # ---------------------------------------------------------------- checking
 
 
@@ -449,7 +453,11 @@ def look_filters(look: Look, *, config: Config, pack: PackBundle | None) -> list
     of range.
     """
     problems = _look_problems(look)
-    listed = [{"path": p, "message": m} for p, m, _ in problems]
+    listed: dict[str, Any] = {
+        "problems": [{"path": p, "message": m[:200]} for p, m, _ in problems[:PROBLEMS_LISTED]]
+    }
+    if len(problems) > PROBLEMS_LISTED:
+        listed["problems_left_out"] = len(problems) - PROBLEMS_LISTED
     refusals = [(p, m) for p, m, refused in problems if refused]
     if refusals:
         pointer, message = refusals[0]
@@ -458,14 +466,14 @@ def look_filters(look: Look, *, config: Config, pack: PackBundle | None) -> list
             code="look_not_allowed",
             fix=f"remove or replace the look entry at {pointer}; allowed filters: "
             + ", ".join(LOOK_FILTERS),
-            details={"problems": listed},
+            details=listed,
         )
     if problems:
         pointer, message, _ = problems[0]
         raise InvalidInput(
             message,
             fix=f"change the value at {pointer} to one the filter accepts",
-            details={"problems": listed},
+            details=listed,
         )
     out: list[str] = []
     if look.lut is not None:
