@@ -45,7 +45,7 @@ These rules bind every tool, in every module. The registry enforces the ones it 
 Results:
 
 1. A result holds what the agent needs for its next decision: counts, paths and a few numbers. Anything longer goes to a file and the result carries its path in `detail` (or `report`, `plan`, `packed`, `beats`, `style` where the model names it so).
-2. A list in a result is capped. `validate_edl` returns at most `ISSUE_LIMIT` (50) issues; every other list returns at most `LINE_LIMIT` (20) entries. A capped result says how many entries were left out and where the full list is. One exception: `contact_sheet`'s `times` and `file_of` hold one entry per tile, up to the sheet's 64, because each entry names a tile of the image in the same result (a 64-tile sheet of one file measured 374 tokens; the default 12-tile call stays within its 250-token budget).
+2. A list in a result is capped. `validate_edl` returns at most `ISSUE_LIMIT` (50) issues; every other list returns at most `LINE_LIMIT` (20) entries. A capped result says how many entries were left out and where the full list is. One exception: `contact_sheet`'s `times` and `file_of` hold one entry per tile, up to the sheet's 64, because each entry names a tile of the image in the same result (a 64-tile sheet of one file measured 374 tokens; the default 12-tile call stays within its 250-token budget). Its `files` is capped: over `LINE_LIMIT` files it names the first 19, each cut to 20 estimated tokens, and its last entry reads `<N> more files, all listed in <path>`, a `sheets` cache file with every file and the file of every tile; `file_of` points the tiles of the files left out at that entry. A value a result quotes back from the caller (a key, an id, a union tag, a path cell) is cut in the middle by estimated tokens (`cutscene.tokens.fit_tokens`), never by characters, so text in a script that runs one token per character is held as short as Latin text: an issue's key at 12 tokens, a quoted value at 16, Pydantic's own message at 30, a `validate_edl` issue past 120 cut to about 70 (its full text goes to the detail file), a `probe` path cell at 24.
 3. A per-file table is `columns` plus `rows` (arrays), so key names are sent once. `probe` returns this form.
 4. No result repeats its input. No result carries a sha256: hashes are in the receipt and in detail files.
 5. An optional output field defaults to `None`, `False`, `0` or empty, and all of those mean "nothing to report". The registry leaves such fields out of the JSON (`exclude_none`, `exclude_defaults`). A field whose value always matters is required. `tests/test_registry.py::test_output_models_follow_the_compact_rules` checks every output model.
@@ -84,6 +84,8 @@ Result budgets. Each module ships a test that calls its tool on the generated te
 | `run_checks`, all passing | 120 tokens; each problem adds at most 80 |
 | `export` | 350 tokens |
 | `reference_analyze`, `style_match` | 400 tokens each |
+
+The last guard. Each tool holds its own budget; the registry also cuts any `ok` result whose compact JSON passes 48,000 characters or whose token estimate times 1.15 passes 14,000 (`RESULT_CEILING_CHARS`, `RESULT_CEILING_TOKENS`). It writes the whole result to `<cache>/results/<key>.json`, halves the result's longest lists (then cuts its longest strings in the middle) until it fits, and adds a warning that names the file.
 
 What the run records. When `ToolContext.call_log` is set (the benchmark sets `CUTSCENE_CALL_LOG` for its tooled and mcp variants), the registry appends one JSON line per call with the tool, status, elapsed time and the result's size in tokens. `results/1` stores the sums in `handed`, so a report can say how many tokens cutscene's own tools put into the agent's context.
 
@@ -217,7 +219,19 @@ class Config(BaseModel):                 # frozen; every path absolute
     def resolve_read(self, path: PathLike, *, must_exist: bool = True,
                      kind: Literal["any", "file", "dir"] = "any") -> Path   # PathRefused, NotFound
     def resolve_write(self, path: PathLike) -> Path                         # PathRefused; creates nothing
+    def recheck(self, real: Path, *, write: bool = False) -> Path           # PathRefused when real now leads elsewhere
     def display_path(self, path: PathLike) -> str     # relative to base_dir when inside it
+    # files, every one reached through cutscene.safefs (walked without following a link)
+    def read_bytes / read_text / open_read(path, *, builtin_packs=False)
+    def write_bytes / write_text / open_write(path, ..., *, overwrite=True, log: WriteLog | None = None)
+    def open_arg(self, path, *, builtin_packs=False) -> safefs.FileArg      # a file for ffmpeg to read as /dev/fd/N
+    def staged_arg(self, path, *, overwrite=True, log=None, finish=None) -> ContextManager[safefs.FileArg]
+                                                      # a fresh file ffmpeg writes as /dev/fd/N; lands at path on exit
+    def make_dirs / make_link / work_dir / remove / remove_tree / open_append
+    def manifest_key(self) -> bytes                   # 32 random bytes in <cache>/manifest/key, made on first use
+    def write_manifest(self, folder, log: WriteLog) -> Path                 # signed; see section 5
+    def read_manifest(self, folder) -> list[dict] | None                    # None unless it verifies for this folder
+    def clear_written(self, folder, *, select: Callable[[str], bool] | None = None) -> ClearResult
     def cache_path(self, namespace: str, key: str, suffix: str = "") -> Path   # <cache>/<namespace>/<key><suffix>
     def describe(self) -> dict[str, Any]
 
@@ -234,7 +248,7 @@ def user_cache_dir(env: Mapping[str, str] | None = None) -> Path
 
 Lookup order for `load_config`: the explicit path, then `CUTSCENE_CONFIG`, then `./cutscene.toml`, then defaults (the working directory is the one footage root, `./out` the output root, `./out/.cache` the cache). `CUTSCENE_CACHE_DIR` overrides the cache.
 
-Path policy. `resolve_read` and `resolve_write` expand `~`, resolve symlinks and `..`, and then test the real path against the roots. A link inside a root that points outside it is refused. cutscene's own data folders are not read roots, so a caller-supplied path never reaches `tasks/<id>/solution/`. With no footage root configured every read is refused with code `no_roots` and a fix that names `--root`; with no output root every write is refused with code `no_output_root` and a fix that names `--out`. The MCP server and the benchmark build their configuration with `explicit_config`, never with the defaults.
+Path policy. `resolve_read` and `resolve_write` expand `~`, resolve symlinks and `..`, and then test the real path against the roots. A link inside a root that points outside it is refused. A regular file with more than one hard link is refused for reading (code `link_in_the_way`), by `resolve_read` and again by the open itself, because its other name may lie outside every root and anyone who can read a file can make a hard link to it inside one; the packs that ship with cutscene are exempt, because package installers hard-link installed files. A path handed to another program is handed as an open descriptor (`open_arg`, `staged_arg`), never by name, so nothing can change between the check and the program's open. cutscene's own data folders are not read roots, so a caller-supplied path never reaches `tasks/<id>/solution/`. With no footage root configured every read is refused with code `no_roots` and a fix that names `--root`; with no output root every write is refused with code `no_output_root` and a fix that names `--out`. The MCP server and the benchmark build their configuration with `explicit_config`, never with the defaults.
 
 A cache entry is keyed by everything its content depends on: `cache_key(fingerprint, parameters..., MODULE_CACHE_VERSION)`. The fingerprint of a file is its sha256 when known, else `(real path, size, mtime_ns)`. Because a key is 64 bits, an entry also stores the values it was keyed on and a reader compares them before trusting it.
 
@@ -389,6 +403,7 @@ def estimate_tokens(text: str) -> int                      # no tokenizer; the s
 def count_tokens(text: str, encoding: str = "o200k_base") -> int   # tiktoken when installed, else the estimate
 def json_tokens(value: Any, encoding: str = "o200k_base") -> int   # of compact JSON
 def truncate_to_tokens(text: str, budget: int) -> tuple[str, bool] # whole lines kept; (text, was_cut)
+def fit_tokens(text: str, budget: int) -> str                      # middle replaced by "..." to fit the estimate
 ```
 
 `estimate_tokens` is within 0.95 to 1.09 of the `o200k_base` count on the eleven samples in its docstring. Tools use it for budgets and for the `text_tokens` and `tokens` fields; tests use `count_tokens` and `json_tokens`.
@@ -423,6 +438,8 @@ def ffmpeg_path() -> str;  def ffprobe_path() -> str;  def reset_cache() -> None
 class Unavailable(cutscene.errors.Unavailable):          # code "ffmpeg_feature_missing"
     def __init__(self, feature: str, provided_by: str, detail: str = "", *, fix: str | None = None) -> None
 ```
+
+Files by descriptor. `run_ffmpeg`, `popen_ffmpeg` and `run_ffprobe_json` take `str | os.PathLike` arguments and two keyword arguments: `files: Iterable[FileArg] = ()` (a descriptor named inside a filter argument) and, for ffmpeg, `cwd: int | None` (a folder descriptor the child enters with `fchdir` before it starts). A `cutscene.safefs.FileArg` in the arguments is handed to the child (`pass_fds`) and replaced by `/dev/fd/N`; one being read is rewound first; an output descriptor gets `-f <muxer>` from its target's suffix (`MUXERS`). A `/dev/fd/N` that was not handed over, or that is named twice, raises `ValueError`, as does `+faststart` on a descriptor output, because on macOS a second open of `/dev/fd/N` shares its offset and ffmpeg's faststart pass corrupts the file; `faststart_copy(source, target)` moves the `moov` box first instead (pass it as `finish` to `Config.staged_arg`). `opened(path)` is a context manager that opens a canonical path without following a link (a `FileArg` passes through); `count_frames`, `framemd5`, `decode_raw` and `iter_raw_frames` use it on their input themselves. `bound_luts(chain, config)` copies each `lut3d` file (read through the roots) into a fresh read-only folder under the cache's `looks` namespace and returns the filters with relative names and that folder's descriptor for `cwd`, because `lut3d` picks its format from the file name's suffix and cannot read `/dev/fd/N`. `iter_raw_frames` drains stderr on a thread instead of a temporary file, so nothing is written outside the roots.
 
 `run_ffmpeg` adds `-hide_banner -nostdin` and, with `quiet=True`, `-loglevel error`. `popen_ffmpeg` sends stderr to a pipe nobody drains, which is safe at `-loglevel error` on generated media and cutscene's own intermediates; decode a long or untrusted file with `iter_raw_frames`, whose stderr goes to a temporary file, and stop any started process with `stop_popen` on an error path. `require(feature)` raises `Unavailable` whose `fix` is the command that installs a build with the feature (for `zscale`, `libplacebo`, `drawtext` and `subtitles`: `brew install ffmpeg-full`, then point `CUTSCENE_FFMPEG` and `CUTSCENE_FFPROBE` at it, because that formula is keg-only). Pass `quiet=False` only when you parse filter output (`ebur128`, `loudnorm`). `HDR_ROUTES = ("zscale", "libplacebo", "scale_vt")` is the renderer's order of preference and `capabilities().hdr_routes` lists the ones this build has. This machine's build has `scale_vt` only, and no `drawtext` and no `zscale`.
 
@@ -611,6 +628,7 @@ A render's output folder:
 ```
 
 - A draft render writes into `<out_dir>/draft/` and replaces the previous draft without `overwrite`, because a draft is scratch. A final render refuses to replace an existing final, receipt or provenance file unless `overwrite` is true.
+- Nothing deletes a file the current run did not create, with one agreed exception: the previous run's own outputs in the same folder. A render, a CapCut handoff or draft and a Remotion export list what they wrote in `<folder>/.cutscene-written.json` (`cutscene.written/1`: each file's relative path, size, `mtime_ns` and inode, or a link's target text). The manifest carries the folder's device and inode and an HMAC-SHA256 over all of it under `Config.manifest_key()`. The next run in that folder deletes a listed file only when the manifest verifies for this very folder, the file is unchanged (a regular file with one link and the same size, time and inode, or the same link), and the caller's `select` accepts its name: a render accepts only its own names (`<name>_<rendition>.mp4`, `receipt.json`, `provenance.csv`, `plan.json`, `edl.json`, `checks.json`, `stems/<bus>.wav`), a handoff only its numbered segments, captions, cut list and README, a Remotion export only what it made in `public/`. A manifest written by hand, copied from another folder or from before the HMAC is ignored, and a file it lists stays.
 - `run_checks` takes the folder that holds `receipt.json` (`out_dir` or `out_dir/draft`) and writes `checks.json` beside it.
 - Intermediates (FFV1 segments, rendered text, proxies) go under the cache. A render deletes its own intermediates when it succeeds. FFV1 at 1080x1920 runs near 1 GB a minute and this machine has about 25 GB free, so tests render the 360x640 examples and never keep intermediates.
 
@@ -631,6 +649,12 @@ Cache namespaces (`Config.cache_path(namespace, key, suffix)`), one owner each:
 | `context` | M10 | `context/1` detail files |
 | `estimate` | M9 | nothing yet; reserved |
 | `reference` | R1 | fetched reference videos, `style/1` and `match/1` files |
+| `manifest` | foundation | `key`, the secret that signs output-folder manifests (section 5) |
+| `results` | foundation | an `ok` result the registry cut to fit the ceiling, whole (section 2) |
+| `looks` | foundation (`ffmpeg.bound_luts`) | read-only copies of a look's LUT files, one fresh folder per ffmpeg run, deleted after it |
+| `export`, `errors`, `config` | C1, foundation | detail files of refusals and of `exists` errors that left names out |
+
+The one write outside the configured roots: `cutscene doctor --fetch-models` downloads a whisper.cpp model into that engine's own folder (`WHISPER_CPP_MODELS`, else `<user cache>/models/whisper.cpp`). The folder is created without following a link on the way and the file is streamed over https to an unguessable temporary name created with `O_EXCL`, then renamed into place; no tool call can name that folder.
 
 Detail files and what they hold: `media/1` (`MediaReport`), `transcripts/1` (`TranscriptIndex`), `transcript/1` (`Transcript`), `beats/1` (`BeatGrid`), `validation/1` (`ValidationReport`), `plan/1` (`RenderPlan`), `receipt/1` (`Receipt`), `checks/1` (`CheckReport`), `export/1` (`ExportResult`), `style/1` (`StyleTargets`). `context/1` is `{"schema": "context/1", "pack": "<name@version>", "targets": [StyleTarget...], "assets": [AssetEntry...], "corrections": [str...]}` and `match/1` is `{"schema": "match/1", "score": float, "targets": [{"name", "unit", "target", "tolerance", "measured", "within", "distance"}...]}`; their owners (M10, R1) define a model for each in their own package.
 
@@ -1255,6 +1279,20 @@ def write_runs_csv(records: Iterable[RunRecord], path: Path) -> Path
 - `runs.csv` has one row per attempt with the identity fields, outcome, `profile`, `tokens.total` and each type in `TOKEN_TYPES` order, `list_usd`, `plan_share_pct`, wall minutes and checks passed out of total.
 
 Tests (the fixtures of DESIGN.md section 11.5): `wilson(2, 3)` is (0.208, 0.939) to 3 decimals; 3 of 3 against 0 of 3 gives `fisher_exact` 0.1 and `compare_text` says no detectable difference at alpha 0.05; two identical models give no detectable difference in the bootstrap; `pass_hat_k` of a one-task suite is `None`; `agreement` on 18 labels has `kappa` `None` and says "agreed on 14 of 18"; `rate_text(2, 3)` is "2 of 3"; `cells` puts outage attempts in `outages` and not in `reps`.
+
+### Changes after the wave 1 review
+
+The cross-vendor review of wave 1 and the fix jobs that followed changed these contract signatures, fields and meanings. Every change is additive: each new parameter is keyword-only with a default that keeps the old call working.
+
+- `config` (keyword-only, default `None`) on `core.provenance.write_provenance`, `read_provenance` and `count_rows`, `core.render.load_receipt`, `core.transcribe.load_transcript`, `core.beats.load_beats` and `write_click`, and `cost.usage.parse_claude_code`, `parse_codex` and `parse_transcript`. With a configuration the file is reached through its roots without following a link; without one it is still never written through or read through a link.
+- `cost.prices.price(..., request_input_tokens=None, request_tokens=None)`. `Usage.request_tokens: list[TokenCounts] | None` holds each request's tokens by type. With `request_tokens` (and a long-context tier) each request is priced at its own tier exactly and `per_request` is true; `request_input_tokens` alone still picks the tier per request by its input size, and with neither the short tier is used with an assumption saying so. This replaces the last sentence of the M9 prices bullet.
+- `Receipt.provenance_sha256: str | None`, the sha256 of `provenance.csv`, so the checks notice a provenance file changed after the render.
+- `core.render` refuses a look a segment or overlay uses that grades frames by their place in time (`eval=frame`, a frame variable such as `n` or `t` in an `eq`, `hue` or `vignette` expression, or temporal noise): code `look_not_allowed`. `reference_frame` grades one frame on its own, so such a look would render one picture and rebuild another.
+- `core.render.render_segment_files(..., log=None)` records what it writes in the caller's `WriteLog`, so CapCut's handoff lists the segment files in its manifest.
+- The provenance neighbor test passes a sampled frame when its listed source frame beats every distinguishable neighbor by 1 dB, or when it is the best match and each neighbor within 1 dB is a picture closer to the listed frame than the delivered frame is (low motion and small drafts, where encoding noise exceeds the step between frames).
+- `run_checks` given the `out_dir` of a draft render (no `receipt.json` at its top, one in `draft/`) checks the draft.
+- The Remotion and CapCut connectors write through `Config` (temporary name and rename, never through a link), make Remotion's folder links with `Config.make_link`, and clear only what their signed manifest lists (section 5). CapCut's experimental draft writer reads the template and writes the copy, the backup zip and the meta file the same way.
+- `cutscene.core.ffmpeg` hands files by descriptor and gains `FileArg`, `opened`, `bound_luts`, `LutBinding`, `faststart_copy` and `MUXERS` (section 4.7); `cutscene.safefs` gains `FileArg`, `open_arg`, `staged_arg`, `open_folder`, `read_manifest`, `hard_link_refusal` and `fd_paths`, and `open_read(path, *, allow_hard_links=False)`.
 
 ## 8. Wave 2
 
