@@ -748,6 +748,68 @@ def _dump(model: BaseModel) -> dict[str, Any]:
     return model.model_dump(mode="json", by_alias=True)
 
 
+RESULT_NAMESPACE = "results"
+"""Cache namespace of the files that hold an ``ok`` result cut to fit the ceiling."""
+
+_CEILING_MARGIN = 1.15
+"""The token estimate is held this far under the ceiling (``ESTIMATE_ERROR`` of CONTRACTS.md 8)."""
+
+
+def _fits_ceiling(result: Mapping[str, Any]) -> bool:
+    text = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
+    return (
+        len(text) <= RESULT_CEILING_CHARS
+        and estimate_tokens(text) * _CEILING_MARGIN <= RESULT_CEILING_TOKENS
+    )
+
+
+def _within_ceiling(
+    name: str, result: dict[str, Any], config: Config
+) -> tuple[dict[str, Any], str | None]:
+    """``result`` itself when it fits the ceiling, else a copy with its longest lists cut, and a note.
+
+    Each tool holds its own budget; this is the last guard, so no ``ok``
+    envelope passes ``RESULT_CEILING_TOKENS`` or ``RESULT_CEILING_CHARS``
+    whatever the arguments. The whole result is written to
+    ``<cache>/results/<key>.json`` and the note names that file. Lists are
+    halved, longest first, then long strings are cut in the middle, until
+    the copy fits.
+    """
+    if _fits_ceiling(result):
+        return result, None
+    text = json.dumps(result, indent=1, ensure_ascii=False)
+    try:
+        path = config.cache_path(RESULT_NAMESPACE, cache_key(name, text), ".json")
+        config.write_text(path, text + "\n")
+        where = config.display_path(path)
+    except (CutsceneError, OSError, ValueError):
+        where = "no file (the cache could not be written)"
+    cut = dict(result)
+    for _ in range(64):
+        if _fits_ceiling(cut):
+            break
+        sizes = {
+            key: len(json.dumps(value, ensure_ascii=False))
+            for key, value in cut.items()
+            if isinstance(value, (list, str))
+        }
+        if not sizes:
+            break
+        key = max(sizes, key=lambda k: sizes[k])
+        value = cut[key]
+        if isinstance(value, list) and len(value) > 1:
+            cut[key] = value[: len(value) // 2]
+        elif isinstance(value, list):
+            cut[key] = []
+        else:
+            cut[key] = _elide(value, max(len(value) // 2, 40))
+    note = (
+        f"the {name} result passed the {RESULT_CEILING_TOKENS:,}-token ceiling, so its longest "
+        f"lists were cut; the whole result is in {where}"
+    )
+    return cut, note
+
+
 def _cap_warnings(warnings: Sequence[Any]) -> list[str]:
     """At most MAX_WARNINGS lines, each clipped, with a count of the rest."""
     lines = [_clip(str(w), MAX_WARNING_CHARS) for w in warnings]
@@ -1225,11 +1287,12 @@ def call_tool(
         elif not isinstance(value, spec.output):
             value = spec.output.model_validate(_dump(value))
         images = [str(path) for path in wrapped.images]
+        result, ceiling_note = _within_ceiling(spec.name, _dump_result(value), ctx.config)
         envelope = Envelope(
             status="ok",
-            result=_dump_result(value),
+            result=result,
             verified=wrapped.verified,
-            warnings=_cap_warnings(wrapped.warnings),
+            warnings=_cap_warnings([*wrapped.warnings, *([ceiling_note] if ceiling_note else [])]),
             receipt=wrapped.receipt,
             elapsed_ms=_elapsed_ms(started),
         )

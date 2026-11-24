@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from cutscene.core import ffmpeg as ff
+from cutscene.errors import NotFound
 
 pytestmark = pytest.mark.needs_ffmpeg
 
@@ -247,10 +248,15 @@ def test_iter_raw_frames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert started[0].returncode is not None
     assert started[0].stdout is not None and started[0].stdout.closed
     monkeypatch.undo()
-    # A failed decode raises with ffmpeg's stderr once the frames run out.
-    with pytest.raises(ff.FFmpegError) as info:
+    # A missing file is refused before ffmpeg starts: the file is opened here, by descriptor.
+    with pytest.raises(NotFound):
         list(ff.iter_raw_frames(tmp_path / "missing.mp4", 80, 45))
-    assert "No such file or directory" in info.value.stderr_tail
+    # A failed decode raises with ffmpeg's stderr once the frames run out.
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video file at all" * 64)
+    with pytest.raises(ff.FFmpegError) as info:
+        list(ff.iter_raw_frames(broken, 80, 45))
+    assert info.value.stderr_tail
 
 
 def test_stop_popen_reaps_a_running_process() -> None:

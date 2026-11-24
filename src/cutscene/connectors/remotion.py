@@ -66,7 +66,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -74,9 +74,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cutscene import __version__
+from cutscene import __version__, safefs
 from cutscene.core import edl as e
-from cutscene.errors import NotFound, Refused, ToolError, Unavailable
+from cutscene.errors import CutsceneError, NotFound, ToolError, Unavailable
+from cutscene.safefs import WriteLog
 from cutscene.schemas.base import pointer
 from cutscene.schemas.export import ExportedFile, ExportRequest, ExportResult, Fidelity, RoundTrip
 
@@ -186,14 +187,6 @@ def _rect(values: Sequence[int]) -> list[int]:
 def _pixel(value: float) -> int:
     """The whole pixel nearest a position, halves up: the rule cutscene's overlays use."""
     return math.floor(value + 0.5)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _template_root() -> Any:
@@ -1086,7 +1079,7 @@ def _build(
             }
             page = f"cards/{seg.id}.html"
             public.pages[page] = _fill_template(
-                template.read_text(encoding="utf-8"), values, f"../{folder}/"
+                config.read_text(template, builtin_packs=True), values, f"../{folder}/"
             )
             card_pages[seg.id] = page
 
@@ -1290,7 +1283,7 @@ def _overlays(
         }
         if isinstance(ov, e.ImageOverlay):
             path = resolve_asset(ov.image, config, pack)
-            with Image.open(path) as opened:
+            with config.open_read(path, builtin_packs=True) as handle, Image.open(handle) as opened:
                 iw, ih = ImageOps.exif_transpose(opened).size
             if ov.w is not None and ov.h is not None:
                 w_m, h_m = ov.w, ov.h
@@ -1709,37 +1702,9 @@ def planned_files(request: ExportRequest) -> list[Path]:
     return out
 
 
-def _write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
-
-
-def _place_link(link: Path, target: Path) -> None:
-    """Point ``link`` at ``target``, replacing a link an earlier export made. A real file or folder there is refused."""
-    link.parent.mkdir(parents=True, exist_ok=True)
-    if link.is_symlink():
-        link.unlink()
-    elif link.exists():
-        raise Refused(
-            f"{link} is a real file or folder where the export puts a link to {target.name}",
-            code="exists",
-            fix=f"move {link} out of the project's public folder, or export to another out_dir",
-        )
-    os.symlink(target, link, target_is_directory=target.is_dir())
-
-
-def _clear_stale_links(public_dir: Path, keep: Iterable[str]) -> None:
-    """Remove symbolic links an earlier export left in public/ that this one does not make. Real files stay."""
-    if not public_dir.is_dir():
-        return
-    wanted = {os.path.normpath(public_dir / name) for name in keep}
-    for root, dirnames, filenames in os.walk(public_dir):
-        for name in [*dirnames, *filenames]:
-            path = os.path.join(root, name)
-            if os.path.islink(path) and os.path.normpath(path) not in wanted:
-                os.unlink(path)
+def _public_entry(rel: str) -> bool:
+    """True for a path (relative to the project) that an export makes in ``public/``: a page or a folder link."""
+    return rel.startswith("public/")
 
 
 def export(request: ExportRequest) -> ExportResult:
@@ -1749,50 +1714,55 @@ def export(request: ExportRequest) -> ExportResult:
     ``node_modules`` there is left alone, so a project that was installed
     can be exported into again with ``overwrite``. ``options["verify"]``
     true runs :func:`verify_project` when ``node_modules`` exists.
+
+    Every file is written through the configuration (``Config.write_bytes``:
+    a fresh temporary name created with ``O_EXCL`` and renamed into place,
+    never through a link) and every folder link through ``Config.make_link``.
+    What the export made is listed in the project's signed manifest
+    (``.cutscene-written.json``); the next export into the same folder first
+    removes the pages and links in ``public/`` that manifest lists and that
+    are unchanged since, and nothing else. A link or file in ``public/``
+    that no export of this cache made is never removed: a link name it
+    occupies is refused with code ``exists``.
     """
     config = request.config
     build = _build(request.edl, request.media, config, request.pack)
     project = project_dir(request)
-    project.mkdir(parents=True, exist_ok=True)
+    log = WriteLog()
+    config.make_dirs(project, log=log)
+    config.clear_written(project, select=_public_entry)
     files: list[ExportedFile] = []
 
-    def record(path: Path, role: str, digest: str | None = None) -> None:
+    def put(path: Path, data: bytes, role: str) -> None:
+        config.write_bytes(path, data, overwrite=True, log=log)
         files.append(
             ExportedFile(
                 path=config.display_path(path),
-                sha256=digest or _sha256(path),
-                size_bytes=path.stat().st_size,
+                sha256=hashlib.sha256(data).hexdigest(),
+                size_bytes=len(data),
                 role=role,
             )
         )
 
-    for rel in TEMPLATE_FILES:
-        target = project / rel
-        _write_bytes(target, _template_bytes(rel))
-        record(target, _ROLE_BY_TEMPLATE[rel])
-    edit_json = project / "src" / "edit.json"
-    _write_bytes(
-        edit_json, (json.dumps(build.data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-    )
-    record(edit_json, "timeline")
+    try:
+        for rel in TEMPLATE_FILES:
+            put(project / rel, _template_bytes(rel), _ROLE_BY_TEMPLATE[rel])
+        edit_json = project / "src" / "edit.json"
+        put(
+            edit_json,
+            (json.dumps(build.data, indent=1, ensure_ascii=False) + "\n").encode("utf-8"),
+            "timeline",
+        )
+        public_dir = project / "public"
+        for name, text in sorted(build.public.pages.items()):
+            put(public_dir / name, text.encode("utf-8"), "project")
+        for name, real in sorted(build.public.dirs.items()):
+            config.make_link(public_dir / name, real, log=log)
+    finally:
+        if log.paths(under=project):
+            config.write_manifest(project, log)
 
-    public_dir = project / "public"
-    # public/ planted as a link to a folder outside the output root is refused before anything in it is touched.
-    config.resolve_write(public_dir)
-    _clear_stale_links(public_dir, build.public.dirs)
-    for name, text in sorted(build.public.pages.items()):
-        target = public_dir / name
-        if target.is_symlink():
-            target.unlink()
-        _write_bytes(target, text.encode("utf-8"))
-        record(target, "project")
-    for name, real in sorted(build.public.dirs.items()):
-        link = public_dir / name
-        # A folder planted in place of public/ or public/<kind>/ must not carry the links outside the output root.
-        config.resolve_write(link.parent)
-        _place_link(link, real)
-
-    round_trip = _readback(edit_json, request.edl, build.data, build.public)
+    round_trip = _readback(edit_json, request.edl, build.data, build.public, config)
     app_versions = {"remotion": REMOTION_VERSION}
     notes = [
         f"Pins Remotion {REMOTION_VERSION}, whose license is " + LICENSE_NOTE,
@@ -1823,7 +1793,7 @@ def export(request: ExportRequest) -> ExportResult:
 
 
 def _readback(
-    edit_json: Path, edl: e.Edl, written: Mapping[str, Any], public: _Public
+    edit_json: Path, edl: e.Edl, written: Mapping[str, Any], public: _Public, config: Config
 ) -> RoundTrip:
     """Parse edit.json from disk, compare it with the edit's own layout, and follow every link in public/.
 
@@ -1843,9 +1813,12 @@ def _readback(
         "public links",
     ]
     try:
-        data = json.loads(edit_json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return RoundTrip(ok=False, detail=f"edit.json did not parse back: {exc}.", checked=checked)
+        data = json.loads(config.read_text(edit_json))
+    except (CutsceneError, OSError, ValueError) as exc:
+        reason = getattr(exc, "message", str(exc))
+        return RoundTrip(
+            ok=False, detail=f"edit.json did not parse back: {reason}.", checked=checked
+        )
     problems: list[str] = []
     lay = e.layout(edl)
     if data != json.loads(json.dumps(written)):
@@ -1895,7 +1868,11 @@ def _readback(
     public_dir = edit_json.parent.parent / "public"
     for name, real in sorted(public.dirs.items()):
         link = public_dir / name
-        if not link.is_symlink() or link.resolve() != real.resolve():
+        try:
+            target = os.readlink(link)
+        except OSError:
+            target = ""
+        if not link.is_symlink() or not safefs.same_location(Path(target), real):
             problems.append(f"public/{name} does not link to {real.name}")
     for name in sorted(public.files):
         if not (public_dir / name).is_file():

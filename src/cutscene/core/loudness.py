@@ -32,6 +32,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -131,16 +132,33 @@ class FlatTop(Model):
 # ---------------------------------------------------------------- decoding
 
 
-def _input_args(path: Path) -> list[str]:
-    return ["-i", os.path.abspath(os.fspath(path))]
+def _input_args(path: ff.Arg) -> list[ff.Arg]:
+    return ["-i", path]
 
 
-def _run_decode(path: Path, args: list[str]) -> bytes:
-    """Run one ffmpeg decode and map its failures to cutscene errors."""
-    if not Path(path).exists():
+def _bind(args: Sequence[ff.Arg], path: ff.Arg, arg: ff.FileArg) -> list[ff.Arg]:
+    """``args`` with ``path`` replaced by the file opened for it."""
+    return [arg if a is path else a for a in args]
+
+
+def _display(path: ff.Arg) -> str:
+    return path.display if isinstance(path, ff.FileArg) else os.fspath(path)
+
+
+def _exists(path: ff.Arg) -> bool:
+    return isinstance(path, ff.FileArg) or Path(path).exists()
+
+
+def _run_decode(path: ff.Arg, args: list[ff.Arg]) -> bytes:
+    """Run one ffmpeg decode and map its failures to cutscene errors.
+
+    The file is handed to ffmpeg by descriptor (:func:`cutscene.core.ffmpeg.opened`).
+    """
+    if not _exists(path):
         raise NotFound(f"no file at {os.fspath(path)}", fix="pass the path of an existing file")
     try:
-        res = ff.run_ffmpeg(args, timeout_s=_DECODE_TIMEOUT_S)
+        with ff.opened(path) as arg:
+            res = ff.run_ffmpeg(_bind(args, path, arg), timeout_s=_DECODE_TIMEOUT_S)
     except ff.FFmpegTimeout:
         raise
     except ff.FFmpegError as exc:
@@ -149,28 +167,28 @@ def _run_decode(path: Path, args: list[str]) -> bytes:
     return res.stdout
 
 
-def _raise_decode_error(path: Path, exc: ff.FFmpegError) -> None:
+def _raise_decode_error(path: ff.Arg, exc: ff.FFmpegError) -> None:
     if _NO_AUDIO.search(exc.stderr):
         raise InvalidInput(
-            f"{Path(path).name} has no audio stream",
+            f"{Path(_display(path)).name} has no audio stream",
             code="no_audio",
             fix="pass a file that holds audio, for example a WAV, MP3, M4A or a video with sound",
         ) from None
     if _MISSING.search(exc.stderr):
         raise NotFound(
-            f"no file at {os.fspath(path)}", fix="pass the path of an existing file"
+            f"no file at {_display(path)}", fix="pass the path of an existing file"
         ) from None
 
 
 def _decode(
-    path: Path,
+    path: ff.Arg,
     *,
     sample_rate: int | None,
     channels: int | None,
     start_s: float | None = None,
     duration_s: float | None = None,
 ) -> np.ndarray:
-    args: list[str] = []
+    args: list[ff.Arg] = []
     if start_s is not None:
         if start_s < 0:
             raise InvalidInput(f"start_s is {start_s}; it must be 0 or more", fix="start_s: 0")
@@ -234,21 +252,16 @@ def decode_stereo(path: Path, *, sample_rate: int = 48000) -> np.ndarray:
 
 def _native(path: Path) -> tuple[np.ndarray, int]:
     """The first audio stream at its own rate and channel count, unclipped: (samples (n, ch), rate)."""
-    if not Path(path).exists():
+    if not _exists(path):
         raise NotFound(f"no file at {os.fspath(path)}", fix="pass the path of an existing file")
-    info = ff.run_ffprobe_json(
-        [
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=channels,sample_rate",
-            os.path.abspath(os.fspath(path)),
-        ]
-    )
+    with ff.opened(path) as arg:
+        info = ff.run_ffprobe_json(
+            ["-select_streams", "a:0", "-show_entries", "stream=channels,sample_rate", arg]
+        )
     streams = info.get("streams") or []
     if not streams:
         raise InvalidInput(
-            f"{Path(path).name} has no audio stream",
+            f"{Path(_display(path)).name} has no audio stream",
             code="no_audio",
             fix="pass a file that holds audio, for example a WAV, MP3, M4A or a video with sound",
         )
@@ -279,7 +292,7 @@ def _summary_value(text: str, name: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def measure_loudness(path: Path) -> LoudnessReport:
+def measure_loudness(path: ff.Arg) -> LoudnessReport:
     """Integrated loudness, loudness range, true peak and sample peak of the first audio stream.
 
     One ``ffmpeg -af ebur128=peak=sample+true`` run reads the whole stream.
@@ -304,10 +317,11 @@ def measure_loudness(path: Path) -> LoudnessReport:
         "null",
         "-",
     ]
-    if not Path(path).exists():
+    if not _exists(path):
         raise NotFound(f"no file at {os.fspath(path)}", fix="pass the path of an existing file")
     try:
-        res = ff.run_ffmpeg(args, quiet=False, timeout_s=_LOUDNESS_TIMEOUT_S)
+        with ff.opened(path) as arg:
+            res = ff.run_ffmpeg(_bind(args, path, arg), quiet=False, timeout_s=_LOUDNESS_TIMEOUT_S)
     except ff.FFmpegTimeout:
         raise
     except ff.FFmpegError as exc:
@@ -337,7 +351,7 @@ def measure_loudness(path: Path) -> LoudnessReport:
         integrated = None
         lra = None
     return LoudnessReport(
-        path=os.fspath(path),
+        path=_display(path),
         duration_s=round(max(duration, 0.0), 3),
         integrated_lufs=None if integrated is None else round(integrated, 2),
         loudness_range_lu=None if lra is None else round(lra, 2),
@@ -347,16 +361,11 @@ def measure_loudness(path: Path) -> LoudnessReport:
     )
 
 
-def _stream_duration(path: Path) -> float:
-    info = ff.run_ffprobe_json(
-        [
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=duration:format=duration",
-            os.path.abspath(os.fspath(path)),
-        ]
-    )
+def _stream_duration(path: ff.Arg) -> float:
+    with ff.opened(path) as arg:
+        info = ff.run_ffprobe_json(
+            ["-select_streams", "a:0", "-show_entries", "stream=duration:format=duration", arg]
+        )
     for item in [*(info.get("streams") or []), info.get("format") or {}]:
         value = item.get("duration")
         if value not in (None, "N/A"):
@@ -918,7 +927,7 @@ def detect_clipping(path: Path, *, min_run: int = 3) -> ClippingReport:
     tops = _flat_tops(x, rate, min_run)
     longest = max(tops, key=lambda f: (f.samples, -f.at_s), default=None)
     return ClippingReport(
-        path=os.fspath(path),
+        path=_display(path),
         full_scale_samples=full,
         flat_tops=len(tops),
         longest_flat_top=longest.samples if longest is not None else 0,

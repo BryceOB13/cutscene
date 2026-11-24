@@ -286,7 +286,8 @@ def _render_audio(
 
     from cutscene.core.loudness import measure_loudness
 
-    loudness = measure_loudness(config.recheck(mix_path))
+    with config.open_arg(mix_path) as mix_arg:
+        loudness = measure_loudness(mix_arg)
     warnings = job.warnings + mastered.warnings
     if job.crests_rebuilt:
         warnings.append(
@@ -421,8 +422,7 @@ class _Job:
     def _write_tmp(self, stem: str, x: FloatArray) -> Path:
         """Write ``x`` as a float WAV in this run's work folder and return its path."""
         path = self._tmp(stem)
-        self.config.write_bytes(path, _wav_f32(x), overwrite=False, log=self.log)
-        return self.config.recheck(path)
+        return self.config.write_bytes(path, _wav_f32(x), overwrite=False, log=self.log)
 
     def _drop(self, path: Path) -> None:
         """Delete a work file this run wrote."""
@@ -1221,7 +1221,7 @@ class _Job:
                 "-filter_threads",
                 "1",
                 "-i",
-                str(src),
+                self.config.open_arg(src),
                 "-af",
                 "ebur128=peak=true" if peak else "ebur128",
                 "-f",
@@ -1256,7 +1256,7 @@ class _Job:
                 "-filter_threads",
                 "1",
                 "-i",
-                str(src),
+                self.config.open_arg(src),
                 "-af",
                 chain,
                 "-ac",
@@ -1288,7 +1288,7 @@ class _Job:
                 "-filter_threads",
                 "1",
                 "-i",
-                str(src),
+                self.config.open_arg(src),
                 "-af",
                 f"loudnorm=I={target:g}:TP={tp:.2f}:LRA={LRA_FLOOR_LU:g}:print_format=json",
                 "-f",
@@ -1313,13 +1313,13 @@ class _Job:
         """
         src = self._write_tmp(stem, x)
         pad = SAMPLE_RATE
-        args = ["-filter_threads", "1", "-i", str(src)]
+        args: list[ff.Arg] = ["-filter_threads", "1", "-i", self.config.open_arg(src)]
         side: Path | None = None
         if key is None:
             graph = f"[0:a]apad=pad_len={pad},{chain}[o]"
         else:
             side = self._write_tmp(stem + "_key", key)
-            args += ["-i", str(side)]
+            args += ["-i", self.config.open_arg(side)]
             graph = f"[0:a]apad=pad_len={pad}[m];[1:a]apad=pad_len={2 * pad}[k];[m][k]{chain}[o]"
         args += [
             "-filter_complex",
@@ -1379,7 +1379,7 @@ class _Job:
         if tempo is not None and abs(tempo - 1.0) > 1e-9:
             ff.require("atempo")
             af.extend(f"atempo={t:.6f}" for t in _atempo_factors(tempo))
-        args = [
+        args: list[ff.Arg] = [
             "-filter_threads",
             "1",
             "-ss",
@@ -1387,7 +1387,7 @@ class _Job:
             "-t",
             f"{dur_s:.6f}",
             "-i",
-            str(path),
+            self.config.open_arg(path),
             "-map",
             "0:a:0",
             "-vn",
@@ -1463,13 +1463,14 @@ class _Job:
 
 def _probe_audio(path: Path) -> _SourceAudio:
     """The audio facts of one file from one ffprobe call."""
-    data = ff.run_ffprobe_json(
-        [
-            "-show_entries",
-            "stream=index,codec_type,start_time,duration,avg_frame_rate,r_frame_rate:format=start_time,duration",
-            str(path),
-        ]
-    )
+    with safefs.open_arg(path) as arg:
+        data = ff.run_ffprobe_json(
+            [
+                "-show_entries",
+                "stream=index,codec_type,start_time,duration,avg_frame_rate,r_frame_rate:format=start_time,duration",
+                arg,
+            ]
+        )
     fmt = data.get("format") or {}
     fmt_start = _num(fmt.get("start_time"), 0.0)
     fmt_dur = _num(fmt.get("duration"), 0.0)

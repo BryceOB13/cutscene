@@ -163,6 +163,13 @@ def _resolve_target(target: Path | Sequence[Path], config: Config) -> _Target:
             receipt = _receipt_in(path, config)
             if receipt is not None:
                 return _Target(path, {}, receipt)
+            # A draft render writes into <out_dir>/draft/, so the out_dir the
+            # render was given is checked through the draft it holds.
+            draft = path / "draft"
+            if os.path.isdir(draft) and not os.path.islink(draft):
+                receipt = _receipt_in(draft, config)
+                if receipt is not None:
+                    return _Target(draft, {}, receipt)
             videos, left_out = _videos_in(path, config)
             if not videos:
                 shown = short_path(config.display_path(path), PATH_CHARS)

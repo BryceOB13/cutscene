@@ -40,8 +40,10 @@ the edit needs). Others come from the shared set: ``invalid_input``,
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -76,7 +78,13 @@ from cutscene.core.render.plan import (
 )
 from cutscene.core.render.receipt import ffmpeg_build, load_receipt, machine, utc_now, write_receipt
 from cutscene.core.render.verify import verify_outputs
-from cutscene.core.render.video import EvalContext, Leaf, Proc, evaluate
+from cutscene.core.render.video import (
+    EvalContext,
+    Leaf,
+    Proc,
+    evaluate,
+    refuse_frame_varying,
+)
 from cutscene.errors import (
     Contradiction,
     CutsceneError,
@@ -324,6 +332,39 @@ def _issue_detail(report: Any, config: Config) -> str | None:
     return config.display_path(path)
 
 
+_OUTPUT_NAME = re.compile(r"[a-z0-9_]{1,40}_[A-Za-z][A-Za-z0-9_]{0,63}\.mp4")
+"""A render output's name: ``<name>_<rendition>.mp4`` (section 5 of CONTRACTS.md)."""
+
+
+def _refuse_frame_varying_looks(doc: e.Edl) -> None:
+    """Refuse a look that grades frames by their place in time, for every look a segment or overlay uses.
+
+    The renderer grades a segment as one stream, while ``reference_frame``
+    (and so the provenance check) grades one frame on its own, so a look
+    with ``eval=frame``, a frame variable or temporal noise would render one
+    picture and rebuild another (``refuse_frame_varying``, code
+    ``look_not_allowed``).
+    """
+    used = {getattr(seg, "look", None) for seg in doc.video}
+    used |= {getattr(ov, "look", None) for ov in doc.overlays}
+    for look_id in sorted(i for i in used if i is not None and i in doc.looks):
+        refuse_frame_varying(look_id, doc.looks[look_id])
+
+
+def _render_owned(rel: str) -> bool:
+    """True for a path (relative to a render folder) that a render writes, so clearing may remove it.
+
+    Clearing a folder before a render removes only files the cache's signed
+    manifest lists, and of those only ones with a render's own names: an
+    output, a receipt, provenance, plan, edit list, checks report or stem.
+    """
+    if rel in _RENDER_FILES or rel == "checks.json":
+        return True
+    if rel.startswith("stems/") and rel[len("stems/") :] in _STEM_FILES:
+        return True
+    return "/" not in rel and _OUTPUT_NAME.fullmatch(rel) is not None
+
+
 def _in_the_way(target: Path, names: Sequence[str]) -> list[Path]:
     """The names inside ``target`` that something already occupies (a link counts)."""
     found: list[Path] = []
@@ -370,15 +411,15 @@ def _stale_checks(target: Path) -> bool:
 
 
 def _drop_work_file(job: Job, path: Path) -> None:
-    """Delete an FFV1 intermediate from this render's own work folder (a fresh folder only this run writes)."""
-    if path.parent != job.work_dir:
+    """Delete an FFV1 intermediate this render wrote into its own work folder, and nothing else.
+
+    The file must be in the job's write log with the same inode
+    (``Config.remove``); a file put there by anyone else stays.
+    """
+    if path.parent != job.work_dir or job.log is None:
         return
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    if stat.S_ISREG(st.st_mode):
-        os.unlink(path)
+    with contextlib.suppress(CutsceneError):
+        job.config.remove(path, job.log)
 
 
 def _record_manifest(config: Config, target: Path, log: WriteLog) -> None:
@@ -428,6 +469,7 @@ def render(
     pack = _load_pack(doc, config, pack)
     media = _seams.media_for_edl(doc, config, pack)
     warnings = _validate(doc, config, pack, media)
+    _refuse_frame_varying_looks(doc)
     plan = build_plan(
         doc,
         config=config,
@@ -454,7 +496,7 @@ def render(
     outputs = [target / f"{stem}_{r.id}.mp4" for r in chosen]
     config.make_dirs(target, log=log)
     if draft:
-        config.clear_written(target)
+        config.clear_written(target, select=_render_owned)
         found = _in_the_way(
             target,
             [*(p.name for p in outputs), *_RENDER_FILES, *(f"stems/{n}" for n in _STEM_FILES)],
@@ -466,7 +508,7 @@ def render(
         if found and not overwrite:
             _refuse_in_the_way(found, target, config, draft=False)
         if overwrite:
-            config.clear_written(target)
+            config.clear_written(target, select=_render_owned)
     if _stale_checks(target):
         warnings.append(
             f"{config.display_path(target / 'checks.json')} predates this render; run run_checks again"
@@ -486,6 +528,7 @@ def render(
         work_dir=work_dir,
         keep_dir=keep_dir,
         cancelled=is_cancelled,
+        log=log,
     )
     steps = len(chosen) * (len(doc.video) + 2) + 3
     done = [0]
@@ -540,15 +583,15 @@ def render(
             )
             video_s += time.monotonic() - tv
             te = time.monotonic()
-            with config.staged_output(out_path, overwrite=replace, log=log) as partial:
+            with (
+                config.staged_arg(
+                    out_path, overwrite=replace, log=log, finish=ff.faststart_copy
+                ) as partial,
+                config.open_arg(mix) as mix_arg,
+            ):
                 encoder = Proc(
                     encoder_args(
-                        planned.width,
-                        planned.height,
-                        job.fps,
-                        config.recheck(mix),
-                        config.recheck(partial, write=True),
-                        draft=draft,
+                        planned.width, planned.height, job.fps, mix_arg, partial, draft=draft
                     ),
                     stdin=True,
                 )
@@ -812,6 +855,7 @@ def reference_frame(
         missing_card=missing_card,
         missing_proxy=missing_proxy,
         ground=ground,
+        config=config,
         look_filters=look_filters,
     )
     return evaluate(row.transform_id, iter(refs), ctx)
@@ -872,6 +916,7 @@ def render_segment_files(
         draft=False,
         work_dir=work_dir,
         keep_dir=keep_dir,
+        log=log,
     )
 
     def one(i: int) -> Path:
@@ -896,13 +941,18 @@ def render_segment_files(
                 audio_source = job.source_path(seg.source)
                 src_fps = e.parse_fps(info.video.fps or "30/1")
                 audio_start = float(Fraction(pseg.source_in_frame or 0) / src_fps)
-        with config.staged_output(out, overwrite=overwrite, log=log) as temp:
+        with contextlib.ExitStack() as stack:
+            temp = stack.enter_context(
+                config.staged_arg(out, overwrite=overwrite, log=log, finish=ff.faststart_copy)
+            )
+            frames_in = stack.enter_context(config.open_arg(sf.path))
+            sound = stack.enter_context(config.open_arg(audio_source)) if audio_source else None
             ff.run_ffmpeg(
                 segment_file_args(
-                    sf.path,
-                    config.recheck(temp, write=True),
+                    frames_in,
+                    temp,
                     duration_s=pseg.frames / float(job.fps),
-                    audio_source=config.recheck(audio_source) if audio_source else None,
+                    audio_source=sound,
                     audio_start_s=audio_start,
                 ),
                 timeout_s=None,
@@ -917,7 +967,8 @@ def render_segment_files(
     finally:
         config.remove_tree(work_dir, log)
     for i, out in zip(shown, written, strict=True):
-        frames = ff.count_frames(config.recheck(out))
+        with config.open_arg(out) as written_arg:
+            frames = ff.count_frames(written_arg)
         expected = plan.segments[i].frames
         if frames != expected:
             raise Contradiction(
@@ -946,7 +997,7 @@ def _render_output(result: RenderResult, plan_path: str, config: Config) -> Rend
         duration_s=round(plan.duration_s, 3),
         files=[
             RenderedFile(rendition=f.rendition, path=f.path, width=f.width, height=f.height)
-            for f in result.files
+            for f in result.files[:LINE_LIMIT]
         ],
         lufs=first.lufs if first is not None else None,
         true_peak_db=first.true_peak_db if first is not None else None,
@@ -993,6 +1044,10 @@ def render_tool(args: RenderInput, ctx: ToolContext) -> ToolResult[RenderOutput]
     warnings = list(result.warnings)
     if hidden:
         warnings.append(f"more cuts miss a beat than are listed; see {plan_path}")
+    if len(result.files) > LINE_LIMIT:
+        warnings.append(
+            f"{len(result.files) - LINE_LIMIT} more rendered file(s) are listed in {result.receipt}"
+        )
     return ToolResult(
         result=out,
         verified=result.verified.model_dump(mode="json") if result.verified else None,

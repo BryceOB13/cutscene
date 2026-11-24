@@ -372,17 +372,58 @@ def test_the_template_carries_no_remotion_source() -> None:
 
 
 def test_a_second_export_keeps_node_modules_and_clears_stale_links(tool_config: Config) -> None:
-    doc = _example("lineup")
-    request = _request(doc, tool_config, "again")
-    remotion.export(request)
-    project = remotion.project_dir(request)
+    first = _request(_example("lineup"), tool_config, "again")
+    remotion.export(first)
+    project = remotion.project_dir(first)
+    made = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_symlink())
+    assert "public/media/photos" in made
     (project / "node_modules").mkdir()
     (project / "node_modules" / "marker").write_text("installed", "utf-8")
-    stale = project / "public" / "media" / "old"
-    os.symlink(project / "src", stale)
-    remotion.export(request)
+    mine = project / "public" / "media" / "old"
+    os.symlink(project / "src", mine)
+    remotion.export(_request(_example("talking_head"), tool_config, "again"))
     assert (project / "node_modules" / "marker").read_text("utf-8") == "installed"
-    assert not stale.is_symlink()
+    # The earlier export's link that this one does not make is gone ...
+    assert not (project / "public" / "media" / "photos").is_symlink()
+    # ... and a link no export made stays.
+    assert mine.is_symlink()
+
+
+def test_a_tmp_link_beside_each_template_file_writes_nothing_outside(
+    tool_config: Config, tmp_path: Path
+) -> None:
+    """Review finding C2: ``<file>.tmp`` was a predictable name written through a planted link."""
+    request = _request(_example("lineup"), tool_config, "planted")
+    project = remotion.project_dir(request)
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_text("outside every root", "utf-8")
+    for rel in [*remotion.TEMPLATE_FILES, "src/edit.json"]:
+        planted = project / f"{rel}.tmp"
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(victim, planted)
+    result = remotion.export(request)
+    assert result.round_trip.ok is True, result.round_trip.detail
+    assert victim.read_text("utf-8") == "outside every root"
+    for rel in remotion.TEMPLATE_FILES:
+        assert not (project / rel).is_symlink()
+        assert (project / f"{rel}.tmp").is_symlink()
+
+
+def test_a_link_at_a_template_file_is_refused_not_written_through(
+    tool_config: Config, tmp_path: Path
+) -> None:
+    request = _request(_example("lineup"), tool_config, "linked")
+    project = remotion.project_dir(request)
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_text("outside every root", "utf-8")
+    project.mkdir(parents=True)
+    os.symlink(victim, project / "package.json")
+    with pytest.raises(Refused) as caught:
+        remotion.export(request)
+    assert caught.value.code in {"link_in_the_way", "path_outside_roots"}
+    assert victim.read_text("utf-8") == "outside every root"
 
 
 def test_a_real_folder_where_a_link_goes_is_refused(tool_config: Config) -> None:

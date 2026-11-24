@@ -13,6 +13,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
+from cutscene import safefs
 from cutscene.config import Config, explicit_config
 from cutscene.core import ffmpeg, probe
 from cutscene.core.edl import load_edl
@@ -32,10 +33,12 @@ def _fake_loudness_module() -> types.ModuleType:
     """A stand-in for M3's cutscene.core.loudness: the silent clip is digital silence, the rest -20 LUFS."""
     module = types.ModuleType("cutscene.core.loudness")
 
-    def measure_loudness(path: Path) -> LoudnessReport:
-        silent = Path(path).stem == "silent"
+    def measure_loudness(path: Path | safefs.FileArg) -> LoudnessReport:
+        # Probe hands the file over by descriptor; its display path names it.
+        shown = path.display if isinstance(path, safefs.FileArg) else str(path)
+        silent = Path(shown).stem == "silent"
         return LoudnessReport(
-            path=str(path),
+            path=shown,
             duration_s=1.0,
             integrated_lufs=None if silent else -20.04,
             true_peak_db=None if silent else -3.21,

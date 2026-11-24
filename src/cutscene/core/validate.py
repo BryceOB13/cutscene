@@ -73,6 +73,7 @@ from cutscene.schemas.pack import PackBundle
 from cutscene.schemas.task import Spec, load_spec
 from cutscene.schemas.tools import ISSUE_LIMIT, ValidateEdlInput, ValidateEdlOutput
 from cutscene.schemas.validation import Issue, ValidationReport
+from cutscene.tokens import estimate_tokens, fit_tokens
 from cutscene.tools.registry import ToolContext, tool
 
 __all__ = ["MODULE_CACHE_VERSION", "RULES", "RuleInfo", "compact_output", "validate"]
@@ -496,15 +497,50 @@ def validate(
 # ---------------------------------------------------------------- the tool
 
 
+ISSUE_TOKENS = 120
+"""Estimated tokens past which an issue in a result is cut (:func:`fit_issue`).
+
+Section 2 allows a result 90 tokens per issue over the valid result's size,
+which already carries fields an invalid one leaves out; the estimate runs a
+little high on punctuation (the crop rule's issue: 90 estimated, 93 counted),
+so only an issue well past the allowance is cut. A cut issue comes to about
+70 tokens with its share of the ``detail`` path."""
+
+_ISSUE_SHARES = (("message", 28), ("fix", 16), ("path", 10))
+"""How an issue over ``ISSUE_TOKENS`` is cut: each field to at most this many estimated tokens.
+
+The cut issue stays well under the 90 tokens section 2 allows, so the
+``detail`` path the result then carries fits in the same allowance."""
+
+
+def fit_issue(issue: Issue) -> Issue:
+    """``issue`` itself when it fits ``ISSUE_TOKENS``, else a copy with its long fields cut in the middle.
+
+    A rule's message or fix can quote a value the caller sent (a 3,000
+    character id, a key in a script that runs one token per character); the
+    copy keeps both ends of each, and the full text stays in the detail file.
+    """
+    if estimate_tokens(json.dumps(issue.to_json_dict(), ensure_ascii=False)) <= ISSUE_TOKENS:
+        return issue
+    update = {
+        name: fit_tokens(str(getattr(issue, name)), budget)
+        for name, budget in _ISSUE_SHARES
+        if getattr(issue, name)
+    }
+    return issue.model_copy(update=update)
+
+
 def compact_output(report: ValidationReport, config: Config) -> ValidateEdlOutput:
     """The ``validate_edl`` result for a report: at most ``ISSUE_LIMIT`` issues, errors first.
 
-    When issues are left out, the full report is written to the cache
-    namespace ``validate`` and its path is returned as ``detail``.
+    Each issue shown fits ``ISSUE_TOKENS`` (:func:`fit_issue`). When issues are
+    left out or cut, the full report is written to the cache namespace
+    ``validate`` and its path is returned as ``detail``.
     """
     issues = [*report.errors, *report.warnings]
+    shown = [fit_issue(i) for i in issues[:ISSUE_LIMIT]]
     detail = None
-    if len(issues) > ISSUE_LIMIT:
+    if len(issues) > ISSUE_LIMIT or shown != issues[:ISSUE_LIMIT]:
         text = report.to_json()
         path = config.cache_path("validate", cache_key(text, MODULE_CACHE_VERSION), ".json")
         config.write_text(path, text + "\n")
@@ -513,7 +549,7 @@ def compact_output(report: ValidationReport, config: Config) -> ValidateEdlOutpu
         ok=report.ok,
         errors=len(report.errors),
         warnings=len(report.warnings),
-        issues=issues[:ISSUE_LIMIT],
+        issues=shown,
         frames=report.frames,
         duration_s=round(report.duration_s, 3) if report.duration_s is not None else None,
         detail=detail,

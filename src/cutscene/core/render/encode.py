@@ -18,7 +18,6 @@ values, compared before the proxy is reused.
 from __future__ import annotations
 
 import json
-import os
 import threading
 from collections.abc import Sequence
 from fractions import Fraction
@@ -32,8 +31,10 @@ from cutscene.core.render.video import (
     LANCZOS_FLAGS,
     input_matrix,
     route_filters,
+    source_bit_depth,
     transpose_filters,
 )
+from cutscene.errors import CutsceneError
 from cutscene.schemas.render import EncodeSettings
 
 if TYPE_CHECKING:
@@ -95,18 +96,34 @@ def encode_settings(draft: bool) -> EncodeSettings:
     return EncodeSettings(preset="medium", crf=16, threads=4, audio_bitrate=AUDIO_BITRATE)
 
 
+def _faststart(out: ff.Arg) -> list[str]:
+    """``-movflags +faststart`` for an output named by path; nothing for a descriptor.
+
+    ffmpeg's faststart pass reopens its output, which a descriptor cannot do
+    safely; a descriptor output is moved into place through
+    :func:`cutscene.core.ffmpeg.faststart_copy` instead (``Config.staged_arg``
+    with ``finish``).
+    """
+    return [] if isinstance(out, ff.FileArg) else ["-movflags", "+faststart"]
+
+
 def encoder_args(
     width: int,
     height: int,
     fps: Fraction,
-    audio: Path | None,
-    out: Path,
+    audio: ff.Arg | None,
+    out: ff.Arg,
     *,
     draft: bool,
-) -> list[str]:
-    """ffmpeg arguments that encode RGB frames from stdin, with ``audio`` muxed as AAC, into ``out``."""
+) -> list[ff.Arg]:
+    """ffmpeg arguments that encode RGB frames from stdin, with ``audio`` muxed as AAC, into ``out``.
+
+    ``audio`` and ``out`` may be :class:`cutscene.core.ffmpeg.FileArg` objects
+    (``Config.open_arg`` and ``Config.staged_arg``), which the runner hands
+    over by descriptor.
+    """
     settings = encode_settings(draft)
-    args = [
+    args: list[ff.Arg] = [
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -119,7 +136,7 @@ def encoder_args(
         "-",
     ]
     if audio is not None:
-        args += ["-i", str(audio)]
+        args += ["-i", audio]
     args += ["-map", "0:v:0"]
     if audio is not None:
         args += ["-map", "1:a:0"]
@@ -150,13 +167,12 @@ def encoder_args(
             "2",
         ]
     args += [
-        "-movflags",
-        "+faststart",
+        *_faststart(out),
         *ff.bitexact_output_args(threads=settings.threads),
         "-f",
         "mp4",
         "-y",
-        str(out),
+        out,
     ]
     return args
 
@@ -194,12 +210,13 @@ def ensure_proxy(path: Path, info: MediaInfo, config: Config) -> Path:
     side of :data:`PROXY_SHORT_EDGE` pixels or less). The proxy is H.264 at
     CRF 18 in BT.709 SDR, upright, with every source frame at its source
     timestamp. HDR sources go through the first route of
-    :func:`cutscene.core.ffmpeg.capabilities` ``.hdr_routes``.
+    :func:`cutscene.core.ffmpeg.capabilities` ``.hdr_routes``. ``path`` must be
+    inside the read roots (``PathRefused`` otherwise).
     """
     size = proxy_size(info)
     if size is None or info.video is None:
         return path
-    real = Path(path).resolve()
+    real = config.resolve_read(path, kind="file")
     v = info.video
     route: str | None = None
     if v.hdr:
@@ -212,7 +229,7 @@ def ensure_proxy(path: Path, info: MediaInfo, config: Config) -> Path:
     with _PROXY_LOCKS_GUARD:
         lock = _PROXY_LOCKS.setdefault(str(out), threading.Lock())
     with lock:
-        return _build_proxy(real, v, keyed, route, size, out)
+        return _build_proxy(real, v, keyed, route, size, out, config)
 
 
 def _build_proxy(
@@ -222,21 +239,67 @@ def _build_proxy(
     route: str | None,
     size: tuple[int, int],
     out: Path,
+    config: Config,
 ) -> Path:
-    """Reuse the proxy at ``out`` when its sidecar matches ``keyed``, else encode it there."""
+    """Reuse the proxy at ``out`` when its sidecar matches ``keyed``, else encode it there.
+
+    The proxy is encoded to a fresh temporary name and moved onto ``out``
+    (``Config.staged_output``), and the sidecar is written and read through the
+    configuration, so a link planted in the cache is refused, never followed.
+    For the ``scale_vt`` route a software decode with upload is tried when the
+    VideoToolbox decode fails (:func:`route_filters`).
+    """
     meta = out.with_suffix(".json")
-    if out.is_file() and meta.is_file():
+    try:
+        recorded = json.loads(config.read_bytes(meta, limit=65536))
+        if recorded == keyed and config.resolve_read(out, kind="file") == out:
+            return out
+    except (CutsceneError, OSError, ValueError):
+        pass
+    attempts = [False, True] if route == "scale_vt" else [False]
+    last: ff.FFmpegError | None = None
+    for upload in attempts:
         try:
-            if json.loads(meta.read_text(encoding="utf-8")) == keyed:
-                return out
-        except (OSError, ValueError):
-            pass
-    in_args: list[str] = ["-noautorotate"]
+            with (
+                config.staged_arg(out) as temp,
+                config.open_arg(real) as source,
+            ):
+                ff.run_ffmpeg(_proxy_args(source, v, route, size, temp, upload), timeout_s=None)
+            break
+        except ff.FFmpegError as exc:
+            last = exc
+    else:
+        assert last is not None
+        if route == "scale_vt":
+            raise ff.Unavailable(
+                "the scale_vt HDR route",
+                "VideoToolbox (macOS)",
+                f"neither a VideoToolbox decode nor a software decode with upload converted "
+                f"{real.name} for its draft proxy",
+                fix="install an ffmpeg build with zscale (--enable-libzimg) or libplacebo, "
+                "such as the Homebrew ffmpeg formula, so a software HDR route is used",
+            ) from last
+        raise last
+    config.write_text(meta, json.dumps(keyed, sort_keys=True))
+    return out
+
+
+def _proxy_args(
+    real: ff.Arg,
+    v: VideoInfo,
+    route: str | None,
+    size: tuple[int, int],
+    out: ff.Arg,
+    upload: bool,
+) -> list[ff.Arg]:
+    """ffmpeg arguments that write the proxy of ``real`` to ``out``."""
+    in_args: list[ff.Arg] = ["-noautorotate"]
     chain: list[str] = []
     matrix = input_matrix(v.color_matrix, max(v.stored_width, v.stored_height))
     color_range = v.color_range or "tv"
     if route is not None:
-        extra, route_chain = route_filters(route)
+        depth = source_bit_depth(v.bit_depth, v.pix_fmt)
+        extra, route_chain = route_filters(route, bit_depth=depth, upload=upload)
         in_args += extra
         chain += route_chain
         matrix, color_range = "bt709", "tv"
@@ -247,11 +310,10 @@ def _build_proxy(
     )
     chain.append("format=yuv420p")
     chain.append(SET_BT709)
-    tmp = out.with_name(f"{out.stem}.{os.getpid()}.{threading.get_ident()}.partial.mp4")
-    args = [
+    return [
         *in_args,
         "-i",
-        str(real),
+        real,
         "-map",
         "0:v:0",
         "-an",
@@ -276,26 +338,18 @@ def _build_proxy(
         "-f",
         "mp4",
         "-y",
-        str(tmp),
+        out,
     ]
-    try:
-        ff.run_ffmpeg(args, timeout_s=None)
-        tmp.replace(out)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
-    meta.write_text(json.dumps(keyed, sort_keys=True), encoding="utf-8")
-    return out
 
 
 def segment_file_args(
-    ffv1: Path,
-    out: Path,
+    ffv1: ff.Arg,
+    out: ff.Arg,
     *,
     duration_s: float,
-    audio_source: Path | None,
+    audio_source: ff.Arg | None,
     audio_start_s: float,
-) -> list[str]:
+) -> list[ff.Arg]:
     """ffmpeg arguments that encode one segment's FFV1 frames to H.264 with its own sound as AAC.
 
     With ``audio_source`` the sound is that file's first audio stream from
@@ -304,9 +358,9 @@ def segment_file_args(
     same length.
     """
     settings = encode_settings(False)
-    args: list[str] = ["-i", str(ffv1)]
+    args: list[ff.Arg] = ["-i", ffv1]
     if audio_source is not None:
-        args += ["-i", str(audio_source)]
+        args += ["-i", audio_source]
         afilter = (
             f"[1:a:0]atrim=start={audio_start_s:.6f}:duration={duration_s:.6f},asetpts=PTS-STARTPTS,"
             f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
@@ -341,13 +395,12 @@ def segment_file_args(
         "48000",
         "-ac",
         "2",
-        "-movflags",
-        "+faststart",
+        *_faststart(out),
         *ff.bitexact_output_args(threads=settings.threads),
         "-f",
         "mp4",
         "-y",
-        str(out),
+        out,
     ]
     return args
 

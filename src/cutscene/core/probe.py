@@ -86,6 +86,7 @@ from cutscene.schemas.tools import (
     ProbeInput,
     ProbeOutput,
 )
+from cutscene.tokens import fit_tokens
 from cutscene.tools.registry import ToolContext, ToolResult, tool
 
 __all__ = [
@@ -270,31 +271,6 @@ def _stat_media(real: Path, config: Config | None) -> os.stat_result:
     """The status of regular file ``real``, taken from a descriptor opened without following links."""
     with _open_media(real, config) as handle:
         return os.fstat(handle.fileno())
-
-
-def _recheck(real: Path, config: Config | None) -> None:
-    """Refuse when ``real`` no longer leads to itself; call right before ffprobe or ffmpeg opens it by name.
-
-    With a config this is ``Config.recheck`` with the shipped packs allowed.
-    Without one, the path must still be free of links, as ``_resolve_media``
-    left it.
-    """
-    if config is not None:
-        again = config.resolve_read(real, must_exist=False, builtin_packs=True)
-        same = safefs.same_location(again, real)
-    else:
-        same = os.path.realpath(real) == os.fspath(real)
-    if not same:
-        shown = _shown(real, config)
-        raise PathRefused(
-            f"{shown} changed after it was checked: it now leads elsewhere",
-            code="path_outside_roots",
-            fix="keep links out of the footage folders while a tool runs",
-            details={"path": shown},
-        )
-
-
-# ---------------------------------------------------------------- small helpers
 
 
 def _tag(value: Any) -> str | None:
@@ -604,11 +580,24 @@ def cached_fingerprint(path: Path, config: Config) -> str | None:
 # ---------------------------------------------------------------- probing one file
 
 
+def media_arg(real: Path, config: Config | None) -> safefs.FileArg:
+    """``real`` opened for ffprobe or ffmpeg to read by descriptor; the caller closes it.
+
+    With a config this is ``Config.open_arg`` with the shipped packs allowed;
+    without one the canonical path ``_resolve_media`` returned is opened
+    without following a link. Either way the program reads this file, and a
+    link or a hard link in its place is refused.
+    """
+    if config is not None:
+        return config.open_arg(real, builtin_packs=True)
+    return safefs.open_arg(real)
+
+
 def _ffprobe(real: Path, config: Config | None) -> dict[str, Any]:
-    _recheck(real, config)
-    return ffmpeg.run_ffprobe_json(
-        ["-show_streams", "-show_format", real.as_posix()], timeout_s=FFPROBE_TIMEOUT_S
-    )
+    with media_arg(real, config) as arg:
+        return ffmpeg.run_ffprobe_json(
+            ["-show_streams", "-show_format", arg], timeout_s=FFPROBE_TIMEOUT_S
+        )
 
 
 def _count_video_packets(real: Path, config: Config | None) -> int | None:
@@ -618,19 +607,19 @@ def _count_video_packets(real: Path, config: Config | None) -> int | None:
     the file has other streams, so the container's duration may belong to
     them. One video packet holds one frame for every codec cutscene reads.
     """
-    _recheck(real, config)
     try:
-        data = ffmpeg.run_ffprobe_json(
-            [
-                "-count_packets",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=nb_read_packets",
-                real.as_posix(),
-            ],
-            timeout_s=FFPROBE_TIMEOUT_S,
-        )
+        with media_arg(real, config) as arg:
+            data = ffmpeg.run_ffprobe_json(
+                [
+                    "-count_packets",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=nb_read_packets",
+                    arg,
+                ],
+                timeout_s=FFPROBE_TIMEOUT_S,
+            )
     except ffmpeg.FFmpegError as exc:  # a timeout is an FFmpegError too
         log.warning("could not count the video packets of %s: %s", real.name, exc.code)
         return None
@@ -652,6 +641,8 @@ def _ffprobe_reason(real: Path, stderr: str) -> str:
     text = lines[-1]
     for form in (real.as_posix(), str(real)):
         text = text.replace(f"{form}: ", "").replace(form, real.name)
+    text = re.sub(r"/dev/fd/\d+: ", "", text)
+    text = re.sub(r"/dev/fd/\d+", real.name, text)
     return text[:160]
 
 
@@ -863,7 +854,6 @@ def _measure_loudness(info: MediaInfo, real: Path, config: Config | None) -> Med
     """Fill lufs, true_peak_db and silent on the audio stream through M3's measure_loudness."""
     if info.audio is None:
         return info
-    _recheck(real, config)
     try:
         from cutscene.core.loudness import measure_loudness
     except ImportError:
@@ -872,7 +862,8 @@ def _measure_loudness(info: MediaInfo, real: Path, config: Config | None) -> Med
             feature="loudness",
             fix="install a cutscene build that includes cutscene.core.loudness, or call probe with loudness false",
         ) from None
-    report = measure_loudness(real)
+    with media_arg(real, config) as arg:
+        report = measure_loudness(arg)
     audio = info.audio.model_copy(
         update={
             "lufs": None if report.digital_silence else report.integrated_lufs,
@@ -1370,6 +1361,10 @@ def frame_at(path: Path, time_s: float, *, width: int | None = None) -> Image.Im
 # ---------------------------------------------------------------- the tool
 
 
+PATH_CELL_TOKENS = 24
+"""Estimated tokens a path cell of the probe table may take; a longer path keeps both ends around ``...``."""
+
+
 def probe_row(info: MediaInfo, *, loudness: bool = False) -> list[Any]:
     """One row of the probe table, in ``PROBE_COLUMNS`` order (then ``PROBE_LOUDNESS_COLUMNS``)."""
     v = info.video
@@ -1419,6 +1414,10 @@ def probe_tool(args: ProbeInput, ctx: ToolContext) -> ToolResult[ProbeOutput]:
     ctx.config.write_bytes(detail, report.to_json().encode("utf-8"), overwrite=True)
     columns = list(PROBE_COLUMNS) + (list(PROBE_LOUDNESS_COLUMNS) if args.loudness else [])
     rows = [probe_row(m, loudness=args.loudness) for m in report.files[: args.limit]]
+    for row in rows:
+        # A path cell is held by tokens, so 180 rows of long or CJK names stay
+        # under the ceiling; the detail file holds every path in full.
+        row[0] = fit_tokens(str(row[0]), PATH_CELL_TOKENS)
     warnings: list[str] = []
     if not report.files:
         warnings.append(

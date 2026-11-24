@@ -112,11 +112,23 @@ def test_a_link_that_stays_inside_reads(conf: cfg.Config, tree: Path) -> None:
     assert conf.read_bytes("footage/alias.mov") == b"inside"
 
 
-def test_a_hard_link_reads_as_the_file_inside_the_root(conf: cfg.Config, tree: Path) -> None:
-    """A hard link is the same file listed in two folders; only someone who can read it can make one."""
-    os.link(tree / "footage" / "a.mov", tree / "footage" / "twin.mov")
-    assert conf.read_bytes("footage/twin.mov") == b"inside"
-    assert conf.resolve_read("footage/twin.mov").name == "twin.mov"
+def test_a_hard_link_to_a_file_outside_the_roots_is_not_read(conf: cfg.Config, tree: Path) -> None:
+    """Review finding: a hard link inside a root carried an outside file's bytes into a result.
+
+    A file with more than one link is refused for reading, by the path check
+    and by the open itself, whichever name it is reached by.
+    """
+    os.link(tree / "outside" / "secret.txt", tree / "footage" / "twin.txt")
+    assert conf.can_read(tree / "footage" / "twin.txt")
+    for read in (
+        lambda: conf.read_bytes("footage/twin.txt"),
+        lambda: conf.resolve_read("footage/twin.txt"),
+        lambda: conf.open_arg("footage/twin.txt"),
+        lambda: safefs.open_read(tree / "footage" / "twin.txt"),
+    ):
+        with pytest.raises(PathRefused) as caught:
+            read()
+        assert caught.value.code == "link_in_the_way"
 
 
 def test_a_link_swapped_in_after_the_check_is_not_followed(conf: cfg.Config, tree: Path) -> None:
@@ -869,3 +881,129 @@ def test_e3_a_config_file_with_many_problems_fits_the_budget(tree: Path) -> None
     with pytest.raises(NotFound) as missing:
         cfg.load_config(deep, env={})
     assert json_tokens(envelope_for_exception(missing.value).to_compact_dict()) <= 500
+
+
+# ---------------------------------------------------------------- files handed to ffmpeg
+
+
+def test_a_folder_swapped_while_ffmpeg_writes_sends_nothing_outside(
+    conf: cfg.Config, tree: Path
+) -> None:
+    """Review finding: a render output was swapped for a link between the last check and ffmpeg's open.
+
+    The program now writes through a descriptor to a file created in the
+    walked folder, so swapping the folder for a link to ``outside/`` cannot
+    move the bytes; the move into place then sees the folder has moved and
+    refuses, and nothing outside changes.
+    """
+    from cutscene.core import ffmpeg as ff
+
+    draft = tree / "out" / "r" / "draft"
+    draft.mkdir(parents=True)
+    with pytest.raises(PathRefused):
+        with conf.staged_arg("out/r/draft/clip_9x16.mp4", finish=ff.faststart_copy) as arg:
+            temp_name = next(p.name for p in draft.iterdir() if p.name.endswith(".part.mp4"))
+            (tree / "outside" / temp_name).symlink_to(tree / "outside" / "victim.json")
+            draft.rename(tree / "out" / "r" / "hold")
+            draft.symlink_to(tree / "outside")
+            ff.run_ffmpeg(
+                [
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x48:r=10:d=0.5",
+                    "-c:v",
+                    "mpeg4",
+                    "-f",
+                    "mp4",
+                    "-y",
+                    arg,
+                ]
+            )
+    (tree / "outside" / temp_name).unlink()
+    _outside_untouched(tree)
+    assert not (tree / "outside" / "clip_9x16.mp4").exists()
+
+
+def test_a_temporary_output_replaced_by_a_link_is_refused(conf: cfg.Config, tree: Path) -> None:
+    out = tree / "out"
+    out.mkdir()
+    with pytest.raises(PathRefused) as caught:
+        with conf.staged_arg("out/plan.bin") as arg:
+            os.write(arg.fd, b"mine")
+            temp = next(p for p in out.iterdir() if ".part" in p.name)
+            temp.unlink()
+            temp.symlink_to(tree / "outside" / "victim.json")
+    assert caught.value.code == "link_in_the_way"
+    assert not (out / "plan.bin").exists()
+    _outside_untouched(tree)
+
+
+def test_the_runner_refuses_a_descriptor_it_was_not_handed(conf: cfg.Config, tree: Path) -> None:
+    from cutscene.core import ffmpeg as ff
+
+    with conf.open_arg("footage/a.mov") as arg:
+        named = str(arg)
+        with pytest.raises(ValueError, match="no open file was handed over"):
+            ff.run_ffmpeg(["-i", named, "-f", "null", "-"])
+        with pytest.raises(ValueError, match="once for each use"):
+            ff.run_ffmpeg(["-i", arg, "-i", arg, "-f", "null", "-"])
+    with conf.staged_arg("out/x.mp4") as out:
+        with pytest.raises(ValueError, match="faststart"):
+            ff.run_ffmpeg(["-f", "lavfi", "-i", "color", "-movflags", "+faststart", out])
+        os.write(out.fd, b"x")
+
+
+# ---------------------------------------------------------------- the manifest
+
+
+def test_a_forged_manifest_deletes_nothing(conf: cfg.Config, tree: Path) -> None:
+    """Review finding: a hand-written manifest listing a person's file (real size, time, inode) removed it."""
+    draft = tree / "out" / "r" / "draft"
+    draft.mkdir(parents=True)
+    notes = draft / "my_notes.txt"
+    notes.write_text("mine", encoding="utf-8")
+    st = notes.stat()
+    forged = {
+        "schema": safefs.MANIFEST_SCHEMA,
+        "folder": [os.stat(draft).st_dev, os.stat(draft).st_ino],
+        "files": [
+            {
+                "path": "my_notes.txt",
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+                "ino": st.st_ino,
+            }
+        ],
+        "mac": "0" * 64,
+    }
+    (draft / safefs.MANIFEST_NAME).write_text(json.dumps(forged), encoding="utf-8")
+    assert conf.read_manifest("out/r/draft") is None
+    assert conf.clear_written("out/r/draft").removed == []
+    assert notes.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_manifest_copied_from_another_folder_is_not_trusted(conf: cfg.Config, tree: Path) -> None:
+    log = cfg.WriteLog()
+    conf.write_bytes("out/a/clip.mp4", b"one", log=log)
+    conf.write_manifest("out/a", log)
+    (tree / "out" / "b").mkdir()
+    (tree / "out" / "b" / "clip.mp4").write_bytes(b"one")
+    shutil.copy(
+        tree / "out" / "a" / safefs.MANIFEST_NAME, tree / "out" / "b" / safefs.MANIFEST_NAME
+    )
+    assert conf.clear_written("out/b").removed == []
+    assert (tree / "out" / "b" / "clip.mp4").exists()
+
+
+def test_clear_written_with_select_removes_only_the_named_kinds(
+    conf: cfg.Config, tree: Path
+) -> None:
+    log = cfg.WriteLog()
+    for name in ("edit_master.mp4", "notes.txt"):
+        conf.write_bytes(f"out/d/{name}", b"x", log=log)
+    conf.write_manifest("out/d", log)
+    result = conf.clear_written("out/d", select=lambda rel: rel.endswith(".mp4"))
+    assert result.removed == ["edit_master.mp4"]
+    assert result.kept == ["notes.txt"]
+    assert (tree / "out" / "d" / "notes.txt").exists()

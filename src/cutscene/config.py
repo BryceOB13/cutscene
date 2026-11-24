@@ -83,8 +83,10 @@ import contextlib
 import hashlib
 import json
 import os
+import secrets
+import stat
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
@@ -92,7 +94,7 @@ from typing import Any, BinaryIO, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from cutscene import safefs
-from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused
+from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused, Refused, ToolError
 from cutscene.safefs import ClearResult, WriteLog, short_path
 from cutscene.tokens import estimate_tokens
 
@@ -129,6 +131,8 @@ DATA_NAMES: tuple[str, ...] = ("schema", "prices", "packs", "tasks", "examples")
 CACHE_KEY_LENGTH = 16
 """Hex characters in a cache key. Short on purpose: cache paths appear in tool results, and a 32-character hex name costs an agent about twice the tokens of a 16-character one."""
 
+_MANIFEST_KEY_BYTES = 32
+"""Length of the secret in ``<cache>/manifest/key`` that signs output-folder manifests."""
 ROOTS_LISTED = 20
 """Roots named in a refusal's details at most; the rest are counted (``LINE_LIMIT`` of section 2)."""
 
@@ -490,8 +494,11 @@ class Config(BaseModel):
         ship with cutscene (M10's pack lookup); no other data folder is ever
         readable this way.
 
-        A hard link is not refused: it is the same file in two folders, and
-        only someone who could already read the file can make one.
+        A regular file with more than one hard link is refused (code
+        ``link_in_the_way``): its other name may lie outside every root, and
+        anyone who can read a file can make a hard link to it inside a root.
+        The packs that ship with cutscene are exempt, because package
+        installers hard-link installed files.
         """
         shown = _cut(path)
         given = _absolute(path, self.base_dir)
@@ -524,7 +531,19 @@ class Config(BaseModel):
                 raise NotFound(f"{shown} is not a file", details={"path": shown})
             if kind == "dir" and not os.path.isdir(real):
                 raise NotFound(f"{shown} is not a folder", details={"path": shown})
+        if not self._shipped(real, pins.builtin_packs):
+            try:
+                st = os.lstat(real)
+            except OSError:
+                st = None
+            if st is not None and stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                raise safefs.hard_link_refusal(shown, st.st_nlink)
         return real
+
+    @staticmethod
+    def _shipped(real: Path, builtin_packs: Path) -> bool:
+        """True for a file in the packs that ship with cutscene, which installers may hard-link."""
+        return real == builtin_packs or builtin_packs in real.parents
 
     def resolve_write(self, path: PathLike) -> Path:
         """Return the real path of a file or folder a tool may write.
@@ -795,9 +814,52 @@ class Config(BaseModel):
         return safefs.open_append(real, log=log, display=self.display_path(real))
 
     def open_read(self, path: PathLike, *, builtin_packs: bool = False) -> BinaryIO:
-        """Open a regular file inside the read roots for reading, without following a link swapped in after the check."""
+        """Open a regular file inside the read roots for reading, without following a link swapped in after the check.
+
+        A file with more than one hard link is refused, as :meth:`resolve_read` says.
+        """
         real = self.resolve_read(path, kind="file", builtin_packs=builtin_packs)
-        return safefs.open_read(real)
+        return safefs.open_read(
+            real, allow_hard_links=self._shipped(real, self._pinned().builtin_packs)
+        )
+
+    def open_arg(self, path: PathLike, *, builtin_packs: bool = False) -> safefs.FileArg:
+        """A file inside the read roots, opened for ffmpeg or ffprobe to read as ``/dev/fd/N``.
+
+        The file is opened here without following any link, so the program
+        reads this file however names change before it starts. Pass the
+        result in the argument list of :mod:`cutscene.core.ffmpeg`'s runners,
+        which hand the descriptor over; close it afterwards (it is a context
+        manager).
+        """
+        real = self.resolve_read(path, kind="file", builtin_packs=builtin_packs)
+        return safefs.open_arg(
+            real,
+            display=self.display_path(real),
+            allow_hard_links=self._shipped(real, self._pinned().builtin_packs),
+        )
+
+    @contextlib.contextmanager
+    def staged_arg(
+        self,
+        path: PathLike,
+        *,
+        overwrite: bool = True,
+        log: WriteLog | None = None,
+        finish: Callable[[BinaryIO, BinaryIO], None] | None = None,
+    ) -> Iterator[safefs.FileArg]:
+        """A fresh file for ffmpeg to write as ``/dev/fd/N``; it lands at ``path`` when the block finishes.
+
+        The same refusals as :meth:`write_bytes`. The program writes through
+        the descriptor, so no link or swapped folder can carry its bytes
+        elsewhere (:func:`cutscene.safefs.staged_arg`). ``finish`` copies the
+        bytes through a post-processing step on the way to ``path``.
+        """
+        real = self._write_target(path)
+        with safefs.staged_arg(
+            real, overwrite=overwrite, log=log, display=self.display_path(real), finish=finish
+        ) as arg:
+            yield arg
 
     def read_bytes(
         self, path: PathLike, *, limit: int | None = None, builtin_packs: bool = False
@@ -833,25 +895,73 @@ class Config(BaseModel):
         entry = self._entry(path)
         return safefs.remove_tree(entry, log, display=self.display_path(entry))
 
+    def manifest_key(self) -> bytes:
+        """The secret that signs this cache's manifests: 32 random bytes in ``<cache>/manifest/key``.
+
+        Made on first use with ``O_EXCL``, read back on every later call. A
+        manifest signed under another key (or under none) is not trusted, so
+        a file listed in a manifest someone else wrote is never deleted.
+        """
+        path = self.cache_path("manifest", "key")
+        try:
+            data = self.read_bytes(path, limit=256)
+        except NotFound:
+            data = b""
+        if len(data) == _MANIFEST_KEY_BYTES:
+            return data
+        if data:
+            raise ToolError(
+                f"{_cut(self.display_path(path))} is not a manifest key cutscene wrote",
+                code="io_error",
+                fix="delete that file; cutscene makes a new key, and earlier outputs are then kept, not cleared",
+            )
+        try:
+            self.write_bytes(path, secrets.token_bytes(_MANIFEST_KEY_BYTES), overwrite=False)
+        except Refused as exc:
+            if exc.code != "exists":
+                raise
+        data = self.read_bytes(path, limit=256)
+        if len(data) != _MANIFEST_KEY_BYTES:
+            raise ToolError(
+                f"{_cut(self.display_path(path))} is not a manifest key cutscene wrote",
+                code="io_error",
+                fix="delete that file; cutscene makes a new key",
+            )
+        return data
+
     def write_manifest(self, folder: PathLike, log: WriteLog) -> Path:
         """Record in ``<folder>/.cutscene-written.json`` every file ``log`` created in ``folder``.
 
-        The next run in the same folder calls :meth:`clear_written`, which
-        deletes those files (if unchanged) and nothing else.
+        The manifest is signed with :meth:`manifest_key` and bound to the
+        folder's device and inode. The next run in the same folder calls
+        :meth:`clear_written`, which deletes those files (if unchanged) and
+        nothing else.
         """
         real = self.resolve_write(folder)
-        target = safefs.write_manifest(real, log, display=self.display_path(real))
+        target = safefs.write_manifest(
+            real, log, key=self.manifest_key(), display=self.display_path(real)
+        )
         return target
 
-    def clear_written(self, folder: PathLike) -> ClearResult:
+    def read_manifest(self, folder: PathLike) -> list[dict[str, Any]] | None:
+        """The entries of ``folder``'s manifest when it verifies, else None (:func:`cutscene.safefs.read_manifest`)."""
+        return safefs.read_manifest(self.resolve_write(folder), key=self.manifest_key())
+
+    def clear_written(
+        self, folder: PathLike, *, select: Callable[[str], bool] | None = None
+    ) -> ClearResult:
         """Delete what the previous run in ``folder`` listed in its manifest, if unchanged since.
 
-        A file the manifest does not list is never touched; a listed file that
-        changed, or became a link, is kept and named in ``kept``. A caller that
+        Only a manifest this cache signed for this very folder is trusted.
+        ``select`` limits the deletion to the paths (relative to ``folder``)
+        it accepts, such as the names a render writes. A file the manifest
+        does not list is never touched; a listed file that changed, became a
+        link or was not selected is kept and named in ``kept``. A caller that
         needs the folder empty then refuses with code ``exists`` for anything
         still in the way.
         """
-        return safefs.clear_written(self.resolve_write(folder))
+        real = self.resolve_write(folder)
+        return safefs.clear_written(real, key=self.manifest_key(), select=select)
 
     # ------------------------------------------------------------ cache
 

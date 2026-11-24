@@ -24,6 +24,7 @@ from typing import Any
 __all__ = [
     "count_tokens",
     "estimate_tokens",
+    "fit_tokens",
     "json_tokens",
     "truncate_to_tokens",
 ]
@@ -123,3 +124,28 @@ def truncate_to_tokens(text: str, budget: int) -> tuple[str, bool]:
         else:
             high = middle - 1
     return text[:low], True
+
+
+def fit_tokens(text: str, budget: int) -> str:
+    """``text`` with its middle replaced by ``...`` so its estimate fits ``budget`` tokens.
+
+    For a value quoted back in a message (an id, a key, a tag a caller sent):
+    both ends stay readable and the length is held by tokens, not
+    characters, so a value in a script that runs one token per character is
+    cut as short as a Latin one. Text that already fits is returned as it is.
+    """
+    if estimate_tokens(text) <= budget:
+        return text
+    if budget <= 1:
+        return "..."
+    low, high = 0, len(text)
+    while low < high:
+        keep = (low + high + 1) // 2
+        head = (keep + 1) // 2
+        shown = text[:head] + "..." + text[len(text) - (keep - head) :]
+        if estimate_tokens(shown) <= budget:
+            low = keep
+        else:
+            high = keep - 1
+    head = (low + 1) // 2
+    return text[:head] + "..." + text[len(text) - (low - head) :]

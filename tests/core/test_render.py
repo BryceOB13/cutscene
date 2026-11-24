@@ -152,12 +152,12 @@ def _fake_fingerprint(path: Path, config: Config | None = None) -> tuple[str, st
     return _sha(path), "full"
 
 
-def _fake_measure_loudness(path: Path) -> LoudnessReport:
+def _fake_measure_loudness(path: ff.Arg) -> LoudnessReport:
     res = ff.run_ffmpeg(
         [
             "-nostats",
             "-i",
-            str(path),
+            path,
             "-map",
             "0:a:0",
             "-af",
@@ -951,7 +951,8 @@ def test_ensure_proxy_makes_a_cached_small_copy(env: dict[str, Any]) -> None:
     from cutscene.core.render import ensure_proxy
 
     config = env["config"]
-    big = env["base"] / "big.mp4"
+    # Inside a footage root: a proxy is made only for a file the configuration may read.
+    big = env["base"] / "packs" / "big.mp4"
     ff.run_ffmpeg(
         [
             "-f",

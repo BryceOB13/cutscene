@@ -54,6 +54,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator, Sequence
@@ -61,15 +62,19 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+from cutscene import safefs
 from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
-from cutscene.errors import InvalidInput, NotFound, ToolError
+from cutscene.errors import InvalidInput, NotFound, Refused, ToolError
 from cutscene.schemas.render import FrameRef
+
+if TYPE_CHECKING:
+    from cutscene.config import Config
 
 __all__ = [
     "FFV1_ARGS",
@@ -80,6 +85,7 @@ __all__ = [
     "blend",
     "cover_zoom",
     "decode_args",
+    "decode_frames",
     "dip",
     "evaluate",
     "extended_frames",
@@ -88,6 +94,7 @@ __all__ = [
     "load_still",
     "resize_box",
     "route_filters",
+    "source_bit_depth",
     "spin_frame",
     "spin_params",
     "transpose_filters",
@@ -137,10 +144,20 @@ class Proc:
     with the tail of stderr on a non-zero exit. :meth:`kill` stops it.
     """
 
-    def __init__(self, args: list[str], *, stdin: bool = False, stdout: bool = False) -> None:
-        self.args = args
+    def __init__(
+        self,
+        args: Sequence[ff.Arg],
+        *,
+        stdin: bool = False,
+        stdout: bool = False,
+        files: Sequence[safefs.FileArg] = (),
+        cwd: int | None = None,
+    ) -> None:
+        self.args = list(args)
         self.started = time.monotonic()
-        self.proc = ff.popen_ffmpeg(args, stdin_pipe=stdin, stdout_pipe=stdout)
+        self.proc = ff.popen_ffmpeg(
+            args, stdin_pipe=stdin, stdout_pipe=stdout, files=files, cwd=cwd
+        )
         self._err = bytearray()
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -205,7 +222,7 @@ class Proc:
         self._thread.join(timeout=10.0)
 
 
-def stream_frames(args: list[str], frame_bytes: int) -> Generator[bytes, None, None]:
+def stream_frames(args: Sequence[ff.Arg], frame_bytes: int) -> Generator[bytes, None, None]:
     """Run ffmpeg with ``args`` (ending in a rawvideo output on stdout) and yield one frame at a time.
 
     The process is stopped when the caller stops early. A non-zero exit
@@ -229,7 +246,7 @@ def stream_frames(args: list[str], frame_bytes: int) -> Generator[bytes, None, N
 
 
 def write_ffv1(
-    path: Path,
+    path: ff.Arg,
     width: int,
     height: int,
     fps: Fraction,
@@ -237,10 +254,16 @@ def write_ffv1(
     *,
     look_filters: Sequence[str] = (),
     cancelled: Callable[[], bool] | None = None,
+    cwd: int | None = None,
 ) -> int:
-    """Grade a stream of RGB frames with a look and store them losslessly as FFV1. Returns the frame count."""
+    """Grade a stream of RGB frames with a look and store them losslessly as FFV1. Returns the frame count.
+
+    ``path`` is normally a descriptor from ``Config.staged_arg``; ``cwd`` is
+    the folder the look's LUT copies sit in
+    (:func:`cutscene.core.ffmpeg.bound_luts`).
+    """
     chain = ",".join([*look_filters, "format=gbrp"])
-    args = [
+    args: list[ff.Arg] = [
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -259,9 +282,9 @@ def write_ffv1(
         "-f",
         "matroska",
         "-y",
-        str(path),
+        path,
     ]
-    proc = Proc(args, stdin=True)
+    proc = Proc(args, stdin=True, cwd=cwd)
     count = 0
     try:
         for frame in frames:
@@ -278,8 +301,84 @@ def write_ffv1(
     return count
 
 
-def apply_look_frame(frame: bytes, width: int, height: int, look_filters: Sequence[str]) -> bytes:
-    """Grade one RGB frame through the same filter chain :func:`write_ffv1` uses."""
+FRAME_VARIABLES = frozenset({"n", "t", "pos", "pts", "r", "tb", "N", "T", "PTS", "TB", "random"})
+"""Names in a look's expression that change from frame to frame (or with the frame rate)."""
+
+_EXPRESSION_FILTERS = frozenset({"eq", "hue", "vignette"})
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def frame_varying(look: e.Look) -> tuple[str, str] | None:
+    """The first part of a look that grades frames differently by their place in time, or None.
+
+    ``(pointer relative to the look, problem)``. A look must give every frame
+    the same grade: the renderer grades a segment as one stream, while
+    :func:`apply_look_frame` (and so ``reference_frame`` and the provenance
+    check) grades one frame on its own, where the frame number, time and
+    position are always those of a first frame. So the renderer refuses
+    ``eval=frame``, an expression that names a frame variable (``n``, ``t``,
+    ``pos``, ``pts``, ``r``, ``tb``) or ``random``, and temporal noise (flags
+    ``t`` or ``a``).
+    """
+    for i, flt in enumerate(look.filters):
+        name = str(flt.name)
+        for option, value in (flt.args or {}).items():
+            pointer = f"/filters/{i}/args/{option}"
+            text = str(value).strip()
+            if option == "eval" and text in ("frame", "1"):
+                return pointer, f"{name} with eval=frame grades each frame differently"
+            if name == "noise" and (option.endswith("_flags") or option.endswith("f")):
+                if "t" in text or "a" in text:
+                    return pointer, f"noise flags {text} change the grain from frame to frame"
+            if name in _EXPRESSION_FILTERS and isinstance(value, str):
+                used = sorted(set(_NAME.findall(text)) & FRAME_VARIABLES)
+                if used:
+                    return (
+                        pointer,
+                        f"{name} {option}={text} uses {', '.join(used)}, which changes from frame to frame",
+                    )
+    return None
+
+
+def refuse_frame_varying(look_id: str, look: e.Look) -> None:
+    """Raise ``Refused(code="look_not_allowed")`` when :func:`frame_varying` finds a part of the look."""
+    found = frame_varying(look)
+    if found is None:
+        return
+    pointer, problem = found
+    raise Refused(
+        f"look {look_id}: {problem}; a look must grade every frame the same",
+        code="look_not_allowed",
+        fix=f"at /looks/{look_id}{pointer}, give a constant number (such as 0.05) "
+        "and drop eval=frame, or use noise flags u or p",
+        details={"path": f"/looks/{look_id}{pointer}"},
+    )
+
+
+def apply_look_frame(
+    frame: bytes,
+    width: int,
+    height: int,
+    look_filters: Sequence[str],
+    *,
+    config: Config | None = None,
+) -> bytes:
+    """Grade one RGB frame through the same filter chain :func:`write_ffv1` uses.
+
+    A LUT in the chain is read through ``config``'s roots into a pinned copy
+    (:func:`cutscene.core.ffmpeg.bound_luts`) when a configuration is given.
+    """
+    with ff.bound_luts(look_filters, config) as bound:
+        return _grade_frame(frame, width, height, bound.filters, bound.cwd)
+
+
+def _grade_frame(
+    frame: bytes,
+    width: int,
+    height: int,
+    look_filters: Sequence[str],
+    cwd: int | None,
+) -> bytes:
     chain = ",".join([*look_filters, "format=gbrp"])
     res = ff.run_ffmpeg(
         [
@@ -303,6 +402,7 @@ def apply_look_frame(frame: bytes, width: int, height: int, look_filters: Sequen
         ],
         stdin=bytes(frame),
         timeout_s=120.0,
+        cwd=cwd,
     )
     size = width * height * 3
     if len(res.stdout) < size:
@@ -317,6 +417,16 @@ def transform_id(transform: dict[str, Any]) -> str:
     """``t`` plus 7 hex characters of the sha256 of a transform's canonical JSON."""
     text = json.dumps(transform, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return "t" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:7]
+
+
+_TRANSFORM_WORDS: dict[str, frozenset[str]] = {
+    "kind": frozenset({"clip", "still", "card"}),
+    "scaler": frozenset({"ffmpeg", "pillow"}),
+    "matrix": frozenset({"bt709", "bt601", "bt2020", "smpte240m"}),
+    "range": frozenset({"tv", "pc"}),
+    "route": frozenset({"zscale", "libplacebo", "scale_vt"}),
+}
+"""The values a leaf transform may hold in the fields that reach ffmpeg's arguments."""
 
 
 @dataclass(frozen=True)
@@ -339,6 +449,8 @@ class Leaf:
     """The HDR to SDR route behind the pixels, for an HLG or PQ source."""
     apply_route: bool = False
     """True when the decoder converts HDR itself; False when it reads an SDR proxy."""
+    depth: int = 10
+    """Bits per sample of the file read; the ``scale_vt`` route downloads 8-bit frames as nv12, deeper ones as p010."""
     rotation: int = 0
     """Display rotation applied while decoding (clips) or EXIF rotation (photos)."""
     matrix: str = "bt709"
@@ -378,6 +490,8 @@ class Leaf:
             out["matrix"] = self.matrix
             out["range"] = self.color_range
             out["apply_route"] = self.apply_route
+            if self.apply_route and self.route == "scale_vt":
+                out["depth"] = self.depth
             if self.region is not None:
                 out["region"] = list(self.region)
         if self.proxy_of is not None:
@@ -386,6 +500,20 @@ class Leaf:
 
     @classmethod
     def from_transform(cls, t: dict[str, Any]) -> Leaf:
+        """The leaf a receipt's transform entry describes.
+
+        Every value that becomes part of an ffmpeg argument is checked against
+        the few values the renderer writes, because a receipt on disk can be
+        edited: an unknown kind, scaler, matrix, range or route raises
+        ``InvalidInput``.
+        """
+        for name, allowed in _TRANSFORM_WORDS.items():
+            value = t.get(name)
+            if value is not None and value not in allowed:
+                raise InvalidInput(
+                    f"a receipt transform has {name} {str(value)[:40]!r}, which the renderer never writes",
+                    fix="render again; the receipt was changed after the render",
+                )
         crop = t.get("crop")
         window = t.get("window")
         region = t.get("region")
@@ -403,6 +531,7 @@ class Leaf:
             look_filters=tuple(t.get("look_filters") or ()),
             route=t.get("route"),
             apply_route=bool(t.get("apply_route", False)),
+            depth=int(t.get("depth", 10)),
             rotation=int(t.get("rotation", 0)),
             matrix=str(t.get("matrix", "bt709")),
             color_range=str(t.get("range", "tv")),
@@ -429,25 +558,48 @@ class Pic:
 # ---------------------------------------------------------------- source decoding
 
 
-@lru_cache(maxsize=256)
-def _start_time_cached(path: str, size: int, mtime_ns: int) -> float:
-    data = ff.run_ffprobe_json(
-        ["-select_streams", "v:0", "-show_entries", "stream=start_time:format=start_time", path]
-    )
+_START_TIMES: dict[tuple[int, int, int, int], float] = {}
+_START_LOCK = threading.Lock()
+
+
+def video_start_time(path: ff.Arg) -> float:
+    """The first timestamp of a file's video stream, in seconds (0 when the file does not say).
+
+    The file is read by descriptor (a :class:`cutscene.safefs.FileArg`, or one
+    opened here without following links), and the answer is kept per device,
+    inode, size and modification time.
+    """
+    own: safefs.FileArg | None = None
+    if isinstance(path, safefs.FileArg):
+        arg = path
+    else:
+        arg = own = safefs.open_arg(Path(path))
+    try:
+        st = os.fstat(arg.fd)
+        key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        with _START_LOCK:
+            hit = _START_TIMES.get(key)
+        if hit is not None:
+            return hit
+        data = ff.run_ffprobe_json(
+            ["-select_streams", "v:0", "-show_entries", "stream=start_time:format=start_time", arg]
+        )
+    finally:
+        if own is not None:
+            own.close()
     streams = data.get("streams") or []
     value = streams[0].get("start_time") if streams else None
     if value in (None, "N/A"):
         value = (data.get("format") or {}).get("start_time")
     try:
-        return float(value) if value not in (None, "N/A") else 0.0
+        found = float(value) if value not in (None, "N/A") else 0.0
     except (TypeError, ValueError):
-        return 0.0
-
-
-def video_start_time(path: Path) -> float:
-    """The first timestamp of a file's video stream, in seconds (0 when the file does not say)."""
-    st = os.stat(path)
-    return _start_time_cached(str(path), st.st_size, st.st_mtime_ns)
+        found = 0.0
+    with _START_LOCK:
+        if len(_START_TIMES) > 256:
+            _START_TIMES.clear()
+        _START_TIMES[key] = found
+    return found
 
 
 def input_matrix(color_matrix: str | None, long_edge: int) -> str:
@@ -468,16 +620,37 @@ def input_matrix(color_matrix: str | None, long_edge: int) -> str:
     return "bt709" if long_edge >= 1280 else "bt601"
 
 
-def route_filters(route: str) -> tuple[list[str], list[str]]:
-    """Input options and filters that convert an HLG or PQ stream to BT.709 SDR by one route."""
+SCALE_VT = "scale_vt=color_matrix=bt709:color_primaries=bt709:color_transfer=bt709"
+"""The VideoToolbox conversion to BT.709 SDR; it keeps the frame's bit depth."""
+
+
+def vt_format(bit_depth: int) -> str:
+    """The software pixel format VideoToolbox frames of a bit depth download to and upload from."""
+    return "p010le" if bit_depth > 8 else "nv12"
+
+
+def route_filters(
+    route: str, *, bit_depth: int = 10, upload: bool = False
+) -> tuple[list[str], list[str]]:
+    """Input options and filters that convert an HLG or PQ stream to BT.709 SDR by one route.
+
+    For ``scale_vt`` the frames download as ``nv12`` from an 8-bit source and
+    ``p010le`` above 8 bits, the formats VideoToolbox keeps. By default the
+    decoder hands VideoToolbox frames to the filter. ``upload`` is for a codec
+    or a frame size VideoToolbox does not decode (FFV1, very small frames):
+    the file is decoded in software and each frame uploaded before
+    ``scale_vt``. Both give the same pixels, because both decoders are exact.
+    """
     if route == "scale_vt":
+        sw = vt_format(bit_depth)
+        if upload:
+            return (
+                ["-init_hw_device", "videotoolbox=vt", "-filter_hw_device", "vt"],
+                [f"format={sw}", "hwupload", SCALE_VT, "hwdownload", f"format={sw}"],
+            )
         return (
             ["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld"],
-            [
-                "scale_vt=color_matrix=bt709:color_primaries=bt709:color_transfer=bt709",
-                "hwdownload",
-                "format=p010le",
-            ],
+            [SCALE_VT, "hwdownload", f"format={sw}"],
         )
     if route == "zscale":
         return (
@@ -502,6 +675,15 @@ def route_filters(route: str) -> tuple[list[str], list[str]]:
     raise InvalidInput(f"unknown HDR route {route!r}", fix="use zscale, libplacebo or scale_vt")
 
 
+def source_bit_depth(bit_depth: int | None, pix_fmt: str | None) -> int:
+    """Bits per sample of a video stream: the probed value, else the number in its pixel format, else 8."""
+    if bit_depth:
+        return int(bit_depth)
+    digits = "".join(ch if ch.isdigit() else " " for ch in (pix_fmt or "")).split()
+    deep = [int(d) for d in digits if int(d) in (9, 10, 12, 14, 16)]
+    return deep[-1] if deep else 8
+
+
 def transpose_filters(rotation: int) -> list[str]:
     """Filters that turn a stored picture upright for a display rotation (probe's convention, 0 to 270)."""
     rotation %= 360
@@ -516,34 +698,36 @@ def transpose_filters(rotation: int) -> list[str]:
 
 def decode_args(
     leaf: Leaf,
-    path: Path,
+    path: ff.Arg,
     first: int,
     count: int,
     *,
     region: tuple[int, int, int, int] | None = None,
-) -> tuple[list[str], int, int]:
+    upload: bool = False,
+) -> tuple[list[ff.Arg], int, int]:
     """ffmpeg arguments that decode ``count`` source frames from frame ``first`` as RGB.
 
     With the ffmpeg scaler the frames come out cropped and scaled to the
     leaf's size. With the Pillow scaler they come out as ``region`` (or the
-    leaf's region) at full resolution. Returns the arguments and the frame
-    width and height.
+    leaf's region) at full resolution. ``upload`` picks the software-decode
+    form of the ``scale_vt`` route (:func:`route_filters`). Returns the
+    arguments and the frame width and height.
     """
     if leaf.fps is None:
         raise InvalidInput("a clip leaf needs a frame rate")
     fps = e.parse_fps(leaf.fps)
     start = video_start_time(path) + float(Fraction(first) / fps)
-    in_args: list[str] = ["-noautorotate"]
+    in_args: list[ff.Arg] = ["-noautorotate"]
     chain: list[str] = []
     route_chain: list[str] = []
     if leaf.apply_route and leaf.route:
-        extra, route_chain = route_filters(leaf.route)
+        extra, route_chain = route_filters(leaf.route, bit_depth=leaf.depth, upload=upload)
         in_args += extra
     if first > 0:
         seek = float(Fraction(first) / fps) - SEEK_MARGIN_S
         if seek > 0:
             in_args += ["-ss", f"{seek:.6f}", "-noaccurate_seek"]
-    in_args += ["-copyts", "-i", str(path), "-map", "0:v:0", "-an", "-sn", "-dn"]
+    in_args += ["-copyts", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn"]
     chain.append(f"fps=fps={e.format_fps(fps)}:start_time={start:.9f}:round=near")
     chain += route_chain
     chain += transpose_filters(leaf.rotation)
@@ -584,6 +768,80 @@ def decode_args(
     return args, width, height
 
 
+def decode_frames(
+    leaf: Leaf,
+    path: ff.Arg,
+    first: int,
+    count: int,
+    *,
+    region: tuple[int, int, int, int] | None = None,
+) -> tuple[Generator[bytes, None, None], int, int]:
+    """Decode ``count`` source frames from frame ``first`` as RGB, one frame at a time.
+
+    The frames are those of :func:`decode_args`. For a clip read through the
+    ``scale_vt`` route, VideoToolbox decodes first; when that fails before the
+    first frame (a codec or a frame size it does not decode), the file is
+    decoded in software and uploaded instead. When both fail, the route is
+    unavailable for this file and :class:`cutscene.core.ffmpeg.Unavailable`
+    says so. Returns the frames and their width and height. A
+    :class:`cutscene.safefs.FileArg` given as ``path`` is read by descriptor
+    and closed when the frames run out or the generator is closed.
+    """
+    variants = [False]
+    if leaf.apply_route and leaf.route == "scale_vt":
+        variants = [False, True]
+    args, width, height = decode_args(leaf, path, first, count, region=region)
+    arg_sets = [args] + [
+        decode_args(leaf, path, first, count, region=region, upload=up)[0] for up in variants[1:]
+    ]
+    owned = path if isinstance(path, safefs.FileArg) else None
+    return _first_that_decodes(arg_sets, width * height * 3, leaf.route, owned), width, height
+
+
+def _first_that_decodes(
+    arg_sets: Sequence[list[ff.Arg]],
+    frame_bytes: int,
+    route: str | None,
+    owned: safefs.FileArg | None = None,
+) -> Generator[bytes, None, None]:
+    try:
+        yield from _decode_first(arg_sets, frame_bytes, route)
+    finally:
+        if owned is not None:
+            owned.close()
+
+
+def _decode_first(
+    arg_sets: Sequence[list[ff.Arg]], frame_bytes: int, route: str | None
+) -> Generator[bytes, None, None]:
+    last_error: ff.FFmpegError | None = None
+    for args in arg_sets:
+        frames = stream_frames(args, frame_bytes)
+        yielded = False
+        try:
+            for buf in frames:
+                yielded = True
+                yield buf
+            return
+        except ff.FFmpegError as exc:
+            if yielded:
+                raise
+            last_error = exc
+        finally:
+            frames.close()
+    assert last_error is not None
+    if len(arg_sets) > 1 and route is not None:
+        raise ff.Unavailable(
+            f"the {route} HDR route",
+            "VideoToolbox (macOS)",
+            f"neither a VideoToolbox decode nor a software decode with upload converted this "
+            f"file: {last_error.stderr_tail.splitlines()[-1] if last_error.stderr_tail else 'no stderr'}",
+            fix="install an ffmpeg build with zscale (--enable-libzimg) or libplacebo, "
+            "such as the Homebrew ffmpeg formula, so a software HDR route is used",
+        ) from last_error
+    raise last_error
+
+
 def resize_box(
     image: Image.Image, size: tuple[int, int], box: tuple[float, float, float, float]
 ) -> Image.Image:
@@ -622,7 +880,7 @@ def _still_cached(path: str, size: int, mtime_ns: int) -> Image.Image:
                 feature="heif",
                 fix="pip install 'cutscene[photo]'",
             ) from None
-    with Image.open(path) as opened:
+    with safefs.open_read(Path(path)) as handle, Image.open(handle) as opened:
         img = ImageOps.exif_transpose(opened) or opened.copy()
         img.load()
         icc = img.info.get("icc_profile")
@@ -654,7 +912,7 @@ def load_still(path: Path) -> Image.Image:
 
 @lru_cache(maxsize=16)
 def _card_cached(path: str, size: int, mtime_ns: int, ground: str) -> Image.Image:
-    with Image.open(path) as opened:
+    with safefs.open_read(Path(path)) as handle, Image.open(handle) as opened:
         img = opened.convert("RGBA")
     base = Image.new("RGBA", img.size, (*hex_rgb(ground), 255))
     base.alpha_composite(img)
@@ -878,6 +1136,15 @@ class EvalContext:
     resolve: Callable[[str], Path]
     """Display path to a real path the renderer may read."""
     look: bool = True
+    config: Config | None = None
+    """The roots a LUT in a rebuilt look is opened through."""
+    look_filters: Callable[[Leaf], Sequence[str]] | None = None
+    """The filter strings of a leaf's look, rebuilt through M6's allowlist.
+
+    A receipt's ``look_filters`` are a record of what ran, never an ffmpeg
+    argument: a receipt on disk can be edited. Without this a graded leaf is
+    refused.
+    """
     missing_card: Callable[[Leaf], Path] | None = None
     missing_proxy: Callable[[Leaf], Path] | None = None
     ground: str = "#000000"
@@ -907,11 +1174,8 @@ def _decoded_frame(leaf: Leaf, path: Path, frame: int) -> np.ndarray:
         return hit
     first = max(frame - REFERENCE_WINDOW, 0)
     count = frame - first + REFERENCE_WINDOW + 1
-    args, fw, fh = decode_args(leaf, path, first, count)
-    decoded = [
-        np.frombuffer(buf, dtype=np.uint8).reshape(fh, fw, 3)
-        for buf in stream_frames(args, fw * fh * 3)
-    ]
+    frames, fw, fh = decode_frames(leaf, safefs.open_arg(path), first, count)
+    decoded = [np.frombuffer(buf, dtype=np.uint8).reshape(fh, fw, 3) for buf in frames]
     if len(decoded) <= frame - first:
         raise ToolError(
             f"source frame {frame} of {leaf.file} could not be decoded",
@@ -957,9 +1221,17 @@ def _leaf_pixels(leaf: Leaf, ref: FrameRef, ctx: EvalContext) -> np.ndarray:
         assert leaf.window is not None
         img = load_card(path, ctx.ground)
         arr = np.asarray(resize_box(img, leaf.size, leaf.window), dtype=np.uint8)
-    if ctx.look and leaf.look_filters:
-        data = apply_look_frame(arr.tobytes(), width, height, leaf.look_filters)
-        arr = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
+    if ctx.look and (leaf.look is not None or leaf.look_filters):
+        if ctx.look_filters is None:
+            raise Refused(
+                f"the receipt lists a grade for {leaf.file}, and no edit list is at hand to rebuild it",
+                code="look_not_allowed",
+                fix="keep edl.json beside receipt.json, or render again",
+            )
+        chain = list(ctx.look_filters(leaf))
+        if chain:
+            data = apply_look_frame(arr.tobytes(), width, height, chain, config=ctx.config)
+            arr = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
     arr = np.ascontiguousarray(arr, dtype=np.uint8)
     ctx.cache[key] = arr
     return arr
@@ -1011,7 +1283,7 @@ def evaluate(tid: str, refs: Iterator[FrameRef], ctx: EvalContext) -> np.ndarray
     if op == "graphic":
         next(refs, None)
         path = ctx.resolve(str(t["png"]))
-        with Image.open(path) as opened:
+        with safefs.open_read(path) as handle, Image.open(handle) as opened:
             img = opened.convert("RGB")
         size = t["size"]
         if img.size != (int(size[0]), int(size[1])):

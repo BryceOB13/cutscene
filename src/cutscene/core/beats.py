@@ -122,10 +122,9 @@ def _bpm_hint(track: Path) -> float | None:
     if m and 50 <= float(m.group(1)) <= 220:
         return float(m.group(1))
     try:
-        info = ff.run_ffprobe_json(
-            ["-show_entries", "format_tags:stream_tags", os.path.abspath(os.fspath(track))]
-        )
-    except ff.FFmpegError:
+        with ff.opened(track) as arg:
+            info = ff.run_ffprobe_json(["-show_entries", "format_tags:stream_tags", arg])
+    except (ff.FFmpegError, CutsceneError):
         return None
     tags: dict[str, Any] = {}
     for item in [info.get("format") or {}, *(info.get("streams") or [])]:
@@ -601,13 +600,23 @@ def write_click(track: Path, grid: BeatGrid, out: Path, *, config: Config | None
             w.writeframes((pcm * 32767).astype("<i2").tobytes())
         _files.write_bytes(out, buffer.getvalue(), config=config)
         return out
-    with _files.staged_output(out, config=config) as tmp:
-        args = ["-y", "-f", "f32le", "-ar", str(CLICK_RATE), "-ac", "1", "-i", "pipe:0"]
+    with _files.staged_arg(out, config=config) as tmp:
+        args: list[ff.Arg] = [
+            "-y",
+            "-f",
+            "f32le",
+            "-ar",
+            str(CLICK_RATE),
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+        ]
         if out.suffix.lower() in (".m4a", ".mp4", ".aac"):
             args += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k"]
-        args += ["-map_metadata", "-1", str(tmp)]
+        args += ["-map_metadata", "-1", tmp]
         ff.run_ffmpeg(args, stdin=pcm.astype("<f4").tobytes(), timeout_s=600.0)
-        if os.lstat(tmp).st_size == 0:
+        if os.fstat(tmp.fd).st_size == 0:
             raise ToolError(f"the click track {out.name} came out empty", code="click_failed")
     return out
 

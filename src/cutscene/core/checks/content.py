@@ -423,7 +423,7 @@ def _neighbor_test(
         )
         listed_psnr = _psnr(img, listed_ref, mask)
         low = listed_psnr if low is None else min(low, listed_psnr)
-        best_other = -1.0
+        neighbors: list[tuple[float, float]] = []
         for k in range(ref.frame - 2, ref.frame + 3):
             if k == ref.frame or k < 0 or k > last:
                 continue
@@ -432,14 +432,38 @@ def _neighbor_test(
                 width,
                 height,
             )
-            if _psnr(other, listed_ref, mask) >= SAME_FRAME_DB:
+            apart = _psnr(other, listed_ref, mask)
+            if apart >= SAME_FRAME_DB:
                 continue
-            best_other = max(best_other, _psnr(img, other, mask))
+            neighbors.append((_psnr(img, other, mask), apart))
         if listed_psnr < floor:
             continue
-        if best_other < 0 or listed_psnr >= best_other + NEIGHBOR_MARGIN_DB:
+        if _shows_listed(listed_psnr, neighbors):
             passed += 1
     return {"passed": passed, "sampled": len(ranked), "low_db": low}
+
+
+def _shows_listed(listed: float, neighbors: Sequence[tuple[float, float]]) -> bool:
+    """Whether a delivered frame shows its listed source frame rather than a neighbor.
+
+    ``listed`` is the delivered frame's PSNR against the listed frame;
+    ``neighbors`` holds, for each distinguishable neighbor, the delivered
+    frame's PSNR against it and the neighbor's PSNR against the listed frame.
+    The frame passes when the listed frame beats every neighbor by
+    :data:`NEIGHBOR_MARGIN_DB`, or when it is the best match and each
+    neighbor that comes within the margin is a picture closer to the listed
+    frame than the delivered frame is. That second case is a low-motion shot
+    or a small draft, where encoding noise is larger than the step between
+    source frames, so no frame can lead by the margin (29.8 against 29.7 dB
+    measured on a correct testsrc final). A frame shifted by one sits on a
+    neighbor instead, and that neighbor then scores above the listed frame.
+    """
+    best = max((score for score, _ in neighbors), default=-1.0)
+    if best < 0 or listed >= best + NEIGHBOR_MARGIN_DB:
+        return True
+    if listed <= best:
+        return False
+    return all(apart >= listed for score, apart in neighbors if score > listed - NEIGHBOR_MARGIN_DB)
 
 
 def _segment_test(
@@ -646,22 +670,23 @@ def _scene_changes(path: Path) -> list[float]:
     """Times ffmpeg's scdet marks as scene changes (score over 6 of 100)."""
     from cutscene.core import ffmpeg as ff
 
-    res = ff.run_ffmpeg(
-        [
-            "-i",
-            str(path),
-            "-map",
-            "0:v:0",
-            "-vf",
-            "scale=320:-2,scdet=threshold=6",
-            "-an",
-            "-f",
-            "null",
-            "-",
-        ],
-        quiet=False,
-        timeout_s=1800.0,
-    )
+    with ff.opened(path) as arg:
+        res = ff.run_ffmpeg(
+            [
+                "-i",
+                arg,
+                "-map",
+                "0:v:0",
+                "-vf",
+                "scale=320:-2,scdet=threshold=6",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ],
+            quiet=False,
+            timeout_s=1800.0,
+        )
     return [float(x) for x in re.findall(r"lavfi\.scd\.time:\s*([0-9.]+)", res.stderr)]
 
 

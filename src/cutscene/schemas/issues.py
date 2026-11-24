@@ -27,11 +27,21 @@ from pydantic.fields import FieldInfo
 
 from cutscene.schemas.base import pointer
 from cutscene.schemas.validation import Issue
+from cutscene.tokens import fit_tokens
 
 __all__ = ["NAME_CHARS", "issues_from_error", "model_issues"]
 
 NAME_CHARS = 40
 """Longest key name from the caller's data that an issue prints; longer ones keep both ends around ``...``."""
+
+NAME_TOKENS = 12
+"""A key name an issue prints is also held to this many estimated tokens (CJK runs one per character)."""
+
+VALUE_TOKENS = 16
+"""A value from the caller's data that a message quotes back is held to this many estimated tokens."""
+
+MESSAGE_TOKENS = 30
+"""Pydantic's own message, which can quote the caller's value (an invalid union tag), is held to this many."""
 
 _TYPE_WORDS = {
     "float_type": "a number",
@@ -95,7 +105,9 @@ def issues_from_error(model: type[BaseModel], data: Any, exc: ValidationError) -
         kind = str(err["type"])
         if len(entries) > 1 and len({str(e["type"]) for e, _ in entries}) > 1:
             # Several union members each rejected the value: report it once.
-            forms = "; ".join(sorted({str(e["msg"]) for e, _ in entries}))
+            forms = fit_tokens(
+                "; ".join(sorted({str(e["msg"]) for e, _ in entries})), MESSAGE_TOKENS
+            )
             message = f"{_label(parts)} matches none of the accepted forms ({forms})"
             issues.append(
                 Issue(
@@ -240,11 +252,11 @@ def _crop_issue(path: str, values: Sequence[float]) -> Issue:
 
 
 def _shorten(text: str, limit: int = NAME_CHARS) -> str:
-    """``text`` with its middle elided when it is longer than ``limit`` characters."""
-    if len(text) <= limit:
-        return text
-    head = (limit - 3 + 1) // 2
-    return text[:head] + "..." + text[len(text) - (limit - 3 - head) :]
+    """``text`` with its middle elided when it is longer than ``limit`` characters or ``NAME_TOKENS`` tokens."""
+    if len(text) > limit:
+        head = (limit - 3 + 1) // 2
+        text = text[:head] + "..." + text[len(text) - (limit - 3 - head) :]
+    return fit_tokens(text, NAME_TOKENS)
 
 
 def _shown_pointer(parts: Sequence[str | int]) -> str:
@@ -412,8 +424,15 @@ def _json(value: Any) -> str:
 
 
 def _short(value: Any, limit: int = 80) -> str:
-    text = _json(value)
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+    """A value the caller sent, as JSON, at most ``limit`` characters and ``VALUE_TOKENS`` tokens."""
+    text = (
+        _json(value)
+        if not isinstance(value, str) or len(value) <= 4 * limit
+        else _json(value[: 2 * limit] + value[-2 * limit :])
+    )
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return fit_tokens(text, VALUE_TOKENS)
 
 
 def _example(field: FieldInfo | None) -> str | None:
@@ -442,7 +461,7 @@ def _message(err: Mapping[str, Any], parts: Sequence[str | int]) -> str:
         return f'unknown key "{name}"'
     if kind in _TYPE_WORDS:
         return f'"{name}" must be {_TYPE_WORDS[kind]}, got {_short(got)}'
-    msg = str(err.get("msg", "invalid value"))
+    msg = fit_tokens(str(err.get("msg", "invalid value")), MESSAGE_TOKENS)
     return f'"{name}": {msg[0].lower() + msg[1:] if msg else msg}, got {_short(got)}'
 
 

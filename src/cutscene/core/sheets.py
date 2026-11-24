@@ -62,14 +62,15 @@ from cutscene.core.probe import (
     VIDEO_EXTENSIONS,
     _open_image,
     _read_cache_json,
-    _recheck,
     _resolve_media,
     expand_paths,
+    media_arg,
     probe_file,
 )
 from cutscene.errors import Cancelled, InvalidInput, NotFound, ToolError, Unavailable
 from cutscene.schemas.media import ContactSheet, MediaInfo, ProbeSkip, SheetTile
-from cutscene.schemas.tools import ContactSheetInput, ContactSheetOutput
+from cutscene.schemas.tools import LINE_LIMIT, ContactSheetInput, ContactSheetOutput
+from cutscene.tokens import fit_tokens
 from cutscene.tools.registry import ToolContext, ToolResult, tool
 
 __all__ = [
@@ -386,9 +387,10 @@ def _video_frame(
     last_error: ffmpeg.FFmpegError | None = None
     for attempt in seeks:
         for args in _frame_args(info, real, attempt, width, height):
-            _recheck(real, config)
             try:
-                res = ffmpeg.run_ffmpeg(args, timeout_s=FRAME_TIMEOUT_S)
+                with media_arg(real, config) as arg:
+                    bound = [arg if a == real.as_posix() else a for a in args]
+                    res = ffmpeg.run_ffmpeg(bound, timeout_s=FRAME_TIMEOUT_S)
             except ffmpeg.FFmpegTimeout:
                 raise
             except ffmpeg.FFmpegError as exc:
@@ -653,6 +655,39 @@ def _is_plain_file(path: Path) -> bool:
         return stat.S_ISREG(os.lstat(path).st_mode)
     except OSError:
         return False
+
+
+FILE_TOKENS = 20
+"""Estimated tokens one file name in a sheet's ``files`` may take; a longer path keeps both ends."""
+
+
+def _listed_files(sheet: ContactSheet, config: Config) -> tuple[list[str], list[int]]:
+    """``files`` and ``file_of`` for a sheet over several files, capped as section 2 asks.
+
+    At most ``LINE_LIMIT`` files are named, each cut to ``FILE_TOKENS``
+    tokens. When the sheet covers more, the last entry says how many were
+    left out and names a detail file in the ``sheets`` cache that lists every
+    file and the file of every tile; ``file_of`` points the tiles of the
+    files left out at that entry.
+    """
+    names = [fit_tokens(name, FILE_TOKENS) for name in sheet.sources]
+    tiles = [t.file for t in sheet.tiles]
+    if len(names) <= LINE_LIMIT:
+        return names, tiles
+    keep = LINE_LIMIT - 1
+    text = json.dumps(
+        {
+            "files": list(sheet.sources),
+            "tiles": [{"time_s": t.time_s, "file": sheet.sources[t.file]} for t in sheet.tiles],
+        },
+        indent=1,
+        ensure_ascii=False,
+    )
+    detail = config.cache_path("sheets", cache_key("files", text), ".files.json")
+    config.write_text(detail, text + "\n")
+    rest = len(names) - keep
+    shown = [*names[:keep], f"{rest} more files, all listed in {config.display_path(detail)}"]
+    return shown, [i if i < keep else keep for i in tiles]
 
 
 def _png_path(config: Config, sheet: ContactSheet) -> Path:
@@ -927,6 +962,7 @@ def contact_sheet_tool(args: ContactSheetInput, ctx: ToolContext) -> ToolResult[
         cancelled=ctx.cancelled,
     )
     several = len(sheet.sources) > 1
+    files_shown, file_of = _listed_files(sheet, ctx.config) if several else ([], [])
     png_abs = _png_path(ctx.config, sheet)
     warnings: list[str] = []
     if skipped:
@@ -943,8 +979,8 @@ def contact_sheet_tool(args: ContactSheetInput, ctx: ToolContext) -> ToolResult[
             height=sheet.height,
             cols=sheet.cols,
             times=[t.time_s for t in sheet.tiles],
-            files=sheet.sources if several else [],
-            file_of=[t.file for t in sheet.tiles] if several else [],
+            files=files_shown,
+            file_of=file_of,
             image_tokens=sheet.image_tokens,
             truncated=sheet.dropped,
             cached=sheet.cached,

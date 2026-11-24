@@ -460,7 +460,7 @@ def _failing_ffmpeg(monkeypatch: pytest.MonkeyPatch, *, when: str) -> None:
     )
 
     def run(args: list[str], **kwargs: Any) -> Any:
-        if any(when in a for a in args):
+        if any(when in str(a) for a in args):
             raise ffmpeg.FFmpegError("ffmpeg", args, 244, stderr, 0.1)
         return real(args, **kwargs)
 

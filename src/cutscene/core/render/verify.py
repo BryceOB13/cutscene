@@ -35,15 +35,19 @@ def file_sha256(path: Path, *, config: Config | None = None) -> str:
     return _files.sha256_of(Path(path), config=config)
 
 
-def stream_facts(path: Path) -> dict[str, Any]:
-    """Width, height, frame rate and the video and audio stream durations of a rendered file."""
-    data = ff.run_ffprobe_json(
-        [
-            "-show_entries",
-            "stream=codec_type,codec_name,width,height,avg_frame_rate,duration,sample_rate,channels",
-            str(path),
-        ]
-    )
+def stream_facts(path: ff.Arg) -> dict[str, Any]:
+    """Width, height, frame rate and the video and audio stream durations of a rendered file.
+
+    The file is read by descriptor (:func:`cutscene.core.ffmpeg.opened`).
+    """
+    with ff.opened(path) as arg:
+        data = ff.run_ffprobe_json(
+            [
+                "-show_entries",
+                "stream=codec_type,codec_name,width,height,avg_frame_rate,duration,sample_rate,channels",
+                arg,
+            ]
+        )
     facts: dict[str, Any] = {}
     for stream in data.get("streams") or []:
         kind = stream.get("codec_type")
@@ -54,7 +58,7 @@ def stream_facts(path: Path) -> dict[str, Any]:
     return facts
 
 
-def decoded_digest(path: Path) -> tuple[int, str]:
+def decoded_digest(path: ff.Arg) -> tuple[int, str]:
     """Decode every frame once: the frame count and the value ``ff.framemd5_sha256`` gives.
 
     One decode serves both numbers; the count is the number of frames the
@@ -98,9 +102,10 @@ def verify_outputs(
         width = height = 0
         lufs = peak = None
         rate = e.format_fps(fps)
+        stack_arg: ff.FileArg | None = None
         try:
-            config.recheck(path)
-            facts = stream_facts(path)
+            source = stack_arg = config.open_arg(path)
+            facts = stream_facts(source)
             video = facts.get("video")
             if video is None:
                 raise ff.FFmpegError("ffprobe", [str(path)], 0, "no video stream", 0.0)
@@ -109,7 +114,7 @@ def verify_outputs(
             avg = str(video.get("avg_frame_rate") or "")
             if "/" in avg and not avg.startswith("0/"):
                 rate = e.format_fps(Fraction(avg))
-            frames, md5 = decoded_digest(path)
+            frames, md5 = decoded_digest(source)
             audio = facts.get("audio")
             if expect_audio:
                 if audio is None:
@@ -124,11 +129,14 @@ def verify_outputs(
                             f"{label} audio lasts {a_dur} s and video {v_dur:.4f} s, more than one frame apart"
                         )
                     else:
-                        loud = _seams.measure_loudness(path)
+                        loud = _seams.measure_loudness(source)
                         lufs, peak = loud.integrated_lufs, loud.true_peak_db
         except (CutsceneError, OSError) as exc:
             decoded_all = False
             problems.append(f"{label} did not decode: {getattr(exc, 'message', str(exc))}")
+        finally:
+            if stack_arg is not None:
+                stack_arg.close()
         if (width, height) != (planned.width, planned.height) and width:
             problems.append(
                 f"{label} decodes at {width}x{height}, planned {planned.width}x{planned.height}"

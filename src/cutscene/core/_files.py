@@ -16,10 +16,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
-import json
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -44,6 +43,7 @@ __all__ = [
     "read_text",
     "readable",
     "sha256_of",
+    "staged_arg",
     "staged_output",
     "write_bytes",
     "write_text",
@@ -132,6 +132,29 @@ def staged_output(
         yield temp
 
 
+@contextlib.contextmanager
+def staged_arg(
+    path: Path,
+    *,
+    config: Config | None,
+    log: WriteLog | None = None,
+    overwrite: bool = True,
+    finish: Callable[[BinaryIO, BinaryIO], None] | None = None,
+) -> Iterator[safefs.FileArg]:
+    """A fresh file for ffmpeg to write by descriptor (``/dev/fd/N``); it lands at ``path`` at the end.
+
+    The program writes through the descriptor, so no link or moved folder
+    can carry the bytes elsewhere (``Config.staged_arg``).
+    """
+    if config is not None:
+        with config.staged_arg(path, overwrite=overwrite, log=log, finish=finish) as arg:
+            yield arg
+        return
+    target = _plain_target(path)
+    with safefs.staged_arg(target, overwrite=overwrite, log=log, finish=finish) as arg:
+        yield arg
+
+
 def make_dirs(path: Path, *, config: Config | None, log: WriteLog | None = None) -> Path:
     """Create a folder and its missing parents without following a link on the way."""
     if config is not None:
@@ -218,8 +241,9 @@ def extend_manifest(config: Config, folder: Path, log: WriteLog) -> Path | None:
 
     A run that adds a file beside an earlier run's outputs (``plan.json`` from
     a plan-only render, ``checks.json`` from ``run_checks``) must not drop the
-    earlier entries, or the next render could no longer clear them. An
-    earlier entry is carried forward only when its file is still a regular
+    earlier entries, or the next render could no longer clear them. Only a
+    manifest this cache signed for this folder is read (``Config.read_manifest``).
+    An earlier entry is carried forward only when its file is still a regular
     file with one link and the same inode, size and modification time (or,
     for a link, the same inode and target text). Returns the manifest's path,
     or None when there is nothing to list or the folder is refused.
@@ -229,18 +253,9 @@ def extend_manifest(config: Config, folder: Path, log: WriteLog) -> Path | None:
     except CutsceneError:
         return None
     try:
-        raw = config.read_bytes(real / safefs.MANIFEST_NAME, limit=4 * 1024 * 1024)
+        entries: list[Any] = config.read_manifest(real) or []
     except CutsceneError:
-        raw = b""
-    entries: list[Any] = []
-    if raw:
-        try:
-            document = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            document = None
-        if isinstance(document, dict) and document.get("schema") == safefs.MANIFEST_SCHEMA:
-            listed = document.get("files")
-            entries = listed if isinstance(listed, list) else []
+        entries = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue

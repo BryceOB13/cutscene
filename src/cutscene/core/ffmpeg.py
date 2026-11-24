@@ -28,27 +28,45 @@ that keep output bytes stable for one ffmpeg build), :func:`count_frames` (a
 full decode), :func:`framemd5` (per-frame digests of the decoded pixels),
 :func:`decode_raw` (decoded frames as bytes) and :func:`iter_raw_frames` (the
 same, one frame at a time, so memory stays at one frame for any length).
+
+Files by descriptor. A path handed to ffmpeg by name is opened later, by
+ffmpeg, and a link or a swapped folder in between would send the read or the
+write elsewhere. Callers therefore pass :class:`cutscene.safefs.FileArg`
+objects (``Config.open_arg`` for a file to read, ``Config.staged_arg`` for a
+file to write) where a path goes. Every runner here hands each one's
+descriptor to the child (``pass_fds``) and puts ``/dev/fd/N`` in its place,
+rewinds the ones being read, and puts ``-f <muxer>`` before an output that
+has none (the name carries no suffix). A ``/dev/fd/N`` inside a filter
+argument must be listed in ``files``; a LUT, whose filter needs a ``.cube``
+name, goes through :func:`bound_luts` instead. A descriptor named
+twice, or named without being handed over, raises ``ValueError``, as does
+``+faststart`` on a descriptor output: on macOS the second open of
+``/dev/fd/N`` shares its offset, so ffmpeg's faststart pass would corrupt the
+file; :func:`faststart_copy` does that step instead.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
-import tempfile
+import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
-from cutscene import errors
+from cutscene import errors, safefs
+from cutscene.safefs import FileArg, fd_paths
 
 __all__ = [
     "Capabilities",
@@ -59,19 +77,24 @@ __all__ = [
     "FrameDigest",
     "Unavailable",
     "FEATURES",
+    "FileArg",
     "HDR_ROUTES",
     "bitexact_output_args",
+    "LutBinding",
+    "bound_luts",
     "capabilities",
     "check_popen",
     "RawFrames",
     "count_frames",
     "decode_raw",
+    "faststart_copy",
     "ffmpeg_path",
     "ffprobe_path",
     "framemd5",
     "framemd5_sha256",
     "has",
     "iter_raw_frames",
+    "opened",
     "popen_ffmpeg",
     "require",
     "reset_cache",
@@ -483,17 +506,102 @@ def _useful_tail(stderr: str, n: int = STDERR_TAIL_LINES) -> str:
     return "\n".join(lines[-n:])
 
 
-def _check_args(args: Sequence[str]) -> list[str]:
+MUXERS = {
+    ".mp4": "mp4",
+    ".m4v": "mp4",
+    ".mov": "mov",
+    ".m4a": "ipod",
+    ".aac": "adts",
+    ".mkv": "matroska",
+    ".nut": "nut",
+    ".wav": "wav",
+    ".flac": "flac",
+    ".png": "image2",
+    ".jpg": "image2",
+}
+"""The muxer named before an output descriptor, by the suffix of the file it lands at."""
+
+Arg = str | os.PathLike[str]
+
+
+@dataclass
+class _Argv:
+    argv: list[str]
+    files: list[FileArg]
+
+    @property
+    def fds(self) -> tuple[int, ...]:
+        return tuple(f.fd for f in self.files)
+
+
+def _check_args(args: Sequence[Arg], files: Iterable[FileArg] = ()) -> _Argv:
+    """Strings for ``args``, with every :class:`FileArg` turned into ``/dev/fd/N`` and collected."""
     if isinstance(args, (str, bytes)):
         raise TypeError("pass ffmpeg arguments as a list of strings, not one string")
-    out = []
+    out: list[str] = []
+    handed: dict[int, FileArg] = {}
+
+    def hand(arg: FileArg) -> None:
+        if arg.fd < 0:
+            raise ValueError(f"{arg!r} was closed before ffmpeg started")
+        if arg.fd in handed and handed[arg.fd] is not arg:
+            raise ValueError(f"two files share descriptor {arg.fd}")
+        handed[arg.fd] = arg
+
     for a in args:
+        if isinstance(a, FileArg):
+            hand(a)
+            if a.writable and not (len(out) >= 2 and out[-2] == "-f"):
+                muxer = MUXERS.get(a.suffix)
+                if muxer is None:
+                    raise ValueError(
+                        f"name the muxer with -f before {a!r}: its suffix {a.suffix!r} has no default"
+                    )
+                out += ["-f", muxer]
+            out.append(os.fspath(a))
+            continue
         if isinstance(a, os.PathLike):
             a = os.fspath(a)
         if not isinstance(a, str):
             raise TypeError(f"ffmpeg argument {a!r} is {type(a).__name__}, expected str")
         out.append(a)
-    return out
+    for f in files:
+        hand(f)
+    named: dict[int, int] = {}
+    for text in out:
+        for fd in fd_paths(text):
+            named[fd] = named.get(fd, 0) + 1
+    for fd, times in named.items():
+        if fd not in handed:
+            raise ValueError(f"/dev/fd/{fd} is named but no open file was handed over for it")
+        if times > 1:
+            raise ValueError(
+                f"/dev/fd/{fd} is named {times} times; open the file once for each use, "
+                "because the opens share one file offset"
+            )
+    if any(f.writable for f in handed.values()):
+        for i, text in enumerate(out[:-1]):
+            if text == "-movflags" and "faststart" in out[i + 1]:
+                raise ValueError(
+                    "+faststart cannot run on a descriptor output; pass finish=faststart_copy "
+                    "to Config.staged_arg instead"
+                )
+    for f in handed.values():
+        if not f.writable:
+            f.rewind()
+    return _Argv(out, list(handed.values()))
+
+
+def _in_folder(cwd: int | None) -> Callable[[], None] | None:
+    """A function the child runs before ffmpeg starts, entering folder descriptor ``cwd`` (one system call)."""
+    if cwd is None:
+        return None
+    folder = cwd
+
+    def enter() -> None:
+        os.fchdir(folder)
+
+    return enter
 
 
 def _run(
@@ -503,16 +611,20 @@ def _run(
     timeout_s: float | None,
     stdin: bytes | None,
     check: bool,
+    fds: tuple[int, ...] = (),
+    cwd: int | None = None,
 ) -> FFResult:
     t0 = time.monotonic()
     try:
-        proc = subprocess.run(  # noqa: S603 - argument list, no shell
+        proc = subprocess.run(  # noqa: S603, PLW1509 - argument list, no shell; one fchdir
             argv,
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout_s,
             check=False,
+            pass_fds=fds + ((cwd,) if cwd is not None else ()),
+            preexec_fn=_in_folder(cwd),
         )
     except subprocess.TimeoutExpired as exc:
         err = (
@@ -531,12 +643,14 @@ def _run(
 
 
 def run_ffmpeg(
-    args: list[str],
+    args: Sequence[Arg],
     *,
     timeout_s: float | None = None,
     quiet: bool = True,
     stdin: bytes | None = None,
     check: bool = True,
+    files: Iterable[FileArg] = (),
+    cwd: int | None = None,
 ) -> FFResult:
     """Run ffmpeg with ``args`` (everything after the binary name).
 
@@ -544,22 +658,31 @@ def run_ffmpeg(
     ``-loglevel error`` so stderr holds only errors; pass ``quiet=False`` when
     the caller parses filter output such as ``ebur128`` or ``loudnorm``.
     stdout is captured, so ``-f rawvideo -`` style outputs come back in
-    :attr:`FFResult.stdout`. Raises :class:`FFmpegError` on a non-zero exit
-    when ``check`` is true and :class:`FFmpegTimeout` past ``timeout_s``.
+    :attr:`FFResult.stdout`. A :class:`FileArg` in ``args`` (or in ``files``,
+    for one named inside a filter) is handed over by descriptor. ``cwd`` is a
+    folder descriptor ffmpeg starts in (:func:`bound_luts`). Raises
+    :class:`FFmpegError` on a non-zero exit when ``check`` is true and
+    :class:`FFmpegTimeout` past ``timeout_s``.
     """
     argv = [ffmpeg_path(), "-hide_banner"]
     if stdin is None:
         argv.append("-nostdin")
     if quiet:
         argv += ["-loglevel", "error"]
-    argv += _check_args(args)
-    return _run("ffmpeg", argv, timeout_s=timeout_s, stdin=stdin, check=check)
+    checked = _check_args(args, files)
+    argv += checked.argv
+    return _run(
+        "ffmpeg", argv, timeout_s=timeout_s, stdin=stdin, check=check, fds=checked.fds, cwd=cwd
+    )
 
 
-def run_ffprobe_json(args: list[str], *, timeout_s: float | None = 60.0) -> dict[str, Any]:
+def run_ffprobe_json(
+    args: Sequence[Arg], *, timeout_s: float | None = 60.0, files: Iterable[FileArg] = ()
+) -> dict[str, Any]:
     """Run ffprobe with ``-v error -of json`` plus ``args`` and parse its output."""
-    argv = [ffprobe_path(), "-hide_banner", "-v", "error", "-of", "json", *_check_args(args)]
-    res = _run("ffprobe", argv, timeout_s=timeout_s, stdin=None, check=True)
+    checked = _check_args(args, files)
+    argv = [ffprobe_path(), "-hide_banner", "-v", "error", "-of", "json", *checked.argv]
+    res = _run("ffprobe", argv, timeout_s=timeout_s, stdin=None, check=True, fds=checked.fds)
     try:
         data = json.loads(res.stdout.decode("utf-8", "replace") or "{}")
     except json.JSONDecodeError as exc:
@@ -572,11 +695,13 @@ def run_ffprobe_json(args: list[str], *, timeout_s: float | None = 60.0) -> dict
 
 
 def popen_ffmpeg(
-    args: list[str],
+    args: Sequence[Arg],
     *,
     stdin_pipe: bool = False,
     stdout_pipe: bool = False,
     quiet: bool = True,
+    files: Iterable[FileArg] = (),
+    cwd: int | None = None,
 ) -> subprocess.Popen[bytes]:
     """Start ffmpeg for streaming use: frames piped in, or decoded frames piped out.
 
@@ -584,21 +709,26 @@ def popen_ffmpeg(
     ``quiet=True`` ffmpeg prints only errors, which for generated media and
     the renderer's own intermediates stay far under the 64 KB pipe buffer; to
     decode untrusted files of any length use :func:`iter_raw_frames`, which
-    sends stderr to a file. The caller owns the process: finish with
+    drains stderr as it goes. The caller owns the process: finish with
     :func:`check_popen`, which waits and turns a failed exit into
     :class:`FFmpegError`, or with :func:`stop_popen` on an error path.
+    :class:`FileArg` objects are handed over as for :func:`run_ffmpeg`; the
+    caller may close them once this returns.
     """
     argv = [ffmpeg_path(), "-hide_banner"]
     if not stdin_pipe:
         argv.append("-nostdin")
     if quiet:
         argv += ["-loglevel", "error"]
-    argv += _check_args(args)
-    return subprocess.Popen(  # noqa: S603 - argument list, no shell
+    checked = _check_args(args, files)
+    argv += checked.argv
+    return subprocess.Popen(  # noqa: S603, PLW1509 - argument list, no shell; one fchdir
         argv,
         stdin=subprocess.PIPE if stdin_pipe else subprocess.DEVNULL,
         stdout=subprocess.PIPE if stdout_pipe else subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        pass_fds=checked.fds + ((cwd,) if cwd is not None else ()),
+        preexec_fn=_in_folder(cwd),
     )
 
 
@@ -783,29 +913,28 @@ def bitexact_output_args(*, threads: int = 4) -> list[str]:
     ]
 
 
-def count_frames(
-    path: str | os.PathLike[str], *, stream: str = "v:0", timeout_s: float | None = 600.0
-) -> int:
+def count_frames(path: Arg, *, stream: str = "v:0", timeout_s: float | None = 600.0) -> int:
     """Count frames by decoding the whole stream (``ffprobe -count_frames``).
 
     Container frame counts can be wrong or missing; this number is what a
     player shows.
     """
-    data = run_ffprobe_json(
-        [
-            "-count_frames",
-            "-select_streams",
-            stream,
-            "-show_entries",
-            "stream=nb_read_frames",
-            os.fspath(path),
-        ],
-        timeout_s=timeout_s,
-    )
+    with opened(path) as arg:
+        data = run_ffprobe_json(
+            [
+                "-count_frames",
+                "-select_streams",
+                stream,
+                "-show_entries",
+                "stream=nb_read_frames",
+                arg,
+            ],
+            timeout_s=timeout_s,
+        )
     streams = data.get("streams") or []
     if not streams:
         raise FFmpegError(
-            "ffprobe", [os.fspath(path)], 0, f"no stream {stream} in {os.fspath(path)}", 0.0
+            "ffprobe", [_shown(path)], 0, f"no stream {stream} in {_shown(path)}", 0.0
         )
     value = streams[0].get("nb_read_frames")
     try:
@@ -813,7 +942,7 @@ def count_frames(
     except (TypeError, ValueError):
         raise FFmpegError(
             "ffprobe",
-            [os.fspath(path)],
+            [_shown(path)],
             0,
             f"ffprobe returned no frame count for stream {stream}",
             0.0,
@@ -821,7 +950,7 @@ def count_frames(
 
 
 def framemd5(
-    path: str | os.PathLike[str],
+    path: Arg,
     *,
     stream: str = "v:0",
     pix_fmt: str | None = None,
@@ -835,14 +964,15 @@ def framemd5(
     stored pixels. Two files with equal digest lists decode to identical
     pixels, whatever their container bytes.
     """
-    args: list[str] = []
+    args: list[Arg] = []
     if not autorotate:
         args.append("-noautorotate")
-    args += ["-i", os.fspath(path), "-map", f"0:{stream}", "-fflags", "+bitexact"]
+    args += ["-i", path, "-map", f"0:{stream}", "-fflags", "+bitexact"]
     if pix_fmt:
         args += ["-pix_fmt", pix_fmt]
     args += ["-f", "framemd5", "-"]
-    res = run_ffmpeg(args, timeout_s=timeout_s)
+    with opened(path) as arg:
+        res = run_ffmpeg([arg if a is path else a for a in args], timeout_s=timeout_s)
     out: list[FrameDigest] = []
     for line in res.stdout.decode("utf-8", "replace").splitlines():
         if not line or line.startswith("#"):
@@ -863,9 +993,7 @@ def framemd5(
     return out
 
 
-def framemd5_sha256(
-    path: str | os.PathLike[str], *, stream: str = "v:0", pix_fmt: str | None = None
-) -> str:
+def framemd5_sha256(path: Arg, *, stream: str = "v:0", pix_fmt: str | None = None) -> str:
     """One sha256 over a stream's framemd5 lines (pts, size and md5 of each frame)."""
     h = hashlib.sha256()
     for d in framemd5(path, stream=stream, pix_fmt=pix_fmt):
@@ -887,7 +1015,7 @@ _BYTES_PER_PIXEL = {"rgb24": 3, "bgr24": 3, "gray": 1, "rgba": 4, "gray16le": 2}
 
 
 def _raw_args(
-    path: str | os.PathLike[str],
+    path: Arg,
     width: int,
     height: int,
     *,
@@ -896,7 +1024,7 @@ def _raw_args(
     start_frame: int,
     max_frames: int | None,
     autorotate: bool,
-) -> tuple[list[str], int]:
+) -> tuple[list[Arg], int]:
     """The ffmpeg arguments that decode to raw frames, and the bytes in one frame."""
     bpp = _BYTES_PER_PIXEL.get(pix_fmt)
     if bpp is None:
@@ -909,12 +1037,12 @@ def _raw_args(
     if vf:
         chain.append(vf)
     chain.append(f"scale={int(width)}:{int(height)}:flags=bicubic")
-    args: list[str] = []
+    args: list[Arg] = []
     if not autorotate:
         args.append("-noautorotate")
     args += [
         "-i",
-        os.fspath(path),
+        path,
         "-map",
         "0:v:0",
         "-vf",
@@ -929,7 +1057,7 @@ def _raw_args(
 
 
 def decode_raw(
-    path: str | os.PathLike[str],
+    path: Arg,
     width: int,
     height: int,
     *,
@@ -959,14 +1087,15 @@ def decode_raw(
         max_frames=max_frames,
         autorotate=autorotate,
     )
-    res = run_ffmpeg(args, timeout_s=timeout_s)
+    with opened(path) as arg:
+        res = run_ffmpeg([arg if a is path else a for a in args], timeout_s=timeout_s)
     data = res.stdout
     frames = [data[i : i + size] for i in range(0, len(data) - size + 1, size)]
     return RawFrames(width=width, height=height, pix_fmt=pix_fmt, frames=frames)
 
 
 def iter_raw_frames(
-    path: str | os.PathLike[str],
+    path: Arg,
     width: int,
     height: int,
     *,
@@ -996,47 +1125,245 @@ def iter_raw_frames(
         max_frames=max_frames,
         autorotate=autorotate,
     )
-    argv = [ffmpeg_path(), "-hide_banner", "-nostdin", "-loglevel", "error", *args]
-    started = time.monotonic()
-    with tempfile.TemporaryFile() as err_file:
+    with opened(path) as arg:
+        checked = _check_args([arg if a is path else a for a in args])
+        argv = [ffmpeg_path(), "-hide_banner", "-nostdin", "-loglevel", "error", *checked.argv]
+        started = time.monotonic()
         proc = subprocess.Popen(  # noqa: S603 - argument list, no shell
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err_file
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pass_fds=checked.fds,
         )
-        stdout = proc.stdout
-        assert stdout is not None
-        finished = False
-        try:
-            while True:
-                buf = stdout.read(size)
-                if len(buf) < size:
-                    break
-                yield buf
-            finished = True
-        finally:
-            if not finished:
-                stop_popen(proc)
-        stdout.close()
-        try:
-            returncode = proc.wait(timeout=60.0)
-        except subprocess.TimeoutExpired:
+    stderr = _Drain(proc.stderr)
+    stdout = proc.stdout
+    assert stdout is not None
+    finished = False
+    try:
+        while True:
+            buf = stdout.read(size)
+            if len(buf) < size:
+                break
+            yield buf
+        finished = True
+    finally:
+        if not finished:
             stop_popen(proc)
-            err_file.seek(0)
-            raise FFmpegTimeout(
-                "ffmpeg",
-                argv,
-                err_file.read().decode("utf-8", "replace"),
-                time.monotonic() - started,
-                60.0,
-            ) from None
-        if returncode != 0:
-            err_file.seek(0)
-            raise FFmpegError(
-                "ffmpeg",
-                argv,
-                returncode,
-                err_file.read().decode("utf-8", "replace"),
-                time.monotonic() - started,
+            stderr.join()
+    stdout.close()
+    try:
+        returncode = proc.wait(timeout=60.0)
+    except subprocess.TimeoutExpired:
+        stop_popen(proc)
+        raise FFmpegTimeout(
+            "ffmpeg", argv, stderr.join(), time.monotonic() - started, 60.0
+        ) from None
+    text = stderr.join()
+    if returncode != 0:
+        raise FFmpegError("ffmpeg", argv, returncode, text, time.monotonic() - started)
+
+
+class _Drain:
+    """Read a pipe on a thread so the writer never blocks; keeps the last 64 KB."""
+
+    _KEEP = 64 * 1024
+
+    def __init__(self, pipe: IO[bytes] | None) -> None:
+        self._pipe = pipe
+        self._chunks: list[bytes] = []
+        self._kept = 0
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        if self._pipe is None:
+            return
+        try:
+            for chunk in iter(lambda: self._pipe.read(8192) if self._pipe else b"", b""):
+                self._chunks.append(chunk)
+                self._kept += len(chunk)
+                while self._kept > self._KEEP and len(self._chunks) > 1:
+                    self._kept -= len(self._chunks.pop(0))
+        except (OSError, ValueError):
+            return
+
+    def join(self) -> str:
+        self._thread.join(timeout=10.0)
+        return b"".join(self._chunks).decode("utf-8", "replace")
+
+
+@contextlib.contextmanager
+def opened(path: Arg) -> Iterator[FileArg]:
+    """``path`` as a file to hand ffmpeg or ffprobe by descriptor; closed when the block ends.
+
+    A :class:`FileArg` is used as it is (and left open). A path is opened
+    here without following a link at any step
+    (:func:`cutscene.safefs.open_arg`), so the program reads the file this
+    path names now. A canonical path (what ``Config.resolve_read`` returns)
+    is opened exactly as given, and a link swapped into it after the caller
+    checked it is refused. A path that still holds links (``/tmp`` on
+    macOS, say) is resolved first; checking it against the roots is the
+    caller's job, as it was for the name.
+    """
+    if isinstance(path, FileArg):
+        yield path
+        return
+    given = Path(os.path.abspath(os.fspath(path)))
+    real = safefs.canonical(Path(os.path.realpath(given)))
+    arg = safefs.open_arg(given if safefs.same_location(real, given) else real, display=str(given))
+    try:
+        yield arg
+    finally:
+        arg.close()
+
+
+_LUT_ENTRY = re.compile(r"lut3d=file=(?P<path>(?:\\.|[^:\\])+):interp=tetrahedral")
+_ESCAPED = re.compile(r"\\(.)", flags=re.DOTALL)
+
+
+def unescape_filter_value(text: str) -> str:
+    """A value with both levels of filtergraph escaping removed (the inverse of ``looks.escape_filter_value``)."""
+    return _ESCAPED.sub(r"\1", _ESCAPED.sub(r"\1", text))
+
+
+@dataclass
+class LutBinding:
+    """A look's filter strings ready to run, and the folder ffmpeg must run in for them."""
+
+    filters: list[str]
+    cwd: int | None = None
+    """A descriptor for the folder that holds the LUT copies, or None when the chain has no LUT."""
+
+
+@contextlib.contextmanager
+def bound_luts(chain: Sequence[str], config: Any) -> Iterator[LutBinding]:
+    """Filter strings whose ``lut3d`` files cannot be swapped between the check and ffmpeg's open.
+
+    ``lut3d`` opens its file by name and picks the format from the name's
+    suffix, so it cannot read ``/dev/fd/N``. Each LUT is read here through
+    the configuration (``Config.read_bytes``: inside the roots, no link
+    followed, one hard link) and copied with ``O_EXCL`` into a fresh folder
+    of this call's own under the cache's ``looks`` namespace, which is then
+    made read-only. The filter names the copy relative to that folder, and
+    the runner starts ffmpeg inside it through a descriptor (``cwd``), so no
+    link or moved folder on the way can change the file read. The folder is
+    deleted when the block ends. With no configuration (``config`` None) the
+    strings are returned unchanged, as before this check existed.
+    """
+    if config is None or not any(_LUT_ENTRY.fullmatch(entry) for entry in chain):
+        yield LutBinding(list(chain))
+        return
+    log = safefs.WriteLog()
+    folder = config.work_dir("looks", log)
+    out: list[str] = []
+    fd: int | None = None
+    try:
+        for index, entry in enumerate(chain):
+            match = _LUT_ENTRY.fullmatch(entry)
+            if match is None:
+                out.append(entry)
+                continue
+            source = Path(unescape_filter_value(match.group("path")))
+            name = f"lut{index:02d}.cube"
+            config.write_bytes(
+                folder / name,
+                config.read_bytes(source, builtin_packs=True),
+                overwrite=False,
+                log=log,
             )
+            out.append(f"lut3d=file={name}:interp=tetrahedral")
+        fd = safefs.open_folder(folder)
+        os.fchmod(fd, 0o500)
+        yield LutBinding(out, fd)
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o700)
+            os.close(fd)
+        with contextlib.suppress(errors.CutsceneError, OSError):
+            config.remove_tree(folder, log)
+
+
+def _shown(path: Arg) -> str:
+    return path.display if isinstance(path, FileArg) else os.fspath(path)
+
+
+# ---------------------------------------------------------------- faststart
+
+
+_CONTAINERS = frozenset({b"moov", b"trak", b"mdia", b"minf", b"stbl"})
+
+
+def _boxes(data: bytes, start: int, end: int) -> Iterator[tuple[bytes, int, int, int]]:
+    """``(type, start, header size, total size)`` of each box in ``data[start:end]``."""
+    pos = start
+    while pos + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        header = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = struct.unpack(">Q", data[pos + 8 : pos + 16])[0]
+            header = 16
+        elif size == 0:
+            size = end - pos
+        if size < header or pos + size > end:
+            raise ValueError(f"box {kind!r} at {pos} runs past its parent")
+        yield kind, pos, header, size
+        pos += size
+
+
+def _shift_offsets(moov: bytearray, delta: int) -> None:
+    """Add ``delta`` to every chunk offset (``stco`` and ``co64``) inside ``moov``, in place."""
+
+    def walk(start: int, end: int) -> None:
+        for kind, pos, header, size in _boxes(bytes(moov), start, end):
+            body = pos + header
+            if kind in _CONTAINERS:
+                walk(body, pos + size)
+            elif kind in (b"stco", b"co64"):
+                count = struct.unpack(">I", moov[body + 4 : body + 8])[0]
+                width, fmt = (4, ">I") if kind == b"stco" else (8, ">Q")
+                for i in range(count):
+                    at = body + 8 + i * width
+                    value = struct.unpack(fmt, moov[at : at + width])[0] + delta
+                    if kind == b"stco" and value >= 1 << 32:
+                        raise ValueError("a chunk offset passes 4 GB after the index moves")
+                    moov[at : at + width] = struct.pack(fmt, value)
+
+    _, _, header, size = next(_boxes(bytes(moov), 0, len(moov)))
+    walk(header, size)
+
+
+def faststart_copy(source: IO[bytes], target: IO[bytes]) -> None:
+    """Copy an MP4 or MOV from ``source`` to ``target`` with its ``moov`` box moved before the media data.
+
+    The step ffmpeg's ``-movflags +faststart`` does, done here for an output
+    ffmpeg wrote through a descriptor: the boxes before the first ``mdat``
+    are copied, then ``moov`` with every chunk offset moved by its own size,
+    then the remaining boxes in order. A file whose ``moov`` already comes
+    first is copied unchanged. Raises ``ValueError`` for a file that is not
+    a plain MP4 (no ``moov``, no ``mdat``, or a box that runs past the end).
+    """
+    data = source.read()
+    top = list(_boxes(data, 0, len(data)))
+    kinds = [kind for kind, *_ in top]
+    if b"moov" not in kinds or b"mdat" not in kinds:
+        raise ValueError("the file has no moov or no mdat box")
+    moov_at = kinds.index(b"moov")
+    first_mdat = kinds.index(b"mdat")
+    if moov_at < first_mdat:
+        target.write(data)
+        return
+    _, moov_pos, _, moov_size = top[moov_at]
+    moov = bytearray(data[moov_pos : moov_pos + moov_size])
+    _shift_offsets(moov, moov_size)
+    for index, (_, pos, _, size) in enumerate(top):
+        if index == first_mdat:
+            target.write(moov)
+        if index != moov_at:
+            target.write(data[pos : pos + size])
 
 
 def stop_popen(proc: subprocess.Popen[bytes]) -> None:

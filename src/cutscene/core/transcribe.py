@@ -768,9 +768,10 @@ def load_transcript(path: Path, *, config: Config | None = None) -> Transcript:
 def _audio_state(path: Path) -> bool | None:
     """True with an audio stream, False without one, None when ffprobe cannot read the file."""
     try:
-        data = ff.run_ffprobe_json(
-            ["-select_streams", "a", "-show_entries", "stream=index", str(path)]
-        )
+        with ff.opened(path) as arg:
+            data = ff.run_ffprobe_json(
+                ["-select_streams", "a", "-show_entries", "stream=index", arg]
+            )
     except ff.FFmpegError:
         return None
     return bool(data.get("streams"))

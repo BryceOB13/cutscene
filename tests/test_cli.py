@@ -454,10 +454,10 @@ def test_at_file_inside_the_roots_is_read(
     for argv in _at_forms(demo_tool, at_tool, "@footage/p.json"):
         code, out, err = run(capsys, argv)
         assert code == 0, (argv, out, err)
-    # A hard link inside a root is the same file listed twice; reading it is allowed.
+    # A hard link inside a root may be a file outside every root under another name: refused.
     os.link(roots / "footage" / "p.json", roots / "footage" / "hard.json")
     code, out, _ = run(capsys, [demo_tool, "--json", "@footage/hard.json"])
-    assert code == 0 and out["result"]["seen"]["options"] == {"k": 1}
+    assert code == 3 and out["error"]["code"] == "link_in_the_way"
 
 
 def test_a_long_at_file_path_is_refused_within_budget(

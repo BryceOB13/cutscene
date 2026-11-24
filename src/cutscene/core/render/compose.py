@@ -26,7 +26,9 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from PIL import Image
 
+from cutscene import safefs
 from cutscene.core import edl as e
+from cutscene.core import ffmpeg as ff
 from cutscene.core.render import _seams
 from cutscene.core.render.encode import ensure_proxy, proxy_size
 from cutscene.core.render.video import (
@@ -37,7 +39,7 @@ from cutscene.core.render.video import (
     composite_region,
     constant_frames,
     crop_resize_rgb,
-    decode_args,
+    decode_frames,
     dip,
     extended_frames,
     hex_rgb,
@@ -45,6 +47,7 @@ from cutscene.core.render.video import (
     load_card,
     load_still,
     resize_box,
+    source_bit_depth,
     spin_frame,
     spin_params,
     stream_frames,
@@ -64,6 +67,7 @@ from cutscene.schemas.render import (
 
 if TYPE_CHECKING:
     from cutscene.config import Config
+    from cutscene.safefs import WriteLog
     from cutscene.schemas.media import MediaInfo
     from cutscene.schemas.pack import PackBundle
 
@@ -94,6 +98,8 @@ class FileRead:
     route: str | None
     apply_route: bool
     proxy_of: str | None
+    depth: int = 8
+    """Bits per sample of the file read, for the ``scale_vt`` route's download format."""
 
 
 @dataclass
@@ -124,6 +130,8 @@ class Job:
     keep_dir: Path
     """Kept after the render: card PNGs, so reference frames can be made later."""
     cancelled: Callable[[], bool] = lambda: False
+    log: WriteLog | None = None
+    """Records the intermediates written into ``work_dir``, so only those are ever deleted."""
     transforms: dict[str, dict[str, Any]] = field(default_factory=dict)
     sources_read: dict[str, FileRead] = field(default_factory=dict)
     cards: dict[str, Path] = field(default_factory=dict)
@@ -233,6 +241,7 @@ class Job:
                 route=route,
                 apply_route=route is not None,
                 proxy_of=None,
+                depth=source_bit_depth(v.bit_depth, v.pix_fmt),
             )
         with self._lock:
             self.sources_read[source_id] = read
@@ -308,6 +317,7 @@ def _clip_frames(
         "look_filters": look_filters,
         "route": read.route,
         "apply_route": read.apply_route,
+        "depth": read.depth,
         "rotation": read.rotation if read.proxy_of is None else 0,
         "matrix": read.matrix,
         "color_range": read.color_range,
@@ -322,10 +332,9 @@ def _clip_frames(
         leaf = Leaf(crop=crop, scaler="ffmpeg", **base)
         tid = job.register(leaf.transform())
         refs = [(FrameRef(source_id=source_id, frame=i), tid, "clip") for i in indices]
-        args, fw, fh = decode_args(leaf, read.path, first, count)
+        frames, fw, fh = decode_frames(leaf, job.config.open_arg(read.path), first, count)
 
         def gen_static() -> Iterator[bytes]:
-            frames = stream_frames(args, fw * fh * 3)
             current: bytes | None = None
             position = first - 1
             try:
@@ -359,10 +368,11 @@ def _clip_frames(
         tids[i] = job.register(leaf.transform())
     refs = [(FrameRef(source_id=source_id, frame=i), tids[i], "clip") for i in indices]
     probe_leaf = Leaf(crop=crop_of[first], scaler="pillow", region=region, **base)
-    args, fw, fh = decode_args(probe_leaf, read.path, first, count, region=region)
+    frames, fw, fh = decode_frames(
+        probe_leaf, job.config.open_arg(read.path), first, count, region=region
+    )
 
     def gen_moving() -> Iterator[bytes]:
-        frames = stream_frames(args, fw * fh * 3)
         current: np.ndarray | None = None
         position = first - 1
         made: dict[int, bytes] = {}
@@ -439,7 +449,7 @@ def produce_segment(
             zoom=seg.zoom,
             look_id=seg.look,
         )
-        write_ffv1(out, size[0], size[1], fps, frames, look_filters=looks, cancelled=job.cancelled)
+        _store_ffv1(job, out, size, fps, frames, looks)
         return SegmentFile(out, size[0], size[1], head, body, tail, refs)
 
     if isinstance(seg, e.StillSegment):
@@ -492,15 +502,7 @@ def produce_segment(
                     )
                 yield last[1]
 
-        write_ffv1(
-            out,
-            size[0],
-            size[1],
-            fps,
-            gen_still(),
-            look_filters=look_filters,
-            cancelled=job.cancelled,
-        )
+        _store_ffv1(job, out, size, fps, gen_still(), look_filters)
         return SegmentFile(out, size[0], size[1], head, body, tail, refs_still)
 
     assert isinstance(seg, e.CardSegment)
@@ -522,8 +524,39 @@ def produce_segment(
         for _ in range(total):
             yield card_bytes
 
-    write_ffv1(out, size[0], size[1], fps, gen_card(), cancelled=job.cancelled)
+    _store_ffv1(job, out, size, fps, gen_card(), ())
     return SegmentFile(out, size[0], size[1], head, body, tail, refs_card)
+
+
+def _store_ffv1(
+    job: Job,
+    out: Path,
+    size: tuple[int, int],
+    fps: Fraction,
+    frames: Iterator[bytes],
+    looks: Sequence[str],
+) -> None:
+    """Grade ``frames`` and store them as the FFV1 intermediate ``out`` in the job's work folder.
+
+    ffmpeg writes through a descriptor to a fresh file that is moved onto
+    ``out`` when it finishes (``Config.staged_arg``), and reads each LUT of
+    the look from a pinned copy (:func:`cutscene.core.ffmpeg.bound_luts`), so
+    no link or moved folder can send the write or the read elsewhere.
+    """
+    with (
+        job.config.staged_arg(out, overwrite=False, log=job.log) as dest,
+        ff.bound_luts(looks, job.config) as bound,
+    ):
+        write_ffv1(
+            dest,
+            size[0],
+            size[1],
+            fps,
+            frames,
+            look_filters=bound.filters,
+            cancelled=job.cancelled,
+            cwd=bound.cwd,
+        )
 
 
 def produce_cutaway(
@@ -570,7 +603,7 @@ def produce_cutaway(
         zoom=1.0,
         look_id=cutaway.look,
     )
-    write_ffv1(out, size[0], size[1], job.fps, frames, look_filters=looks, cancelled=job.cancelled)
+    _store_ffv1(job, out, size, job.fps, frames, looks)
     return SegmentFile(out, size[0], size[1], 0, count, 0, refs)
 
 
@@ -629,6 +662,7 @@ class _Reader:
     def __init__(self, sf: SegmentFile) -> None:
         self.sf = sf
         self._iter: Generator[bytes, None, None] | None = None
+        self._source: safefs.FileArg | None = None
         self._pos = -1
         self._frame: np.ndarray | None = None
 
@@ -639,9 +673,10 @@ class _Reader:
                 code="internal",
             )
         if self._iter is None and self._pos < index:
-            args = [
+            self._source = safefs.open_arg(self.sf.path)
+            args: list[Any] = [
                 "-i",
-                str(self.sf.path),
+                self._source,
                 "-map",
                 "0:v:0",
                 "-fps_mode",
@@ -675,13 +710,20 @@ class _Reader:
             if rest is not None:
                 for _ in rest:
                     pass
+            self._release()
         ref, tid, kind = self.sf.frames[index]
         return Pic(self._frame, [ref], tid, kind)
+
+    def _release(self) -> None:
+        if self._source is not None:
+            self._source.close()
+            self._source = None
 
     def close(self) -> None:
         if self._iter is not None:
             self._iter.close()
             self._iter = None
+        self._release()
 
 
 @dataclass

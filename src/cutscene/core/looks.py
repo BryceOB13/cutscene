@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -523,32 +523,8 @@ def apply_look(
     else:
         rgb = image.convert("RGB")
     width, height = rgb.size
-    vf = ",".join([*chain, "format=rgb24"])
-    result = ff.run_ffmpeg(
-        [
-            "-sws_flags",
-            "accurate_rnd+full_chroma_int+bitexact",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{width}x{height}",
-            "-i",
-            "-",
-            "-vf",
-            vf,
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
-        ],
-        stdin=rgb.tobytes(),
-        timeout_s=120.0,
-    )
+    with ff.bound_luts(chain, config) as bound:
+        result = _grade_still(ff, bound.filters, bound.cwd, rgb, width, height)
     expected = width * height * 3
     data = result.stdout[:expected]
     if len(data) != expected:
@@ -698,3 +674,41 @@ def delta_e2000(lab_a: tuple[float, float, float], lab_b: tuple[float, float, fl
     term_c = d_cp / s_c
     term_h = d_big_hp / s_h
     return math.sqrt(term_l**2 + term_c**2 + term_h**2 + r_t * term_c * term_h)
+
+
+def _grade_still(
+    ff: Any,
+    chain: Sequence[str],
+    cwd: int | None,
+    rgb: Image.Image,
+    width: int,
+    height: int,
+) -> Any:
+    """Run one RGB picture through ``chain`` (inside LUT folder ``cwd``, when given) and return the ffmpeg result."""
+    vf = ",".join([*chain, "format=rgb24"])
+    return ff.run_ffmpeg(
+        [
+            "-sws_flags",
+            "accurate_rnd+full_chroma_int+bitexact",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{width}x{height}",
+            "-i",
+            "-",
+            "-vf",
+            vf,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        stdin=rgb.tobytes(),
+        timeout_s=120.0,
+        cwd=cwd,
+    )

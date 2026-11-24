@@ -39,6 +39,8 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -46,7 +48,7 @@ import stat
 import sys
 import threading
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -57,22 +59,29 @@ __all__ = [
     "MANIFEST_NAME",
     "MANIFEST_SCHEMA",
     "ClearResult",
+    "FileArg",
     "WriteLog",
     "canonical",
     "clear_written",
     "fd_path",
+    "fd_paths",
+    "hard_link_refusal",
     "inside",
     "make_dirs",
     "make_fresh_dir",
     "make_link",
     "open_append",
+    "open_arg",
+    "open_folder",
     "open_read",
     "open_write",
     "path_key",
+    "read_manifest",
     "remove_file",
     "remove_tree",
     "same_location",
     "short_path",
+    "staged_arg",
     "staged_output",
     "write_manifest",
 ]
@@ -524,6 +533,15 @@ class WriteLog:
 # ---------------------------------------------------------------- writing
 
 
+def open_folder(path: Path) -> int:
+    """A descriptor for existing folder ``path``, reached without following a link at any step.
+
+    For a program that must run inside a folder (``os.fchdir`` in the child)
+    and be given names relative to it. The caller closes it.
+    """
+    return _open_dir(path, create=False)
+
+
 def make_dirs(path: Path, *, log: WriteLog | None = None) -> None:
     """Create ``path`` and any missing parents without following a link on the way."""
     os.close(_open_dir(path, create=True, log=log))
@@ -745,8 +763,27 @@ def _lstat_path(path: Path) -> os.stat_result | None:
 # ---------------------------------------------------------------- reading
 
 
-def open_read(path: Path) -> BinaryIO:
-    """Open regular file ``path`` for reading; no component, the file included, may be a link."""
+def hard_link_refusal(display: str, links: int) -> PathRefused:
+    """The refusal for reading a file that has more than one hard link."""
+    shown = short_path(display)
+    return PathRefused(
+        f"{shown} has {links} hard links; cutscene does not read a file that is also reachable "
+        "under another name, which may lie outside the roots",
+        code="link_in_the_way",
+        fix="copy the file into the folder (a copy has one link), then run again",
+        details={"path": shown},
+    )
+
+
+def open_read(path: Path, *, allow_hard_links: bool = False) -> BinaryIO:
+    """Open regular file ``path`` for reading; no component, the file included, may be a link.
+
+    A file with more than one hard link is refused (code ``link_in_the_way``)
+    unless ``allow_hard_links``: the other name can sit outside every root,
+    and a hard link made there by anyone would otherwise carry that file's
+    bytes into a tool's result. cutscene's own shipped data passes
+    ``allow_hard_links``, because package installers hard-link it.
+    """
     fd = _open_dir(path.parent, create=False)
     try:
         try:
@@ -773,8 +810,176 @@ def open_read(path: Path) -> BinaryIO:
             f"{short_path(str(path))} is not a regular file",
             details={"path": short_path(str(path))},
         )
+    if st.st_nlink > 1 and not allow_hard_links:
+        os.close(file_fd)
+        raise hard_link_refusal(str(path), st.st_nlink)
     os.set_blocking(file_fd, True)
     return os.fdopen(file_fd, "rb")
+
+
+# ---------------------------------------------------------------- files handed to other programs
+
+
+_FD_PATH_PREFIX = "/dev/fd/"
+
+
+class FileArg(os.PathLike[str]):
+    """A file cutscene opened itself, handed to another program as ``/dev/fd/N``.
+
+    ffmpeg, ffprobe and the filters they run open a path by name, later, and
+    follow links when they do. A ``FileArg`` holds a descriptor that was
+    opened without following any link (:func:`open_arg`) or created fresh
+    with ``O_EXCL`` (:func:`staged_arg`); the program receives that descriptor
+    (``pass_fds``) and the name ``/dev/fd/N`` that reopens it, so no rename,
+    link or swapped folder between the check and the program's open can
+    change which file it reads or writes. ``display`` is the path as tools
+    print it. Use it as a context manager, or call :meth:`close`.
+    """
+
+    __slots__ = ("display", "fd", "suffix", "writable")
+
+    def __init__(self, fd: int, *, display: str, suffix: str = "", writable: bool = False) -> None:
+        self.fd = fd
+        self.display = display
+        self.suffix = suffix.lower()
+        self.writable = writable
+
+    def __fspath__(self) -> str:
+        if self.fd < 0:
+            raise ValueError(f"{short_path(self.display)} was closed before it was handed over")
+        return f"{_FD_PATH_PREFIX}{self.fd}"
+
+    def __str__(self) -> str:
+        return self.__fspath__()
+
+    def __repr__(self) -> str:
+        return f"FileArg({self.fd}, {short_path(self.display, 60)!r})"
+
+    def rewind(self) -> None:
+        """Move the shared file offset back to the start, as a program opening the file expects."""
+        if self.fd >= 0:
+            os.lseek(self.fd, 0, os.SEEK_SET)
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, -1
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def __enter__(self) -> FileArg:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def fd_paths(text: str) -> list[int]:
+    """The descriptor numbers named as ``/dev/fd/N`` in one argument."""
+    found: list[int] = []
+    start = text.find(_FD_PATH_PREFIX)
+    while start >= 0:
+        end = start + len(_FD_PATH_PREFIX)
+        digits = ""
+        while end < len(text) and text[end].isdigit():
+            digits += text[end]
+            end += 1
+        if digits:
+            found.append(int(digits))
+        start = text.find(_FD_PATH_PREFIX, end)
+    return found
+
+
+def open_arg(path: Path, *, display: str | None = None, allow_hard_links: bool = False) -> FileArg:
+    """Open regular file ``path`` (no link anywhere on the way) for another program to read."""
+    handle = open_read(path, allow_hard_links=allow_hard_links)
+    fd = os.dup(handle.fileno())
+    handle.close()
+    return FileArg(fd, display=display or str(path), suffix=path.suffix)
+
+
+@contextlib.contextmanager
+def staged_arg(
+    path: Path,
+    *,
+    overwrite: bool = True,
+    log: WriteLog | None = None,
+    display: str | None = None,
+    finish: Callable[[BinaryIO, BinaryIO], None] | None = None,
+) -> Iterator[FileArg]:
+    """A fresh file for another program to write through its descriptor; it lands at ``path`` at the end.
+
+    The file is created with ``O_EXCL | O_NOFOLLOW`` under an unguessable name
+    in the walked target folder and handed over as ``/dev/fd/N``, so the
+    program writes into this file whatever happens to names on the way. When
+    the block finishes, the file must still sit at its temporary name (same
+    inode, one link) and is renamed onto ``path``. With ``finish`` the bytes
+    are instead copied through ``finish(source, target)`` into a second
+    temporary file that is renamed onto ``path``, and the first is removed
+    (for a post-processing step such as moving an MP4's index to the front).
+    On an error nothing lands at ``path`` and the temporary files are removed.
+    """
+    shown = display or str(path)
+    fd = _open_dir(path.parent, create=True, log=log)
+    tmp = ""
+    ident: _Ident | None = None
+    arg: FileArg | None = None
+    try:
+        _check_target(_lstat_at(fd, path.name), shown, overwrite=overwrite)
+        flags = (_NEW_FILE_FLAGS & ~os.O_WRONLY) | os.O_RDWR
+        for _ in range(16):
+            tmp = _temp_name(path.name, path.suffix)
+            try:
+                file_fd = os.open(tmp, flags, 0o666, dir_fd=fd)
+                break
+            except FileExistsError:
+                tmp = ""
+                continue
+        else:
+            raise ToolError(
+                f"could not create a temporary file next to {short_path(shown)}",
+                code="io_error",
+                fix="clear stray .part files out of the output folder",
+            )
+        ident = _ident(os.fstat(file_fd))
+        arg = FileArg(file_fd, display=shown, suffix=path.suffix, writable=True)
+        yield arg
+        st = _lstat_at(fd, tmp)
+        if st is None or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or _ident(st) != ident:
+            tmp = ""
+            raise PathRefused(
+                f"{short_path(shown)}: the temporary output was replaced while it was written",
+                code="link_in_the_way",
+                fix="keep other programs out of the output folder while a tool runs",
+                details={"path": short_path(shown)},
+            )
+        if finish is None:
+            published = _publish(
+                fd, tmp, ident, path.name, overwrite=overwrite, folder=path.parent, display=shown
+            )
+            tmp = ""
+            if _ident(published) != ident:
+                raise PathRefused(
+                    f"{short_path(shown)}: the output was replaced while it was moved into place",
+                    code="link_in_the_way",
+                    fix="keep other programs out of the output folder while a tool runs",
+                    details={"path": short_path(shown)},
+                )
+            if log is not None:
+                log.record(path, published)
+        else:
+            with os.fdopen(os.dup(arg.fd), "rb") as source:
+                source.seek(0)
+                with open_write(path, overwrite=overwrite, log=log, display=shown) as target:
+                    finish(source, target)
+    finally:
+        if arg is not None:
+            arg.close()
+        if tmp:
+            _unlink_if_ours(fd, tmp, ident)
+        os.close(fd)
 
 
 # ---------------------------------------------------------------- removing
@@ -889,12 +1094,34 @@ def _manifest_rel(folder: Path, path: Path) -> str | None:
     return rel.as_posix()
 
 
-def write_manifest(folder: Path, log: WriteLog, *, display: str | None = None) -> Path:
+def _manifest_mac(key: bytes, folder_id: Sequence[int], files: list[dict[str, Any]]) -> str:
+    payload = json.dumps(
+        {"schema": MANIFEST_SCHEMA, "folder": list(folder_id), "files": files},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("ascii")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def _folder_id(path: Path) -> tuple[int, int]:
+    fd = _open_dir(path, create=False)
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    return (st.st_dev, st.st_ino)
+
+
+def write_manifest(folder: Path, log: WriteLog, *, key: bytes, display: str | None = None) -> Path:
     """Write ``<folder>/.cutscene-written.json``: every file ``log`` created inside ``folder``.
 
     The entry for each file holds its path relative to ``folder``, size,
     ``mtime_ns`` and inode, which :func:`clear_written` compares before it
-    deletes anything.
+    deletes anything. The document also holds the folder's device and inode
+    and an HMAC-SHA256 over all of it under ``key`` (a secret kept in the
+    cache, ``Config.manifest_key``), so a manifest written by anyone else, or
+    copied from another folder, is not trusted.
     """
     files: list[dict[str, Any]] = []
     for path in log.paths(under=folder):
@@ -906,28 +1133,47 @@ def write_manifest(folder: Path, log: WriteLog, *, display: str | None = None) -
             files.append({"path": rel, "link": made.link, "ino": made.ino})
             continue
         files.append({"path": rel, "size": made.size, "mtime_ns": made.mtime_ns, "ino": made.ino})
-    document = {"schema": MANIFEST_SCHEMA, "files": files}
+    folder_id = _folder_id(folder)
+    document = {
+        "schema": MANIFEST_SCHEMA,
+        "folder": list(folder_id),
+        "files": files,
+        "mac": _manifest_mac(key, folder_id, files),
+    }
     target = folder / MANIFEST_NAME
     with open_write(target, overwrite=True, display=display) as handle:
         handle.write((json.dumps(document, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     return target
 
 
-def _read_manifest(folder: Path) -> list[dict[str, Any]]:
+def read_manifest(folder: Path, *, key: bytes) -> list[dict[str, Any]] | None:
+    """The entries of ``folder``'s manifest, or None when there is none or it cannot be trusted.
+
+    A manifest is trusted only when its HMAC verifies under ``key`` and it
+    names this folder's device and inode. Anything else (a file someone
+    wrote by hand, a copy from another folder, a manifest from before the
+    HMAC) returns None, and the caller then removes nothing.
+    """
     try:
         with open_read(folder / MANIFEST_NAME) as handle:
             raw = handle.read(4 * 1024 * 1024)
     except NotFound:
-        return []
+        return None
     try:
         document = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return []
+        return None
     if not isinstance(document, dict) or document.get("schema") != MANIFEST_SCHEMA:
-        return []
+        return None
     entries = document.get("files")
-    if not isinstance(entries, list):
-        return []
+    folder_id = document.get("folder")
+    mac = document.get("mac")
+    if not isinstance(entries, list) or not isinstance(mac, str) or not isinstance(folder_id, list):
+        return None
+    if [int(v) if isinstance(v, int) else -1 for v in folder_id] != list(_folder_id(folder)):
+        return None
+    if not hmac.compare_digest(mac, _manifest_mac(key, folder_id, entries)):
+        return None
     return [e for e in entries if isinstance(e, dict)]
 
 
@@ -940,14 +1186,21 @@ def _safe_rel(text: object) -> tuple[str, ...] | None:
     return parts
 
 
-def clear_written(folder: Path) -> ClearResult:
+def clear_written(
+    folder: Path, *, key: bytes, select: Callable[[str], bool] | None = None
+) -> ClearResult:
     """Delete the files the previous run listed in ``folder``'s manifest, and only those.
 
-    A listed file is deleted only when it is still a regular file with one link
-    and the same size, ``mtime_ns`` and inode the manifest recorded; anything
-    else that was listed (changed since, or replaced by a link) is kept and
-    named in ``kept``. Folders that end up empty are removed, and the manifest
-    goes last. A file the manifest does not list is never touched.
+    The manifest must verify (:func:`read_manifest`); one that does not is
+    ignored and nothing is removed. A listed file is deleted only when it is
+    still a regular file with one link and the same size, ``mtime_ns`` and
+    inode the manifest recorded, and, with ``select``, only when
+    ``select(path relative to folder)`` is true (a render passes the names it
+    writes). Anything else that was listed (changed since, replaced by a
+    link, or not selected) is kept and named in ``kept``. Folders that end up
+    empty are removed, and the manifest goes last unless ``select`` passed
+    over an entry (the caller then writes a new one). A file the manifest
+    does not list is never touched.
     """
     result = ClearResult()
     try:
@@ -955,12 +1208,20 @@ def clear_written(folder: Path) -> ClearResult:
     except NotFound:
         return result
     os.close(folder_fd)
+    entries = read_manifest(folder, key=key)
+    if entries is None:
+        return result
     parents: set[tuple[str, ...]] = set()
-    for entry in _read_manifest(folder):
+    unselected = 0
+    for entry in entries:
         parts = _safe_rel(entry.get("path"))
         if parts is None:
             continue
         rel = "/".join(parts)
+        if select is not None and not select(rel):
+            result.kept.append(rel)
+            unselected += 1
+            continue
         try:
             fd = _open_dir(folder.joinpath(*parts[:-1]), create=False)
         except (NotFound, PathRefused, ToolError):
@@ -1005,13 +1266,14 @@ def clear_written(folder: Path) -> ClearResult:
                     os.rmdir(parent[-1], dir_fd=fd)
         finally:
             os.close(fd)
-    fd = _open_dir(folder, create=False)
-    try:
-        st = _lstat_at(fd, MANIFEST_NAME)
-        if st is not None and stat.S_ISREG(st.st_mode):
-            os.unlink(MANIFEST_NAME, dir_fd=fd)
-    finally:
-        os.close(fd)
+    if not unselected:
+        fd = _open_dir(folder, create=False)
+        try:
+            st = _lstat_at(fd, MANIFEST_NAME)
+            if st is not None and stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                os.unlink(MANIFEST_NAME, dir_fd=fd)
+        finally:
+            os.close(fd)
     result.removed.sort()
     result.kept.sort()
     return result

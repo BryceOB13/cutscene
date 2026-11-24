@@ -20,7 +20,7 @@ from cutscene.errors import Unavailable
 if TYPE_CHECKING:
     from cutscene.config import Config
     from cutscene.core.edl import CardSegment, Edl, Look, Timeline
-    from cutscene.safefs import WriteLog
+    from cutscene.safefs import FileArg, WriteLog
     from cutscene.schemas.audio import BeatGrid, LoudnessReport
     from cutscene.schemas.media import MediaInfo
     from cutscene.schemas.pack import PackBundle
@@ -93,7 +93,7 @@ def file_fingerprint(path: Path, config: Config) -> tuple[str, str]:
 # ---------------------------------------------------------------- M3 loudness and beats
 
 
-def measure_loudness(path: Path) -> LoudnessReport:
+def measure_loudness(path: Path | FileArg) -> LoudnessReport:
     """M3: integrated loudness, range and peaks of a file's audio."""
     fn = _attr("cutscene.core.loudness", "measure_loudness")
     return cast("LoudnessReport", fn(path))

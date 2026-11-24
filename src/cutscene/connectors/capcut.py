@@ -56,8 +56,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
-import shutil
 import subprocess
 import uuid
 import zipfile
@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pydantic import ValidationError
 
+from cutscene import safefs
 from cutscene.connectors._plan import (
     AudioItem,
     ExportPlan,
@@ -77,11 +78,11 @@ from cutscene.connectors._plan import (
     build_plan,
     exported_file,
     snapped_cues,
-    write_text,
 )
 from cutscene.core import edl as e
 from cutscene.core.edl import Edl
 from cutscene.errors import CutsceneError, InvalidInput, NotFound, Refused
+from cutscene.safefs import WriteLog
 from cutscene.schemas.export import ExportedFile, ExportRequest, ExportResult, Fidelity, RoundTrip
 from cutscene.schemas.issues import issues_from_error
 
@@ -133,7 +134,7 @@ READ_ORDER: tuple[str, ...] = ("draft_content.json", "draft_info.json")
 OPTION_KEYS: tuple[str, ...] = ("mode", "experimental", "template", "rendition")
 """The options this target accepts. ``rendition`` picks the rendition the handoff renders."""
 
-_SKIP_NAMES = frozenset({".locked", ".DS_Store"})
+_SKIP_NAMES = frozenset({".locked", ".DS_Store", safefs.MANIFEST_NAME})
 _SKIP_DIRS = frozenset({".backup"})
 _STALE_SEGMENT = re.compile(r"^\d{2,}_[A-Za-z][A-Za-z0-9_]*\.mp4$")
 _ID_NAMESPACE = uuid.UUID("6f1e3c52-8a1d-4f0e-9b57-2d3c4a5b6e7f")
@@ -373,8 +374,15 @@ def _secs(frames: int, fps: Fraction) -> float:
     return round(float(Fraction(frames) / fps), 3)
 
 
+def _handoff_owned(rel: str) -> bool:
+    """True for a file name a handoff writes: a numbered segment, the captions, the cut list, the README."""
+    return rel in (CAPTIONS_NAME, "cutlist.json", "README.txt") or (
+        _STALE_SEGMENT.match(rel) is not None
+    )
+
+
 def _refuse_existing(paths: Iterable[Path], overwrite: bool, config: Config) -> None:
-    present = [p for p in paths if p.exists()]
+    present = [p for p in paths if os.path.lexists(p)]
     if present and not overwrite:
         raise Refused(
             f"{len(present)} output file(s) exist, first {config.display_path(present[0])}",
@@ -431,37 +439,44 @@ def _export_handoff(request: ExportRequest, opts: _Options) -> ExportResult:
     dest = _dest(request, "handoff")
     story = _story_files(edl, dest)
     planned = _handoff_files(edl, dest)
-    # Segment files and captions of an earlier handoff in the same folder that this one does not write.
-    stale = (
-        [
-            p
-            for p in dest.iterdir()
-            if (_STALE_SEGMENT.match(p.name) or p.name == CAPTIONS_NAME) and p not in planned
-        ]
-        if dest.is_dir()
-        else []
+    log = WriteLog()
+    config.make_dirs(dest, log=log)
+    # The files an earlier handoff in this folder wrote, as its signed manifest
+    # lists them; a file no export of this cache wrote is never removed.
+    earlier = [
+        str(entry.get("path"))
+        for entry in (config.read_manifest(dest) or [])
+        if isinstance(entry.get("path"), str)
+    ]
+    stale = [dest / rel for rel in earlier if dest / rel not in planned]
+    _refuse_existing(
+        [*planned, *(p for p in stale if os.path.lexists(p))], request.overwrite, config
     )
-    _refuse_existing([*planned, *stale], request.overwrite, config)
-    for path in stale:
-        path.unlink()
-    dest.mkdir(parents=True, exist_ok=True)
+    if request.overwrite:
+        config.clear_written(dest, select=_handoff_owned)
 
-    written = render_segment_files(
-        edl, dest, config=config, rendition=rendition.id, pack=request.pack
-    )
+    try:
+        written = render_segment_files(
+            edl, dest, config=config, rendition=rendition.id, pack=request.pack, log=log
+        )
 
-    srt_path: Path | None = None
-    if plan.cues:
-        from cutscene.connectors.srt import cues_to_srt
+        srt_path: Path | None = None
+        if plan.cues:
+            from cutscene.connectors.srt import cues_to_srt
 
-        srt_path = dest / CAPTIONS_NAME
-        write_text(srt_path, cues_to_srt(plan.cues))
+            srt_path = dest / CAPTIONS_NAME
+            config.write_text(srt_path, cues_to_srt(plan.cues), log=log)
 
-    cutlist = _cutlist(plan, story, rendition, srt_path, request)
-    cutlist_path = dest / "cutlist.json"
-    write_text(cutlist_path, json.dumps(cutlist, indent=2, ensure_ascii=False) + "\n")
-    readme_path = dest / "README.txt"
-    write_text(readme_path, _readme(plan, story, rendition, srt_path, request))
+        cutlist = _cutlist(plan, story, rendition, srt_path, request)
+        cutlist_path = dest / "cutlist.json"
+        config.write_text(
+            cutlist_path, json.dumps(cutlist, indent=2, ensure_ascii=False) + "\n", log=log
+        )
+        readme_path = dest / "README.txt"
+        config.write_text(readme_path, _readme(plan, story, rendition, srt_path, request), log=log)
+    finally:
+        if log.paths(under=dest):
+            config.write_manifest(dest, log)
 
     round_trip = _handoff_readback(plan, story, written, srt_path, config)
     fidelity = _handoff_fidelity(plan, story, rendition, srt_path)
@@ -473,7 +488,7 @@ def _export_handoff(request: ExportRequest, opts: _Options) -> ExportResult:
     ]
     if srt_path is not None:
         files.append(exported_file(srt_path, "captions", config))
-    files += [exported_file(p, "media", config) for p, _ in story if p.exists()]
+    files += [exported_file(p, "media", config) for p, _ in story if config.can_read(p)]
 
     notes = [
         f"Put the {len(story)} mp4 files on the main track in numeric order; README.txt lists the rest."
@@ -854,9 +869,20 @@ def _layout(folder: Path) -> tuple[str, ...]:
     return tuple(sorted(name for name in LAYOUT_FILES if (folder / name).is_file()))
 
 
-def _load_timeline_json(path: Path) -> dict[str, Any]:
-    """Parse one timeline file. Raises ``ValueError`` with the reason when it is not a plain JSON timeline."""
-    raw = path.read_bytes()
+def _load_timeline_json(path: Path, config: Config | None = None) -> dict[str, Any]:
+    """Parse one timeline file. Raises ``ValueError`` with the reason when it is not a plain JSON timeline.
+
+    With ``config`` the file is read inside the roots without following a
+    link; without one it must still be a regular file reached without a link.
+    """
+    try:
+        if config is not None:
+            raw = config.read_bytes(path)
+        else:
+            with safefs.open_read(safefs.canonical(Path(os.path.realpath(path)))) as handle:
+                raw = handle.read()
+    except CutsceneError as exc:
+        raise ValueError(f"{path.name} cannot be read: {exc.message}") from None
     try:
         doc = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -893,14 +919,14 @@ def draft_identity(folder: Path) -> tuple[str, str, tuple[str, ...]]:
     return "unknown", "unknown", layout
 
 
-def _primary_timeline(folder: Path) -> tuple[str, dict[str, Any]]:
+def _primary_timeline(folder: Path, config: Config | None = None) -> tuple[str, dict[str, Any]]:
     reasons: list[str] = []
     for name in TIMELINE_FILES:
         path = folder / name
         if not path.is_file():
             continue
         try:
-            return name, _load_timeline_json(path)
+            return name, _load_timeline_json(path, config)
         except ValueError as exc:
             reasons.append(str(exc))
     if reasons:
@@ -944,7 +970,7 @@ def _check_verified(
     template: Path, config: Config
 ) -> tuple[str, str, tuple[str, ...], str, dict[str, Any]]:
     try:
-        primary_name, primary = _primary_timeline(template)
+        primary_name, primary = _primary_timeline(template, config)
     except ValueError as exc:
         raise Refused(
             f"{config.display_path(template)} cannot be written: {exc}. Verified versions: {_verified_names()}",
@@ -1642,28 +1668,31 @@ def _build_draft(plan: ExportPlan, protos: _Prototypes, primary: dict[str, Any])
 # ---------------------------------------------------------------- draft: export
 
 
-def _zip_folder(folder: Path, out: Path) -> None:
-    """Zip every regular file of a folder under the folder's name, with fixed timestamps so the same folder gives the same bytes."""
-    files = [
-        p.relative_to(folder)
-        for p in sorted(folder.rglob("*"))
-        if p.is_file() and not p.is_symlink()
-    ]
-    tmp = out.with_name(out.name + ".part")
-    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+def _zip_folder(folder: Path, out: Path, config: Config, *, overwrite: bool, log: WriteLog) -> None:
+    """Zip every regular file of a folder under the folder's name, with fixed timestamps so the same folder gives the same bytes.
+
+    Each file is read through the configuration (inside the roots, no link
+    followed) and the archive is written to a fresh temporary name that is
+    renamed onto ``out`` (``Config.open_write``).
+    """
+    files = _template_files(folder)
+    with (
+        config.open_write(out, overwrite=overwrite, log=log) as handle,
+        zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
         for rel in files:
             info = zipfile.ZipInfo(str(Path(folder.name) / rel), date_time=_ZIP_TIME)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
-            archive.writestr(info, (folder / rel).read_bytes())
-    tmp.replace(out)
+            archive.writestr(info, config.read_bytes(folder / rel))
 
 
-def _copy_template(template: Path, dest: Path, files: Sequence[Path]) -> None:
+def _copy_template(
+    template: Path, dest: Path, files: Sequence[Path], config: Config, log: WriteLog
+) -> None:
+    """Copy the template's files into ``dest``, each read and written through the configuration."""
     for rel in files:
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(template / rel, target)
+        config.write_bytes(dest / rel, config.read_bytes(template / rel), log=log)
 
 
 def _export_draft(request: ExportRequest, opts: _Options) -> ExportResult:
@@ -1692,18 +1721,25 @@ def _export_draft(request: ExportRequest, opts: _Options) -> ExportResult:
     plan = build_plan(request)
     outcome = _build_draft(plan, protos, primary)
 
-    _zip_folder(template, backup)
-    if not in_place:
-        if dest.exists():
-            shutil.rmtree(dest)
-        _copy_template(template, dest, files)
+    log = WriteLog()
+    _zip_folder(template, backup, config, overwrite=request.overwrite, log=log)
     payload = json.dumps(outcome.doc, ensure_ascii=False, separators=(",", ":"))
     timeline_names = [name for name in TIMELINE_FILES if name in layout]
-    for name in timeline_names:
-        write_text(dest / name, payload)
     meta_path = dest / "draft_meta_info.json"
-    if meta_path.is_file():
-        _update_meta(meta_path, dest, outcome.doc, plan)
+    config.make_dirs(dest, log=log)
+    try:
+        if not in_place:
+            # A draft this cache wrote here before goes first, file by file,
+            # as its signed manifest lists it; nothing else in the folder is removed.
+            config.clear_written(dest)
+            _copy_template(template, dest, files, config, log)
+        for name in timeline_names:
+            config.write_text(dest / name, payload, log=log)
+        if config.can_read(meta_path):
+            _update_meta(meta_path, dest, outcome.doc, plan, config, log)
+    finally:
+        if log.paths(under=dest):
+            config.write_manifest(dest, log)
 
     round_trip = _draft_readback(dest, timeline_names, outcome, plan, config)
     fidelity = _draft_fidelity(plan, outcome)
@@ -1738,9 +1774,16 @@ def _export_draft(request: ExportRequest, opts: _Options) -> ExportResult:
     )
 
 
-def _update_meta(path: Path, dest: Path, doc: Mapping[str, Any], plan: ExportPlan) -> None:
+def _update_meta(
+    path: Path,
+    dest: Path,
+    doc: Mapping[str, Any],
+    plan: ExportPlan,
+    config: Config,
+    log: WriteLog,
+) -> None:
     try:
-        meta = json.loads(path.read_text(encoding="utf-8-sig"))
+        meta = json.loads(config.read_bytes(path).decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return
     if not isinstance(meta, dict):
@@ -1755,7 +1798,7 @@ def _update_meta(path: Path, dest: Path, doc: Mapping[str, Any], plan: ExportPla
     for key, value in updates.items():
         if key in meta:
             meta[key] = value
-    write_text(path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+    config.write_text(path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")), log=log)
 
 
 def _draft_readback(
@@ -1768,7 +1811,7 @@ def _draft_readback(
     problems: list[str] = []
     for name in timeline_names:
         try:
-            back = _timeline_items(_load_timeline_json(dest / name))
+            back = _timeline_items(_load_timeline_json(dest / name, config))
         except ValueError as exc:
             problems.append(str(exc))
             continue
@@ -1996,7 +2039,7 @@ def read_draft(folder: Path, *, config: Config) -> Edl:
     else:
         file, title = real, real.parent.name
     try:
-        doc = _load_timeline_json(file)
+        doc = _load_timeline_json(file, config)
     except ValueError as exc:
         raise _unreadable(
             str(exc),

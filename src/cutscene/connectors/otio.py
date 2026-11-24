@@ -837,13 +837,15 @@ def _read_timeline_file(otio: Any, real: Path, config: Config) -> Any:
     An adapter that reads from a string (``.otio`` and most others) gets the
     file's text, read by cutscene through the read roots without following a
     link. An adapter that needs the file by name (a zipped ``.otioz`` bundle)
-    gets the path right after ``config.recheck``, which refuses it when a
-    link was swapped in since the first check.
+    gets ``/dev/fd/N`` for a descriptor cutscene opened the same way
+    (``Config.open_arg``), so a link swapped in since the check is refused,
+    never followed.
     """
     adapter = otio.adapters.from_filepath(str(real))
     if adapter.has_feature("read_from_string"):
         return otio.adapters.read_from_string(read_text(real, config), adapter_name=adapter.name)
-    return otio.adapters.read_from_file(str(config.recheck(real)), adapter_name=adapter.name)
+    with config.open_arg(real) as arg:
+        return otio.adapters.read_from_file(os.fspath(arg), adapter_name=adapter.name)
 
 
 def _sidecar_cues(sidecar: Path, config: Config, notes: list[str]) -> list[e.Cue]:

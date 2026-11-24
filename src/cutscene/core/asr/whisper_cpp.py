@@ -212,12 +212,16 @@ class WhisperCppEngine:
         try:
             wav = config.write_bytes(tmp / "audio.wav", _wav_bytes(samples), log=log)
             out_base = tmp / "out"
+            # whisper-cli opens its input and output by name. It runs inside
+            # this call's own work folder (entered by descriptor, so a folder
+            # swapped in on the way does not count) and gets names relative
+            # to it, so no link or moved folder can send it elsewhere.
             argv = [
                 exe,
                 "-m",
                 str(weights),
                 "-f",
-                str(wav),
+                wav.name,
                 "-l",
                 language or "auto",
                 "-t",
@@ -227,13 +231,20 @@ class WhisperCppEngine:
                 "-sow",
                 "-ojf",
                 "-of",
-                str(out_base),
+                out_base.name,
                 "-np",
             ]
             timeout = max(600.0, 20.0 * len(samples) / ASR_SAMPLE_RATE)
+            folder = safefs.open_folder(config.resolve_write(tmp))
             try:
-                proc = subprocess.run(
-                    argv, capture_output=True, text=True, timeout=timeout, check=False
+                proc = subprocess.run(  # noqa: S603 - argument list, no shell
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                    pass_fds=(folder,),
+                    preexec_fn=lambda: os.fchdir(folder),  # noqa: PLW1509 - one system call
                 )
             except subprocess.TimeoutExpired:
                 raise ToolError(
@@ -241,8 +252,10 @@ class WhisperCppEngine:
                     code="asr_failed",
                     fix="use a smaller model, or pass engine: mlx-whisper or faster-whisper",
                 ) from None
+            finally:
+                os.close(folder)
             out_json = out_base.with_suffix(".json")
-            if proc.returncode != 0 or not os.path.isfile(out_json):
+            if proc.returncode != 0 or not config.can_read(out_json):
                 tail = "\n".join((proc.stderr or "").strip().splitlines()[-8:])
                 raise ToolError(
                     f"whisper.cpp exited with code {proc.returncode} on {audio.name}: {tail}",
@@ -270,28 +283,34 @@ class WhisperCppEngine:
 
         The model folder is the engine's own (``WHISPER_CPP_MODELS`` or the
         default under the user's cache), never a path from a tool call, and is
-        the one place outside the configured roots cutscene writes. The file
-        is downloaded to an unguessable temporary name and renamed into
-        place, so a link at the model's name is refused rather than written
-        through.
+        the one place outside the configured roots cutscene writes, and only
+        on ``cutscene doctor --fetch-models`` (CONTRACTS.md section 5). The
+        folder is created without following a link on the way, and the file
+        is streamed to an unguessable temporary name created with ``O_EXCL``
+        and renamed into place, so a link at the model's name is refused
+        rather than written through. With ``huggingface_hub`` installed its
+        endpoint setting picks the URL; the download itself always takes this
+        path.
         """
         name = model or DEFAULT_MODEL
         target = model_file(name)
         if target.is_file() or Path(name).expanduser().suffix == ".bin":
             return self.status(model=name, offline=True, config=config)
-        target.parent.mkdir(parents=True, exist_ok=True)
         try:
+            folder = safefs.canonical(Path(os.path.realpath(target.parent)))
+            safefs.make_dirs(folder)
+            url = _HF_URL.format(name=target.name)
             if module_present("huggingface_hub"):
-                from huggingface_hub import hf_hub_download
+                from huggingface_hub import hf_hub_url
 
-                hf_hub_download(repo_id=_HF_REPO, filename=target.name, local_dir=target.parent)
-            else:
-                folder = safefs.canonical(Path(os.path.realpath(target.parent)))
-                with (
-                    urllib.request.urlopen(_HF_URL.format(name=target.name), timeout=60) as resp,
-                    safefs.open_write(folder / target.name, overwrite=False) as fh,
-                ):
-                    shutil.copyfileobj(resp, fh, length=1 << 20)
+                url = hf_hub_url(repo_id=_HF_REPO, filename=target.name)
+            if not url.startswith("https://"):
+                raise ValueError(f"the model URL {url[:80]} is not https")
+            with (
+                urllib.request.urlopen(url, timeout=60) as resp,  # noqa: S310 - https only, checked above
+                safefs.open_write(folder / target.name, overwrite=False) as fh,
+            ):
+                shutil.copyfileobj(resp, fh, length=1 << 20)
         except Exception as exc:  # noqa: BLE001 - network errors vary
             return EngineStatus(
                 engine=self.name,

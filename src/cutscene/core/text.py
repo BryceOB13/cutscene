@@ -65,6 +65,7 @@ import html
 import io
 import json
 import math
+import mimetypes
 import os
 import re
 import select
@@ -1417,20 +1418,43 @@ class _ChromeSession:
             written = os.write(self._write, view)
             view = view[written:]
 
+    def _allowed_file(self, url: str) -> Path | None:
+        """The real path of a ``file:`` URL inside an allowed folder or the read roots, else None."""
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+            return None
+        text = urllib.parse.unquote(parsed.path)
+        if "\x00" in text:
+            return None
+        real = safefs.canonical(Path(os.path.realpath(text)))
+        if any(safefs.inside(real, folder) for folder in self._allowed):
+            return real
+        return real if self.config.can_read(real) else None
+
     def _allows(self, url: str) -> bool:
         """True for a ``data:`` URL, or a ``file:`` URL whose real path is inside an allowed folder or the read roots."""
         if url.startswith("data:") or url == "about:blank":
             return True
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
-            return False
-        text = urllib.parse.unquote(parsed.path)
-        if "\x00" in text:
-            return False
-        real = safefs.canonical(Path(os.path.realpath(text)))
-        if any(safefs.inside(real, folder) for folder in self._allowed):
-            return True
-        return self.config.can_read(real)
+        return self._allowed_file(url) is not None
+
+    def _file_body(self, url: str) -> bytes | None:
+        """The bytes a ``file:`` request is answered with, read by cutscene itself, or None to refuse it.
+
+        Chrome never opens a file by name: the path is resolved and tested
+        against the allowed folders and the read roots, then the file is
+        opened without following a link at any step (a link or a hard link
+        swapped in after the test is refused), and its bytes go back in the
+        answer.
+        """
+        real = self._allowed_file(url)
+        if real is None:
+            return None
+        try:
+            with safefs.open_read(real) as handle:
+                data = handle.read(_PAGE_FILE_LIMIT + 1)
+        except (CutsceneError, OSError):
+            return None
+        return data if len(data) <= _PAGE_FILE_LIMIT else None
 
     def _answer_request(self, event: Mapping[str, Any]) -> None:
         params = event.get("params") or {}
@@ -1439,14 +1463,30 @@ class _ChromeSession:
         session_id = event.get("sessionId")
         if not isinstance(request_id, str):
             return
-        if self._allows(url):
+        if url.startswith("data:") or url == "about:blank":
             self._post("Fetch.continueRequest", {"requestId": request_id}, session_id)
-        else:
+            return
+        body = self._file_body(url)
+        if body is None:
             self._post(
                 "Fetch.failRequest",
                 {"requestId": request_id, "errorReason": "AccessDenied"},
                 session_id,
             )
+            return
+        kind = (
+            mimetypes.guess_type(urllib.parse.urlsplit(url).path)[0] or "application/octet-stream"
+        )
+        self._post(
+            "Fetch.fulfillRequest",
+            {
+                "requestId": request_id,
+                "responseCode": 200,
+                "responseHeaders": [{"name": "Content-Type", "value": kind}],
+                "body": base64.b64encode(body).decode("ascii"),
+            },
+            session_id,
+        )
 
     def screenshot(
         self,
@@ -1524,6 +1564,10 @@ class _ChromeSession:
                 self.config.remove(html_path, self._log)
         data = base64.b64decode(shot["data"])
         return _exact_size(data, width, height)
+
+
+_PAGE_FILE_LIMIT = 64 * 1024 * 1024
+"""Largest file a template page may load (a font, an image); larger requests fail."""
 
 
 def _high_fd(fd: int) -> int:

@@ -613,22 +613,23 @@ _NUM = r"(-?[0-9]+(?:\.[0-9]+)?(?:e-?[0-9]+)?)"
 def _events_memo(key: tuple[str, int, int], duration_s: float) -> VideoEvents:
     from cutscene.core import ffmpeg as ff
 
-    res = ff.run_ffmpeg(
-        [
-            "-i",
-            key[0],
-            "-map",
-            "0:v:0",
-            "-vf",
-            f"scale=360:-2,{BLACK_FILTER},{FREEZE_FILTER}",
-            "-an",
-            "-f",
-            "null",
-            "-",
-        ],
-        quiet=False,
-        timeout_s=1800.0,
-    )
+    with ff.opened(key[0]) as arg:
+        res = ff.run_ffmpeg(
+            [
+                "-i",
+                arg,
+                "-map",
+                "0:v:0",
+                "-vf",
+                f"scale=360:-2,{BLACK_FILTER},{FREEZE_FILTER}",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ],
+            quiet=False,
+            timeout_s=1800.0,
+        )
     text = res.stderr
     black = [
         (float(a), float(b))

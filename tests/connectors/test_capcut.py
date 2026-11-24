@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import types
 import zipfile
@@ -31,6 +32,7 @@ from cutscene.connectors._plan import fidelity_index, fidelity_parts
 from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
 from cutscene.errors import InvalidInput, NotFound, Refused
+from cutscene.safefs import WriteLog
 from cutscene.schemas.export import ExportRequest, ExportResult
 
 US = 1_000_000
@@ -154,6 +156,7 @@ def fake_render(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
             config: Config,
             rendition: str | None = None,
             pack: object = None,
+            log: WriteLog | None = None,
         ) -> list[Path]:
             lay = e.layout(edl)
             fps = lay.fps
@@ -188,6 +191,8 @@ def fake_render(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
                         str(path),
                     ]
                 )
+                if log is not None:
+                    log.record(path, os.lstat(path))
                 written.append(path)
             return written
 
@@ -515,14 +520,20 @@ def test_handoff_with_a_named_rendition_and_stale_files(
     tool_config: Config, srt_module: types.ModuleType, fake_render: Callable[..., None]
 ) -> None:
     fake_render()
+    earlier = example("talking_head")
+    earlier["video"] = [*earlier["video"], {**earlier["video"][0], "id": "v9"}]
+    capcut.export(make_request(tool_config, earlier, overwrite=True))
     request = make_request(
         tool_config, "talking_head", options={"rendition": "4x5"}, overwrite=True
     )
     dest = request.out_dir / "capcut"
-    dest.mkdir(parents=True)
-    (dest / "09_v9.mp4").write_bytes(b"stale")
+    stale = sorted(p.name for p in dest.glob("06_v9.mp4"))
+    assert stale == ["06_v9.mp4"]
+    (dest / "09_mine.mp4").write_bytes(b"a person's own file")
     result = capcut.export(request)
-    assert not (dest / "09_v9.mp4").exists()
+    # The earlier handoff's extra segment goes; a file no export wrote stays.
+    assert not (dest / "06_v9.mp4").exists()
+    assert (dest / "09_mine.mp4").read_bytes() == b"a person's own file"
     assert any("renditions 4x5" in line for line in result.fidelity.kept)
     assert any("renditions 9x16" in line for line in result.fidelity.dropped)
 
@@ -531,16 +542,57 @@ def test_handoff_without_captions_removes_an_earlier_caption_file(
     tool_config: Config, srt_module: types.ModuleType, fake_render: Callable[..., None]
 ) -> None:
     fake_render()
+    capcut.export(make_request(tool_config, "talking_head", overwrite=True))
     request = make_request(tool_config, "lineup", overwrite=True)
     dest = request.out_dir / "capcut"
-    dest.mkdir(parents=True)
-    (dest / "captions.srt").write_text(
-        "1\n00:00:00,000 --> 00:00:01,000\nold\n\n", encoding="utf-8"
-    )
+    assert (dest / "captions.srt").exists()
     result = capcut.export(request)
     assert result.round_trip.ok is True, result.round_trip.detail
     assert not (dest / "captions.srt").exists()
     assert "captions.srt" not in {Path(f.path).name for f in result.files}
+
+
+def test_handoff_with_overwrite_never_deletes_a_file_no_export_wrote(
+    tool_config: Config, srt_module: types.ModuleType, fake_render: Callable[..., None]
+) -> None:
+    """A person's own numbered clip and captions in the handoff folder survive an overwrite."""
+    fake_render()
+    request = make_request(tool_config, "lineup", overwrite=True)
+    dest = request.out_dir / "capcut"
+    dest.mkdir(parents=True)
+    (dest / "07_mine.mp4").write_bytes(b"mine")
+    (dest / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nmine\n\n", "utf-8")
+    capcut.export(request)
+    capcut.export(request)
+    assert (dest / "07_mine.mp4").read_bytes() == b"mine"
+    assert "mine" in (dest / "captions.srt").read_text("utf-8")
+
+
+def test_a_forged_handoff_manifest_deletes_nothing(
+    tool_config: Config, srt_module: types.ModuleType, fake_render: Callable[..., None]
+) -> None:
+    """A manifest someone wrote by hand, listing a person's file with its real inode, is not trusted."""
+    fake_render()
+    request = make_request(tool_config, "lineup", overwrite=True)
+    dest = request.out_dir / "capcut"
+    dest.mkdir(parents=True)
+    mine = dest / "07_mine.mp4"
+    mine.write_bytes(b"mine")
+    st = mine.stat()
+    forged = {
+        "schema": "cutscene.written/1",
+        "files": [
+            {
+                "path": "07_mine.mp4",
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+                "ino": st.st_ino,
+            }
+        ],
+    }
+    (dest / ".cutscene-written.json").write_text(json.dumps(forged), "utf-8")
+    capcut.export(request)
+    assert mine.read_bytes() == b"mine"
 
 
 def test_options_are_checked(tool_config: Config) -> None:
@@ -679,7 +731,9 @@ def test_draft_mode_writes_a_draft_that_reads_back(
     assert tree_digest(template) == before
     dest = request.out_dir / "talking_head_capcut"
     backup = request.out_dir / "talking_head_capcut_template.zip"
-    assert sorted(planned) == sorted([*(p for p in dest.rglob("*") if p.is_file()), backup])
+    # The signed manifest beside the draft lists what this export wrote; it is not a draft file.
+    written = [p for p in dest.rglob("*") if p.is_file() and p.name != ".cutscene-written.json"]
+    assert sorted(planned) == sorted([*written, backup])
     # The timeline, the meta file and the backup lead the list, so a capped tool result shows them.
     assert [Path(f.path).name for f in result.files][:3] == [
         "draft_content.json",
