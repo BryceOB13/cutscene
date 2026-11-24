@@ -10,8 +10,9 @@ result must fit its budget from CONTRACTS.md section 2.
 The test builds its own copy of the generated set with the output root inside
 it, the layout the default configuration uses (``./out`` under the project
 folder), so result paths print relative and the budgets are the ones an agent
-sees. The four examples run on four threads; together they take about 20 s on
-an idle Apple M4 and longer on a loaded machine.
+sees. The four examples run on four threads. On Nov 24, 2026 the test took
+91 s of wall time and 270 s of CPU on an Apple M4 that other jobs held at load
+average 175.
 """
 
 from __future__ import annotations
