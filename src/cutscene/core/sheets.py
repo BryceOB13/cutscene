@@ -44,6 +44,7 @@ import json
 import logging
 import math
 import os
+import stat
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -53,18 +54,21 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from cutscene import safefs
 from cutscene.config import Config, cache_key
 from cutscene.core import ffmpeg
 from cutscene.core.probe import (
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     _open_image,
-    _write_atomic,
+    _read_cache_json,
+    _recheck,
+    _resolve_media,
     expand_paths,
     probe_file,
 )
-from cutscene.errors import Cancelled, InvalidInput, NotFound, ToolError
-from cutscene.schemas.media import ContactSheet, MediaInfo, SheetTile
+from cutscene.errors import Cancelled, InvalidInput, NotFound, ToolError, Unavailable
+from cutscene.schemas.media import ContactSheet, MediaInfo, ProbeSkip, SheetTile
 from cutscene.schemas.tools import ContactSheetInput, ContactSheetOutput
 from cutscene.tools.registry import ToolContext, ToolResult, tool
 
@@ -98,6 +102,11 @@ FRAME_TIMEOUT_S = 120.0
 SHEET_WORKERS = 4
 SHEET_EXTENSIONS: frozenset[str] = VIDEO_EXTENSIONS | IMAGE_EXTENSIONS
 _SHEET_SCHEMA = "cutscene.sheet-entry/1"
+_SKIPS_SCHEMA = "cutscene.sheet-skips/1"
+SKIPS_SHOWN = 5
+"""Skipped paths a ``not_found`` error lists before it counts the rest."""
+_STDERR_LINES = 4
+_STDERR_LINE_CHARS = 160
 
 ProgressFn = Callable[[float, float | None, str], None]
 
@@ -319,8 +328,53 @@ def _frame_args(
     return [hw_decode, sw_decode]
 
 
+def _stderr_tail(exc: ffmpeg.FFmpegError) -> str:
+    """The last few lines of ffmpeg's stderr, each cut to 160 characters, for an error's details."""
+    lines = [line.strip() for line in (exc.stderr_tail or "").splitlines() if line.strip()]
+    return "\n".join(line[:_STDERR_LINE_CHARS] for line in lines[-_STDERR_LINES:])
+
+
+def _decode_failed(
+    info: MediaInfo, real: Path, time_s: float, exc: ffmpeg.FFmpegError
+) -> Exception:
+    """A short error for a frame ffmpeg could not decode.
+
+    ffmpeg's own message carries its whole stderr; this one names the file and
+    the time and keeps four stderr lines, so the envelope stays inside the
+    500-token error budget. When the only HDR route is VideoToolbox's
+    ``scale_vt`` and it failed, the machine cannot convert HDR for viewing (a
+    sandbox or a session without GPU access, say), so the answer is
+    ``unavailable`` with the command that installs a software route.
+    """
+    name = safefs.short_path(real.name, 80)
+    details: dict[str, object] = {
+        "tool": "ffmpeg",
+        "returncode": exc.returncode,
+        "stderr_tail": _stderr_tail(exc),
+    }
+    if info.video is not None and info.video.hdr and hdr_route() == "scale_vt":
+        return Unavailable(
+            f"the scale_vt HDR route could not convert {name} to SDR on this machine "
+            f"(ffmpeg exit {exc.returncode}); VideoToolbox fails without GPU access, as in a sandbox",
+            feature="hdr",
+            fix=ffmpeg.FEATURES["hdr"].fix,
+            details={**details, "route": "scale_vt"},
+        )
+    return ToolError(
+        f"ffmpeg could not decode a frame of {name} at {time_s:.3f} s (exit {exc.returncode})",
+        code="ffmpeg_failed",
+        fix="check that the file plays, or probe it to see its streams; pass a time inside it",
+        details=details,
+    )
+
+
 def _video_frame(
-    info: MediaInfo, real: Path, time_s: float, width: int, height: int
+    info: MediaInfo,
+    real: Path,
+    time_s: float,
+    width: int,
+    height: int,
+    config: Config | None = None,
 ) -> Image.Image:
     size = width * height * 3
     rate = _fps(info)
@@ -332,6 +386,7 @@ def _video_frame(
     last_error: ffmpeg.FFmpegError | None = None
     for attempt in seeks:
         for args in _frame_args(info, real, attempt, width, height):
+            _recheck(real, config)
             try:
                 res = ffmpeg.run_ffmpeg(args, timeout_s=FRAME_TIMEOUT_S)
             except ffmpeg.FFmpegTimeout:
@@ -343,7 +398,7 @@ def _video_frame(
                 return Image.frombytes("RGB", (width, height), res.stdout[:size])
             break
     if last_error is not None:
-        raise last_error
+        raise _decode_failed(info, real, time_s, last_error)
     raise ToolError(
         f"ffmpeg decoded no frame of {real.name} at {time_s:.3f} s",
         code="no_frame",
@@ -352,8 +407,8 @@ def _video_frame(
     )
 
 
-def _image_frame(real: Path, width: int, height: int) -> Image.Image:
-    with _open_image(real) as img:
+def _image_frame(real: Path, width: int, height: int, config: Config | None) -> Image.Image:
+    with _open_image(real, config) as img:
         upright = ImageOps.exif_transpose(img)
         rgb = upright.convert("RGB")
     if rgb.size != (width, height):
@@ -361,10 +416,17 @@ def _image_frame(real: Path, width: int, height: int) -> Image.Image:
     return rgb
 
 
-def _frame(info: MediaInfo, real: Path, time_s: float, width: int, height: int) -> Image.Image:
+def _frame(
+    info: MediaInfo,
+    real: Path,
+    time_s: float,
+    width: int,
+    height: int,
+    config: Config | None = None,
+) -> Image.Image:
     if info.kind == "image":
-        return _image_frame(real, width, height)
-    return _video_frame(info, real, time_s, width, height)
+        return _image_frame(real, width, height, config)
+    return _video_frame(info, real, time_s, width, height, config)
 
 
 _PROBE_MEMO: dict[tuple[str, int, int], MediaInfo] = {}
@@ -399,8 +461,12 @@ def frame_at(path: Path, time_s: float, *, width: int | None = None) -> Image.Im
     file is kept in memory while its size and modification time stay the
     same, so a caller that asks for many frames runs ffprobe once. Raises
     ``no_picture`` for an audio file.
+
+    The path's links are resolved once on entry; after that the file is
+    opened without following links and checked again before each ffmpeg
+    call, so every read sees the same file.
     """
-    real = Path(path)
+    real = _resolve_media(path, None)
     info = _probe_memo(real)
     dw, dh = _display_size(info)
     if width is not None:
@@ -421,11 +487,20 @@ class _Planned:
     time_s: float
 
 
+def _length(info: MediaInfo) -> float | None:
+    """How long a file's pictures last: the video stream's frames over its rate, else the container duration.
+
+    The container can be longer than the video when the audio runs past it;
+    a tile placed past the last video frame would show nothing.
+    """
+    rate = _fps(info)
+    if info.video is not None and info.video.frames and rate:
+        return float(Fraction(info.video.frames) / rate)
+    return info.duration_s
+
+
 def _span(info: MediaInfo, start: float | None, end: float | None) -> tuple[float, float]:
-    duration = info.duration_s
-    if duration is None and info.video is not None and info.video.frames:
-        rate = _fps(info)
-        duration = info.video.frames / float(rate) if rate else None
+    duration = _length(info)
     if duration is None or duration <= 0:
         raise InvalidInput(
             f"{info.path} reports no duration, so frames cannot be placed",
@@ -472,7 +547,7 @@ def _times_for(
         return [0.0], 0
     lo, hi = _span(info, start, end)
     if times is not None:
-        duration = info.duration_s or hi
+        duration = _length(info) or hi
         bad = [t for t in times if t < 0 or t > duration]
         if bad:
             raise InvalidInput(
@@ -570,6 +645,28 @@ def _time_text(info: MediaInfo, time_s: float) -> str:
 
 
 # ---------------------------------------------------------------- the sheet
+
+
+def _is_plain_file(path: Path) -> bool:
+    """True when ``path`` is a regular file itself, not a link to one."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _png_path(config: Config, sheet: ContactSheet) -> Path:
+    """The sheet's PNG in the cache, refused unless it is a regular file inside the write roots and not a link."""
+    given = Path(sheet.png)
+    if not given.is_absolute():
+        given = config.base_dir / given
+    if not _is_plain_file(given):
+        raise NotFound(
+            f"the sheet image {safefs.short_path(sheet.png)} is missing or is not a regular file",
+            fix="run contact_sheet again",
+            details={"path": safefs.short_path(sheet.png)},
+        )
+    return config.resolve_write(given)
 
 
 def _fingerprint(info: MediaInfo, real: Path) -> tuple[str, int, int | None]:
@@ -700,15 +797,12 @@ def _make_sheet(
         image_tokens=image_tokens(sheet_w, sheet_h),
     )
 
-    try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        meta = None
+    meta = _read_cache_json(meta_path)
     if (
-        isinstance(meta, dict)
+        meta is not None
         and meta.get("schema") == _SHEET_SCHEMA
         and meta.get("keyed_on") == keyed_on
-        and png_path.is_file()
+        and _is_plain_file(png_path)
     ):
         return sheet.model_copy(update={"cached": True})
 
@@ -717,7 +811,7 @@ def _make_sheet(
         if cancelled is not None and cancelled():
             raise Cancelled("the call was cancelled")
         info = infos[p.file]
-        frame = _frame(info, reals[p.file], p.time_s, w, h)
+        frame = _frame(info, reals[p.file], p.time_s, w, h, config)
         parts = [f"f{p.file}"] if several else []
         if info.kind != "image":
             parts.append(_time_text(info, p.time_s))
@@ -738,15 +832,15 @@ def _make_sheet(
                 future.cancel()
             raise
 
-    tmp = png_path.with_name(f".{png_path.name}.{os.getpid()}.tmp")
-    canvas.save(tmp, format="PNG", compress_level=6)
-    os.replace(tmp, png_path)
-    _write_atomic(
+    with config.open_write(png_path, overwrite=True) as handle:
+        canvas.save(handle, format="PNG", compress_level=6)
+    config.write_bytes(
         meta_path,
         json.dumps(
             {"schema": _SHEET_SCHEMA, "keyed_on": keyed_on, "sheet": sheet.to_json_dict()},
             sort_keys=True,
         ).encode("utf-8"),
+        overwrite=True,
     )
     return sheet
 
@@ -785,15 +879,39 @@ def contact_sheet(
     )
 
 
+def _write_skips(config: Config, skipped: Sequence[ProbeSkip]) -> str:
+    """Write every skipped path and its reason to the ``sheets`` cache; return the file's display path.
+
+    The tool's result names one skip and counts the rest, so a folder with
+    hundreds of unreadable files cannot push the result past its budget.
+    """
+    rows = [[s.path, s.reason] for s in skipped]
+    path = config.cache_path("sheets", cache_key(_SKIPS_SCHEMA, rows), ".skipped.json")
+    payload = {"schema": _SKIPS_SCHEMA, "skipped": [{"path": p, "reason": r} for p, r in rows]}
+    config.write_bytes(path, json.dumps(payload, sort_keys=True).encode("utf-8"), overwrite=True)
+    return config.display_path(path)
+
+
 @tool(name="contact_sheet")
 def contact_sheet_tool(args: ContactSheetInput, ctx: ToolContext) -> ToolResult[ContactSheetOutput]:
     """Draw a contact sheet and attach its PNG so an MCP client sees it in the same turn."""
     files, skipped = expand_paths(args.paths, ctx.config, extensions=SHEET_EXTENSIONS)
+    skips_file = _write_skips(ctx.config, skipped) if skipped else None
     if not files:
+        details: dict[str, object] = {
+            "skipped": [
+                f"{safefs.short_path(s.path, 80)}: {safefs.short_path(s.reason, 120)}"
+                for s in skipped[:SKIPS_SHOWN]
+            ]
+        }
+        if len(skipped) > SKIPS_SHOWN:
+            details["skipped_left_out"] = len(skipped) - SKIPS_SHOWN
+        if skips_file is not None:
+            details["detail"] = skips_file
         raise NotFound(
             f"no video or image files matched {len(args.paths)} path(s)",
             fix='pass video files, a folder or a pattern such as "clips/*.mp4"',
-            details={"skipped": [s.reason for s in skipped[:5]]},
+            details=details,
         )
     sheet = _make_sheet(
         files,
@@ -809,8 +927,15 @@ def contact_sheet_tool(args: ContactSheetInput, ctx: ToolContext) -> ToolResult[
         cancelled=ctx.cancelled,
     )
     several = len(sheet.sources) > 1
-    png_abs = ctx.config.resolve_read(sheet.png, kind="file")
-    warnings = [f"skipped {s.path}: {s.reason}" for s in skipped]
+    png_abs = _png_path(ctx.config, sheet)
+    warnings: list[str] = []
+    if skipped:
+        first = skipped[0]
+        more = f" and {len(skipped) - 1} more" if len(skipped) > 1 else ""
+        warnings.append(
+            f"skipped {safefs.short_path(first.path, 80)} ({safefs.short_path(first.reason, 80)})"
+            f"{more}; every skip is listed in {safefs.short_path(skips_file or '', 80)}"
+        )
     return ToolResult(
         result=ContactSheetOutput(
             png=sheet.png,

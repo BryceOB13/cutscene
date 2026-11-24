@@ -5,7 +5,9 @@ source file from here: :func:`probe_file` for one real path,
 :func:`probe_paths` for files, folders and globs a caller supplied, and
 :func:`media_for_edl` for every source of an edit list.
 
-One file costs one ``ffprobe -show_streams -show_format`` call. The result is
+One file costs one ``ffprobe -show_streams -show_format`` call (two when a
+file with several streams reports no length for its video stream, see
+:func:`_video_frames`). The result is
 cached per file in the ``probe`` cache namespace, keyed by the real path, the
 size, ``mtime_ns``, the ffprobe binary and whether loudness was measured, so a
 repeated call answers without running ffprobe. Images also go through Pillow,
@@ -38,27 +40,30 @@ photo without pillow-heif, or for loudness without ``cutscene.core.loudness``.
 
 from __future__ import annotations
 
-import glob as _glob
+import contextlib
+import fnmatch
 import hashlib
 import json
 import logging
 import math
 import os
-import threading
+import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, BinaryIO, Literal, cast
 
 from PIL import Image
 
+from cutscene import safefs
 from cutscene.config import Config, cache_key
 from cutscene.core import ffmpeg
 from cutscene.core.edl import Edl
 from cutscene.errors import (
     Cancelled,
+    CutsceneError,
     InvalidInput,
     NotFound,
     PathRefused,
@@ -160,7 +165,7 @@ FULL_HASH_LIMIT = 2 * 1024**3
 HEAD_TAIL_BYTES = 8 * 1024**2
 """Bytes read from each end of a file at or above :data:`FULL_HASH_LIMIT` (8 MiB)."""
 
-PROBE_CACHE_VERSION = 1
+PROBE_CACHE_VERSION = 2
 HASH_CACHE_VERSION = 1
 FFPROBE_TIMEOUT_S = 60.0
 PROBE_WORKERS = 8
@@ -192,24 +197,104 @@ def _as_rotation(value: int) -> Rotation:
     return cast(Rotation, value % 360)
 
 
-# ---------------------------------------------------------------- small helpers
+# ---------------------------------------------------------------- files and paths
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` through a temporary file in the same folder."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # The thread id keeps two probe workers writing the same entry from sharing one temporary file.
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+def _write_cache(config: Config, path: Path, data: bytes) -> None:
+    """Write a cache entry ``path`` (from ``config.cache_path``) through the config's safe writer.
 
-
-def _read_json(path: Path) -> dict[str, Any] | None:
+    The writer uses an unguessable temporary name and renames it onto the
+    entry, so two probe workers writing the same entry never share a
+    temporary file, and it refuses an entry name that is a link. A refusal
+    propagates; a plain I/O failure is logged, because a cache entry is
+    optional.
+    """
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        config.write_bytes(path, data, overwrite=True)
+    except OSError as exc:
+        log.warning("could not write the cache entry %s: %s", path.name, exc)
+
+
+def _read_cache_json(path: Path) -> dict[str, Any] | None:
+    """A cache entry as a JSON object, or None when it is missing, unreadable or not an object.
+
+    ``path`` comes from ``config.cache_path``, which walks the pinned cache
+    root without following links. The entry is opened the same way, so a link
+    planted at the entry's name is never followed: it reads as a miss.
+    """
+    try:
+        with safefs.open_read(path) as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+    except (OSError, ValueError, CutsceneError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _resolve_media(path: Path | str, config: Config | None) -> Path:
+    """The real path of a media file to probe.
+
+    With a config the path goes through ``config.resolve_read`` (the packs
+    that ship with cutscene allowed, since ``pack:`` assets live there), so a
+    path outside the read roots is refused even when a caller passes it
+    directly. Without a config the caller has already chosen the file; its
+    links are resolved once here, and every later open refuses a link, so
+    ffprobe, Pillow and the hash all see the same file.
+    """
+    if config is not None:
+        return config.resolve_read(path, kind="file", builtin_packs=True)
+    return Path(os.path.realpath(os.fspath(path)))
+
+
+def _shown(real: Path, config: Config | None) -> str:
+    """A path as an error message may print it: ``display_path`` with a config, cut to 160 characters."""
+    text = config.display_path(real) if config is not None else real.as_posix()
+    return safefs.short_path(text, 160)
+
+
+def _open_media(real: Path, config: Config | None) -> BinaryIO:
+    """Open ``real`` for reading without following a link at any component.
+
+    A FIFO, socket or device is refused as not a regular file, so probing a
+    named pipe cannot hang the call.
+    """
+    try:
+        return safefs.open_read(real)
+    except NotFound:
+        raise NotFound(
+            f"{_shown(real, config)} does not exist or is not a regular file",
+            details={"path": _shown(real, config)},
+        ) from None
+
+
+def _stat_media(real: Path, config: Config | None) -> os.stat_result:
+    """The status of regular file ``real``, taken from a descriptor opened without following links."""
+    with _open_media(real, config) as handle:
+        return os.fstat(handle.fileno())
+
+
+def _recheck(real: Path, config: Config | None) -> None:
+    """Refuse when ``real`` no longer leads to itself; call right before ffprobe or ffmpeg opens it by name.
+
+    With a config this is ``Config.recheck`` with the shipped packs allowed.
+    Without one, the path must still be free of links, as ``_resolve_media``
+    left it.
+    """
+    if config is not None:
+        again = config.resolve_read(real, must_exist=False, builtin_packs=True)
+        same = safefs.same_location(again, real)
+    else:
+        same = os.path.realpath(real) == os.fspath(real)
+    if not same:
+        shown = _shown(real, config)
+        raise PathRefused(
+            f"{shown} changed after it was checked: it now leads elsewhere",
+            code="path_outside_roots",
+            fix="keep links out of the footage folders while a tool runs",
+            details={"path": shown},
+        )
+
+
+# ---------------------------------------------------------------- small helpers
 
 
 def _tag(value: Any) -> str | None:
@@ -284,10 +369,61 @@ def _bit_depth(stream: dict[str, Any]) -> int | None:
     return None
 
 
+def _tag_value(stream: dict[str, Any], name: str) -> str | None:
+    """A stream tag by name, ignoring case and a language suffix (Matroska writes ``NUMBER_OF_FRAMES-eng``)."""
+    tags = stream.get("tags")
+    if not isinstance(tags, dict):
+        return None
+    for key, value in tags.items():
+        upper = str(key).upper()
+        if (upper == name or upper.startswith(name + "-")) and isinstance(value, str):
+            return value
+    return None
+
+
+_CLOCK = re.compile(r"^\s*(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*$")
+
+
+def _clock_seconds(text: str | None) -> float | None:
+    """Seconds from a ``H:MM:SS.fraction`` tag such as Matroska's ``DURATION``, or None."""
+    if text is None:
+        return None
+    m = _CLOCK.match(text)
+    if m is None:
+        return None
+    seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return seconds if seconds > 0 and math.isfinite(seconds) else None
+
+
+def _stream_duration(stream: dict[str, Any]) -> float | None:
+    """One stream's own length: its ``duration``, else its ``DURATION`` tag (Matroska and WebM), else None.
+
+    Never the container's duration: a file whose audio runs past its video
+    has a container duration longer than the video.
+    """
+    value = _float(stream.get("duration"))
+    if value is not None and value > 0:
+        return value
+    return _clock_seconds(_tag_value(stream, "DURATION"))
+
+
+def _stream_frames(stream: dict[str, Any]) -> int | None:
+    """A stream's frame count from ``nb_frames``, else Matroska's ``NUMBER_OF_FRAMES`` tag, else None."""
+    for value in (stream.get("nb_frames"), _tag_value(stream, "NUMBER_OF_FRAMES")):
+        n = _int(value)
+        if n is not None and n > 0:
+            return n
+    return None
+
+
 def _choose_rate(
     stream: dict[str, Any], duration: float | None, extra: dict[str, Any]
 ) -> Fraction | None:
-    """The frame rate to report: the average, or the nominal rate when the average is within 0.05 % of it."""
+    """The frame rate to report: the average, or the nominal rate when the average is within 0.05 % of it.
+
+    ``duration`` is the video stream's length when known (the container's
+    otherwise).
+    """
     avg = _rate(stream.get("avg_frame_rate"))
     nominal = _rate(stream.get("r_frame_rate"))
     if avg is None:
@@ -295,8 +431,8 @@ def _choose_rate(
     if nominal is None or nominal == avg:
         return avg
     estimates = [avg]
-    frames = _int(stream.get("nb_frames"))
-    stream_duration = _float(stream.get("duration")) or duration
+    frames = _stream_frames(stream)
+    stream_duration = _stream_duration(stream) or duration
     if frames and stream_duration and stream_duration > 0:
         estimates.append(Fraction(frames) / Fraction(stream_duration))
     near = any(abs(float(e - nominal)) / float(nominal) < _RATE_TOLERANCE for e in estimates)
@@ -332,24 +468,30 @@ def _is_image_format(format_name: str, suffix: str) -> bool:
     )
 
 
-def _open_image(path: Path) -> Image.Image:
-    """Open a still image with Pillow, registering the HEIF opener for HEIC files."""
-    if path.suffix.lower() in HEIF_EXTENSIONS:
+@contextlib.contextmanager
+def _open_image(real: Path, config: Config | None = None) -> Iterator[Image.Image]:
+    """A still image opened with Pillow from a descriptor that followed no link.
+
+    Registers the HEIF opener for HEIC files. The file and the image are both
+    closed when the block ends, so read what is needed inside it.
+    """
+    if real.suffix.lower() in HEIF_EXTENSIONS:
         try:
             import pillow_heif
         except ImportError:
             raise Unavailable(
-                f"{path.name} is a HEIF image and pillow-heif is not installed",
+                f"{real.name} is a HEIF image and pillow-heif is not installed",
                 feature="heif",
                 fix="pip install 'cutscene[photo]'",
             ) from None
         pillow_heif.register_heif_opener()
-    return Image.open(path)
+    with _open_media(real, config) as handle, Image.open(handle) as img:
+        yield img
 
 
-def _image_facts(path: Path) -> tuple[int, int, int, str, str | None, int]:
+def _image_facts(real: Path, config: Config | None) -> tuple[int, int, int, str, str | None, int]:
     """Stored width and height, EXIF orientation, Pillow format and mode, and frame count."""
-    with _open_image(path) as img:
+    with _open_image(real, config) as img:
         try:
             orientation = int(img.getexif().get(0x0112, 1) or 1)
         except (ValueError, TypeError, OSError):
@@ -363,21 +505,20 @@ def _image_facts(path: Path) -> tuple[int, int, int, str, str | None, int]:
 # ---------------------------------------------------------------- fingerprints
 
 
-def _hash_file(path: Path, size: int) -> tuple[str, Literal["full", "head_tail_8mb"]]:
+def _hash_handle(handle: BinaryIO, size: int) -> tuple[str, Literal["full", "head_tail_8mb"]]:
     """sha256 of the whole file below FULL_HASH_LIMIT, else of the size plus the first and last 8 MiB."""
     h = hashlib.sha256()
-    with path.open("rb") as handle:
-        if size < FULL_HASH_LIMIT:
-            while True:
-                chunk = handle.read(_CHUNK)
-                if not chunk:
-                    break
-                h.update(chunk)
-            return h.hexdigest(), "full"
-        h.update(str(size).encode("ascii"))
-        h.update(handle.read(HEAD_TAIL_BYTES))
-        handle.seek(-HEAD_TAIL_BYTES, os.SEEK_END)
-        h.update(handle.read(HEAD_TAIL_BYTES))
+    if size < FULL_HASH_LIMIT:
+        while True:
+            chunk = handle.read(_CHUNK)
+            if not chunk:
+                break
+            h.update(chunk)
+        return h.hexdigest(), "full"
+    h.update(str(size).encode("ascii"))
+    h.update(handle.read(HEAD_TAIL_BYTES))
+    handle.seek(-HEAD_TAIL_BYTES, os.SEEK_END)
+    h.update(handle.read(HEAD_TAIL_BYTES))
     return h.hexdigest(), "head_tail_8mb"
 
 
@@ -400,13 +541,11 @@ def _hash_entry_path(config: Config, keyed_on: dict[str, Any]) -> Path:
     )
 
 
-def _cached_hash(real: Path, config: Config) -> tuple[str, Literal["full", "head_tail_8mb"]] | None:
-    try:
-        st = real.stat()
-    except OSError:
-        return None
+def _cached_hash_for(
+    real: Path, st: os.stat_result, config: Config
+) -> tuple[str, Literal["full", "head_tail_8mb"]] | None:
     keyed_on = _hash_keyed_on(real, st)
-    entry = _read_json(_hash_entry_path(config, keyed_on))
+    entry = _read_cache_json(_hash_entry_path(config, keyed_on))
     if entry is None or entry.get("schema") != _HASH_SCHEMA or entry.get("keyed_on") != keyed_on:
         return None
     digest, kind = entry.get("sha256"), entry.get("hash_kind")
@@ -421,46 +560,84 @@ def file_fingerprint(
     """The file's sha256 and how it was taken: ``full`` below 2 GiB, else ``head_tail_8mb``.
 
     ``head_tail_8mb`` is the sha256 of the decimal size followed by the first
-    and the last 8 MiB. With a config the value is cached in the ``hash``
+    and the last 8 MiB. With a config the path must be inside the read roots
+    (``PathRefused`` otherwise) and the value is cached in the ``hash``
     namespace, keyed by the real path, the size and ``mtime_ns``, so the file
-    is read once. ``path`` is a real path the caller already resolved.
+    is read once. The file is opened without following a link at any
+    component, and the size and time the cache is keyed on come from that
+    open descriptor.
     """
-    real = Path(path)
-    try:
-        st = real.stat()
-    except FileNotFoundError:
-        raise NotFound(f"{real.name} does not exist", details={"path": real.as_posix()}) from None
-    if config is not None:
-        hit = _cached_hash(real, config)
-        if hit is not None:
-            return hit
-    digest, kind = _hash_file(real, st.st_size)
+    real = _resolve_media(path, config)
+    with _open_media(real, config) as handle:
+        st = os.fstat(handle.fileno())
+        if config is not None:
+            hit = _cached_hash_for(real, st, config)
+            if hit is not None:
+                return hit
+        digest, kind = _hash_handle(handle, st.st_size)
     if config is not None:
         keyed_on = _hash_keyed_on(real, st)
         entry = {"schema": _HASH_SCHEMA, "keyed_on": keyed_on, "sha256": digest, "hash_kind": kind}
-        try:
-            _write_atomic(
-                _hash_entry_path(config, keyed_on),
-                json.dumps(entry, sort_keys=True).encode("utf-8"),
-            )
-        except OSError as exc:
-            log.warning("could not cache the hash of %s: %s", real.name, exc)
+        _write_cache(
+            config,
+            _hash_entry_path(config, keyed_on),
+            json.dumps(entry, sort_keys=True).encode("utf-8"),
+        )
     return digest, kind
 
 
 def cached_fingerprint(path: Path, config: Config) -> str | None:
-    """The cached sha256 of a file whose size and modification time have not changed, else None. Never reads the file."""
-    hit = _cached_hash(Path(path), config)
+    """The cached sha256 of a file whose size and modification time have not changed, else None. Never reads the file.
+
+    The path goes through the read roots like every other path; a file that
+    is missing or not a regular file has no cached value.
+    """
+    try:
+        real = _resolve_media(path, config)
+        st = _stat_media(real, config)
+    except NotFound:
+        return None
+    hit = _cached_hash_for(real, st, config)
     return hit[0] if hit is not None else None
 
 
 # ---------------------------------------------------------------- probing one file
 
 
-def _ffprobe(real: Path) -> dict[str, Any]:
+def _ffprobe(real: Path, config: Config | None) -> dict[str, Any]:
+    _recheck(real, config)
     return ffmpeg.run_ffprobe_json(
         ["-show_streams", "-show_format", real.as_posix()], timeout_s=FFPROBE_TIMEOUT_S
     )
+
+
+def _count_video_packets(real: Path, config: Config | None) -> int | None:
+    """The first video stream's packet count, read by demuxing the file (no decoding), or None.
+
+    Used only when ffprobe reports no length for the video stream itself and
+    the file has other streams, so the container's duration may belong to
+    them. One video packet holds one frame for every codec cutscene reads.
+    """
+    _recheck(real, config)
+    try:
+        data = ffmpeg.run_ffprobe_json(
+            [
+                "-count_packets",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=nb_read_packets",
+                real.as_posix(),
+            ],
+            timeout_s=FFPROBE_TIMEOUT_S,
+        )
+    except ffmpeg.FFmpegError as exc:  # a timeout is an FFmpegError too
+        log.warning("could not count the video packets of %s: %s", real.name, exc.code)
+        return None
+    streams = data.get("streams") or []
+    first = streams[0] if streams and isinstance(streams[0], dict) else {}
+    count = _int(first.get("nb_read_packets"))
+    return count if count is not None and count > 0 else None
 
 
 def _ffprobe_reason(real: Path, stderr: str) -> str:
@@ -478,27 +655,33 @@ def _ffprobe_reason(real: Path, stderr: str) -> str:
     return text[:160]
 
 
-def _not_media(real: Path, why: str) -> InvalidInput:
+def _not_media(real: Path, why: str, config: Config | None) -> InvalidInput:
     return InvalidInput(
         f"{real.name} is not a video, audio or image file probe can read: {why}",
         code="not_media",
         fix="pass video, audio or image files, or remove this path",
-        details={"path": real.as_posix()},
+        details={"path": _shown(real, config)},
     )
 
 
 def _probe_image(
-    real: Path, data: dict[str, Any] | None, st: os.stat_result, extra: dict[str, Any]
+    real: Path,
+    data: dict[str, Any] | None,
+    st: os.stat_result,
+    extra: dict[str, Any],
+    config: Config | None,
 ) -> MediaInfo:
     stream = _first_video((data or {}).get("streams") or []) if data else None
     fmt = (data or {}).get("format") or {}
     try:
-        stored_w, stored_h, orientation, pil_format, mode, frames = _image_facts(real)
-    except Unavailable:
+        stored_w, stored_h, orientation, pil_format, mode, frames = _image_facts(real, config)
+    except CutsceneError:  # unavailable HEIF support, a refused link, a vanished file
         raise
     except Exception as exc:  # noqa: BLE001 - Pillow raises many types for unreadable files
         if stream is None:
-            raise _not_media(real, f"Pillow cannot open it ({type(exc).__name__})") from None
+            raise _not_media(
+                real, f"Pillow cannot open it ({type(exc).__name__})", config
+            ) from None
         stored_w, stored_h = int(stream["width"]), int(stream["height"])
         orientation, pil_format, mode, frames = 1, "", None, 1
     rotation, mirrored = _EXIF_ROTATION[orientation]
@@ -541,49 +724,88 @@ def _probe_image(
     )
 
 
-def _probe_uncached(real: Path, st: os.stat_result) -> MediaInfo:
+def _video_frames(
+    real: Path,
+    vstream: dict[str, Any],
+    streams: Sequence[dict[str, Any]],
+    rate: Fraction | None,
+    container_s: float | None,
+    config: Config | None,
+    extra: dict[str, Any],
+) -> int | None:
+    """How many frames the video stream holds, from the video stream's own facts.
+
+    In order: ``nb_frames`` (or Matroska's ``NUMBER_OF_FRAMES`` tag); the
+    stream's own duration (or its ``DURATION`` tag) times the rate; when the
+    file has other streams and ffprobe gives only the container's duration, a
+    count of the video stream's packets (``extra["frames_counted"]``); and
+    only for a file whose one stream is the video, the container duration
+    times the rate. The container duration is never used when another stream
+    could be the one that sets it: an MKV with 1 s of video and 2 s of audio
+    reports 2.0 s, and taking that would claim 60 frames for a 30-frame clip.
+    """
+    frames = _stream_frames(vstream)
+    if frames is not None:
+        return frames
+    if rate is None:
+        return None
+    own = _stream_duration(vstream)
+    if own is not None:
+        return max(1, round(own * float(rate)))
+    if len(streams) > 1:
+        counted = _count_video_packets(real, config)
+        if counted is not None:
+            extra["frames_counted"] = True
+            return counted
+    if container_s is not None and container_s > 0:
+        return max(1, round(container_s * float(rate)))
+    return None
+
+
+def _probe_uncached(real: Path, st: os.stat_result, config: Config | None) -> MediaInfo:
     """One ffprobe call (plus Pillow for images) and the MediaInfo it gives, with the real path in ``path``."""
     suffix = real.suffix.lower()
     extra: dict[str, Any] = {}
     data: dict[str, Any] | None
     try:
-        data = _ffprobe(real)
+        data = _ffprobe(real, config)
     except ffmpeg.FFmpegTimeout:
         raise
     except ffmpeg.FFmpegError as exc:
         if suffix in IMAGE_EXTENSIONS:
-            return _probe_image(real, None, st, extra)
-        raise _not_media(real, _ffprobe_reason(real, exc.message or "")) from None
+            return _probe_image(real, None, st, extra, config)
+        raise _not_media(real, _ffprobe_reason(real, exc.message or ""), config) from None
     streams = [s for s in data.get("streams") or [] if isinstance(s, dict)]
     fmt = data.get("format") or {}
     format_name = str(fmt.get("format_name") or "")
     vstream = _first_video(streams)
     astream, audio_count = _first_audio(streams)
     if vstream is not None and astream is None and _is_image_format(format_name, suffix):
-        return _probe_image(real, data, st, extra)
+        return _probe_image(real, data, st, extra, config)
     if vstream is None and astream is None:
         if suffix in IMAGE_EXTENSIONS:
-            return _probe_image(real, data, st, extra)
-        raise _not_media(real, "it has no video, audio or image stream")
+            return _probe_image(real, data, st, extra, config)
+        raise _not_media(real, "it has no video, audio or image stream", config)
 
     duration = _float(fmt.get("duration"))
     if duration is None:
-        for s in (vstream, astream):
-            if s is not None and _float(s.get("duration")) is not None:
-                duration = _float(s.get("duration"))
-                break
+        lengths = [_stream_duration(s) for s in (vstream, astream) if s is not None]
+        duration = max((d for d in lengths if d is not None), default=None)
 
     video: VideoInfo | None = None
     if vstream is not None:
         stored_w, stored_h = int(vstream["width"]), int(vstream["height"])
         rotation = _rotation(vstream)
         width, height = (stored_h, stored_w) if rotation in (90, 270) else (stored_w, stored_h)
-        rate = _choose_rate(vstream, duration, extra)
-        frames = _int(vstream.get("nb_frames"))
-        if not frames and rate is not None:
-            stream_duration = _float(vstream.get("duration")) or duration
-            if stream_duration:
-                frames = round(stream_duration * float(rate))
+        own_s = _stream_duration(vstream)
+        rate = _choose_rate(vstream, own_s if own_s is not None else duration, extra)
+        frames = _video_frames(real, vstream, streams, rate, duration, config, extra)
+        if frames and rate is not None and duration is not None:
+            video_s = float(Fraction(frames) / rate)
+            # Record the video's own length when it differs from the container's
+            # by more than one frame, so a reader can see the audio runs longer.
+            if abs(video_s - duration) > 1.0 / float(rate):
+                extra["video_duration_s"] = round(video_s, 6)
         sar = str(vstream.get("sample_aspect_ratio") or "")
         if sar and sar not in ("1:1", "0:1", "N/A"):
             extra["sample_aspect_ratio"] = sar
@@ -621,7 +843,7 @@ def _probe_uncached(real: Path, st: os.stat_result) -> MediaInfo:
             sample_rate=int(astream["sample_rate"]),
             channels=int(astream["channels"]),
             channel_layout=_tag(astream.get("channel_layout")),
-            duration_s=_float(astream.get("duration")) or duration,
+            duration_s=_stream_duration(astream) or duration,
         )
 
     return MediaInfo(
@@ -637,10 +859,11 @@ def _probe_uncached(real: Path, st: os.stat_result) -> MediaInfo:
     )
 
 
-def _measure_loudness(info: MediaInfo, real: Path) -> MediaInfo:
+def _measure_loudness(info: MediaInfo, real: Path, config: Config | None) -> MediaInfo:
     """Fill lufs, true_peak_db and silent on the audio stream through M3's measure_loudness."""
     if info.audio is None:
         return info
+    _recheck(real, config)
     try:
         from cutscene.core.loudness import measure_loudness
     except ImportError:
@@ -699,16 +922,22 @@ def probe_file(
     ``silent``. ``path`` in the result is ``config.display_path`` of the file,
     or the real path without a config.
 
+    With a config the path must be inside the read roots (the packs that ship
+    with cutscene included); ``PathRefused`` otherwise. The file is opened
+    without following a link at any component, it must be a regular file,
+    and it is checked again right before ffprobe opens it by name.
+
+    ``video.frames`` counts the video stream's own frames, and the video's
+    length is that over ``fps``. ``duration_s`` stays the container's
+    duration, which can be longer when the audio runs past the video; the
+    video's own length is then in ``extra["video_duration_s"]``.
+
     Raises ``InvalidInput(code="not_media")`` for a file with no video, audio
-    or image stream, and ``NotFound`` when the file is missing.
+    or image stream, and ``NotFound`` when the file is missing or not a
+    regular file.
     """
-    real = Path(path)
-    try:
-        st = real.stat()
-    except FileNotFoundError:
-        raise NotFound(f"{real.name} does not exist", details={"path": real.as_posix()}) from None
-    if not real.is_file():
-        raise NotFound(f"{real.name} is not a file", details={"path": real.as_posix()})
+    real = _resolve_media(path, config)
+    st = _stat_media(real, config)
 
     info: MediaInfo | None = None
     entry_path: Path | None = None
@@ -716,7 +945,7 @@ def probe_file(
     if config is not None:
         keyed_on = _entry_keyed_on(real, st, loudness)
         entry_path = _entry_path(config, keyed_on)
-        entry = _read_json(entry_path)
+        entry = _read_cache_json(entry_path)
         if (
             entry is not None
             and entry.get("schema") == _ENTRY_SCHEMA
@@ -727,19 +956,16 @@ def probe_file(
             except ValueError:
                 info = None
     if info is None:
-        info = _probe_uncached(real, st)
+        info = _probe_uncached(real, st, config)
         if loudness:
-            info = _measure_loudness(info, real)
-        if entry_path is not None and keyed_on is not None:
+            info = _measure_loudness(info, real, config)
+        if config is not None and entry_path is not None and keyed_on is not None:
             payload = {
                 "schema": _ENTRY_SCHEMA,
                 "keyed_on": keyed_on,
                 "info": info.to_json_dict(),
             }
-            try:
-                _write_atomic(entry_path, json.dumps(payload, sort_keys=True).encode("utf-8"))
-            except OSError as exc:
-                log.warning("could not cache the probe of %s: %s", real.name, exc)
+            _write_cache(config, entry_path, json.dumps(payload, sort_keys=True).encode("utf-8"))
 
     update: dict[str, Any] = {
         "path": config.display_path(real) if config is not None else real.as_posix()
@@ -748,7 +974,7 @@ def probe_file(
     if hash:
         fingerprint = file_fingerprint(real, config)
     elif config is not None:
-        fingerprint = _cached_hash(real, config)
+        fingerprint = _cached_hash_for(real, st, config)
     if fingerprint is not None:
         update["sha256"], update["hash_kind"] = fingerprint
     return info.model_copy(update=update)
@@ -761,10 +987,42 @@ def _is_hidden(name: str) -> bool:
     return name.startswith(".")
 
 
-def _walk_folder(folder: Path, extensions: frozenset[str]) -> list[Path]:
-    """Every file under ``folder`` with one of ``extensions``, hidden files and folders left out, sorted."""
+def _check_top(fd: int, expected: Path, config: Config) -> None:
+    """Refuse a walk whose top folder is no longer ``expected`` (a component was swapped for a link)."""
+    where = safefs.fd_path(fd)
+    if where is not None and not safefs.same_location(Path(where), expected):
+        shown = safefs.short_path(config.display_path(expected), 160)
+        raise PathRefused(
+            f"{shown} changed after it was checked: it now leads elsewhere",
+            code="path_outside_roots",
+            fix="keep links out of the footage folders while a tool runs",
+            details={"path": shown},
+        )
+
+
+def _walk(folder: Path, config: Config) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.fwalk`` of ``folder`` that never follows a link to a folder, checking the top first.
+
+    ``fwalk`` opens each folder relative to its parent's descriptor and skips
+    one that is a link or was replaced by one, so a walk cannot leave the
+    folder it started in. Callers prune ``dirs`` in place.
+    """
+    first = True
+    for base, dirs, files, fd in os.fwalk(folder, follow_symlinks=False):
+        if first:
+            _check_top(fd, folder, config)
+            first = False
+        yield base, dirs, files
+
+
+def _walk_folder(folder: Path, extensions: frozenset[str], config: Config) -> list[Path]:
+    """Every file under ``folder`` with one of ``extensions``, hidden files and folders left out, sorted.
+
+    Links to folders are not followed. A link to a file is listed; the caller
+    resolves it against the roots.
+    """
     found: list[Path] = []
-    for base, dirs, files in os.walk(folder, followlinks=False):
+    for base, dirs, files in _walk(folder, config):
         dirs[:] = sorted(d for d in dirs if not _is_hidden(d))
         for name in sorted(files):
             if _is_hidden(name):
@@ -772,6 +1030,67 @@ def _walk_folder(folder: Path, extensions: frozenset[str]) -> list[Path]:
             if Path(name).suffix.lower() in extensions:
                 found.append(Path(base) / name)
     return found
+
+
+def _name_matches(name: str, part: str) -> bool:
+    """``fnmatch`` of one path part, where a hidden name matches only a part that starts with a dot (as glob does)."""
+    if _is_hidden(name) and not part.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name, part)
+
+
+def _parts_match(names: Sequence[str], parts: Sequence[str]) -> bool:
+    """True when ``names`` (a path below the pattern's folder) matches pattern ``parts``; ``**`` is zero or more folders."""
+    if not parts:
+        return not names
+    head, rest = parts[0], parts[1:]
+    if head == "**":
+        if _parts_match(names, rest):
+            return True
+        return bool(names) and not _is_hidden(names[0]) and _parts_match(names[1:], parts)
+    return bool(names) and _name_matches(names[0], head) and _parts_match(names[1:], rest)
+
+
+def _prefix_matches(names: Sequence[str], parts: Sequence[str]) -> bool:
+    """True when folder ``names`` could lead to a match of ``parts``, so the walk goes into it."""
+    if not names:
+        return True
+    if not parts:
+        return False
+    head, rest = parts[0], parts[1:]
+    if head == "**":
+        if _prefix_matches(names, rest):
+            return True
+        return not _is_hidden(names[0]) and _prefix_matches(names[1:], parts)
+    return _name_matches(names[0], head) and _prefix_matches(names[1:], rest)
+
+
+def _glob(base: Path, pattern: str, config: Config) -> list[Path]:
+    """Files and folders under ``base`` whose path below it matches ``pattern``, sorted.
+
+    Matching follows ``glob.glob(..., recursive=True)``: ``*``, ``?`` and
+    ``[...]`` within one part, ``**`` for zero or more folders, and hidden
+    names only for a part that starts with a dot. Unlike ``glob``, the walk
+    never goes through a link to a folder, so a link inside a root cannot make
+    it list a folder outside the roots. A link that matches is returned for
+    the caller to resolve against the roots.
+    """
+    parts = [p for p in pattern.split("/") if p and p != "."]
+    if not parts:
+        return []
+    matches: list[Path] = []
+    for dirpath, dirs, files in _walk(base, config):
+        rel = Path(dirpath).relative_to(base).parts
+        keep: list[str] = []
+        for name in sorted(dirs):
+            names = (*rel, name)
+            if _parts_match(names, parts):
+                matches.append(Path(dirpath) / name)
+            if _prefix_matches(names, parts):
+                keep.append(name)
+        dirs[:] = keep
+        matches.extend(Path(dirpath) / name for name in files if _parts_match((*rel, name), parts))
+    return sorted(matches)
 
 
 def _split_glob(entry: str) -> tuple[str, str]:
@@ -801,9 +1120,13 @@ def expand_paths(
     leaves on external drives, are left out), sorted by path. A pattern with
     ``*``, ``?`` or ``[`` is matched under its literal folder; when its last
     part has a wildcard extension only files with one of ``extensions`` are
-    kept. A pattern that matches nothing, and a match that resolves outside
-    the roots, is returned in the skip list. A file named directly is kept
-    whatever its extension. Duplicates are dropped.
+    kept. A pattern that matches nothing, a found file that resolves outside
+    the roots, and a broken link are returned in the skip list. A file named
+    directly is kept whatever its extension. Duplicates are dropped.
+
+    No walk follows a link to a folder, and every file found is resolved
+    against the read roots on its own, so a link inside a root never makes
+    the call list or open anything outside the roots.
     """
     out: list[Path] = []
     skipped: list[ProbeSkip] = []
@@ -813,6 +1136,25 @@ def expand_paths(
         if real not in seen:
             seen.add(real)
             out.append(real)
+
+    def keep_found(found: Path, kind: Literal["file", "dir"] = "file") -> Path | None:
+        """Resolve one walked or matched entry; a refusal or a broken link becomes a skip."""
+        try:
+            real = config.resolve_read(found, kind=kind)
+        except PathRefused:
+            reason = "resolves outside the allowed roots"
+        except NotFound:
+            reason = "is a broken link or not a regular file"
+        else:
+            if kind == "file":
+                keep(real)
+            return real
+        skipped.append(ProbeSkip(path=safefs.short_path(config.display_path(found)), reason=reason))
+        return None
+
+    def keep_folder(real_dir: Path) -> None:
+        for found in _walk_folder(real_dir, extensions, config):
+            keep_found(found)
 
     for raw in paths:
         entry = os.fspath(raw)
@@ -824,49 +1166,30 @@ def expand_paths(
         if not any(c in expanded for c in _GLOB_CHARS):
             real = config.resolve_read(expanded)
             if real.is_dir():
-                for found in _walk_folder(real, extensions):
-                    try:
-                        keep(config.resolve_read(found, kind="file"))
-                    except PathRefused:
-                        skipped.append(
-                            ProbeSkip(
-                                path=config.display_path(found),
-                                reason="resolves outside the allowed roots",
-                            )
-                        )
+                keep_folder(real)
             else:
-                keep(real)
+                keep(config.resolve_read(real, kind="file"))
             continue
         base_text, pattern = _split_glob(expanded)
         base = config.resolve_read(base_text, kind="dir")
         last = pattern.rsplit("/", 1)[-1]
         filter_ext = "." not in last or any(c in last.rsplit(".", 1)[-1] for c in _GLOB_CHARS)
-        allow_hidden = last.startswith(".")
-        matches = sorted(
-            Path(m)
-            for m in _glob.glob(os.path.join(_glob.escape(str(base)), pattern), recursive=True)
-        )
         before = len(out)
-        for match in matches:
-            if not allow_hidden and any(_is_hidden(p) for p in match.relative_to(base).parts):
+        for match in _glob(base, pattern, config):
+            if os.path.isdir(match):
+                real_dir = keep_found(match, "dir")
+                if real_dir is not None:
+                    keep_folder(real_dir)
                 continue
-            try:
-                if match.is_dir():
-                    real_dir = config.resolve_read(match, kind="dir")
-                    for found in _walk_folder(real_dir, extensions):
-                        keep(config.resolve_read(found, kind="file"))
-                    continue
-                if filter_ext and match.suffix.lower() not in extensions:
-                    continue
-                keep(config.resolve_read(match, kind="file"))
-            except PathRefused:
-                skipped.append(
-                    ProbeSkip(
-                        path=config.display_path(match), reason="resolves outside the allowed roots"
-                    )
-                )
+            if filter_ext and match.suffix.lower() not in extensions:
+                continue
+            keep_found(match)
         if len(out) == before:
-            skipped.append(ProbeSkip(path=entry, reason="the pattern matched no media files"))
+            skipped.append(
+                ProbeSkip(
+                    path=safefs.short_path(entry), reason="the pattern matched no media files"
+                )
+            )
     return out, skipped
 
 
@@ -884,7 +1207,9 @@ def _skippable(exc: BaseException) -> str | None:
     if isinstance(exc, InvalidInput) and exc.code == "not_media":
         return exc.message
     if isinstance(exc, NotFound):
-        return "the file disappeared while it was being probed"
+        return "the file disappeared while it was being probed, or is not a regular file"
+    if isinstance(exc, CutsceneError) and exc.code == "io_error":
+        return safefs.short_path(exc.message, 200)
     if isinstance(exc, PermissionError):
         return "permission denied"
     if isinstance(exc, OSError):
@@ -1091,7 +1416,7 @@ def probe_tool(args: ProbeInput, ctx: ToolContext) -> ToolResult[ProbeOutput]:
     )
     report.skipped = sorted([*skipped, *report.skipped], key=lambda s: (s.path, s.reason))
     detail = _detail_path(ctx.config, report, hash=args.hash, loudness=args.loudness)
-    _write_atomic(detail, report.to_json().encode("utf-8"))
+    ctx.config.write_bytes(detail, report.to_json().encode("utf-8"), overwrite=True)
     columns = list(PROBE_COLUMNS) + (list(PROBE_LOUDNESS_COLUMNS) if args.loudness else [])
     rows = [probe_row(m, loudness=args.loudness) for m in report.files[: args.limit]]
     warnings: list[str] = []

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import types
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -276,14 +277,14 @@ def test_skipped_files_and_hidden_files(synth_set, tmp_path: Path) -> None:
 
 
 def test_hash_is_cached(synth_set, tool_config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[Path] = []
-    real_hash = probe._hash_file
+    calls: list[int] = []
+    real_hash = probe._hash_handle
 
-    def counting(path: Path, size: int) -> tuple[str, Any]:
-        calls.append(path)
-        return real_hash(path, size)
+    def counting(handle: BinaryIO, size: int) -> tuple[str, Any]:
+        calls.append(size)
+        return real_hash(handle, size)
 
-    monkeypatch.setattr(probe, "_hash_file", counting)
+    monkeypatch.setattr(probe, "_hash_handle", counting)
     wide = synth_set.path("wide")
     assert probe.cached_fingerprint(wide, tool_config) is None
     first = probe.probe_paths(["clips/wide.mp4"], tool_config, hash=True)
@@ -464,3 +465,183 @@ def test_probe_cli(synth_set, run_cli, tmp_path: Path) -> None:
     envelope = json.loads(done.stdout)
     assert envelope["status"] == "ok"
     assert envelope["result"]["count"] == 2
+
+
+# ---------------------------------------------------------------- regressions from the wave 1 review
+
+
+def _case(tmp_path: Path) -> tuple[Path, Path, Config]:
+    """A footage root, a folder outside every root, and a config whose output root is tmp_path/out."""
+    footage, outside = tmp_path / "footage", tmp_path / "outside"
+    footage.mkdir()
+    outside.mkdir()
+    return footage, outside, explicit_config([footage], tmp_path / "out", base_dir=tmp_path, env={})
+
+
+def _long_audio(path: Path) -> Path:
+    """1 s of 30 fps video beside 2 s of audio: the container says 2.0 s."""
+    ffmpeg.run_ffmpeg(
+        [
+            "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30:duration=1",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=2",
+            "-c:v", "ffv1", "-c:a", "pcm_s16le", "-y", path.as_posix(),
+        ],
+        timeout_s=60,
+    )  # fmt: skip
+    return path
+
+
+def test_frames_come_from_the_video_stream_not_the_container(tmp_path: Path) -> None:
+    footage, _, config = _case(tmp_path)
+    clip = _long_audio(footage / "long_audio.mkv")
+    info = probe.probe_file(clip, config=config)
+    assert info.video is not None
+    assert info.video.frames == 30 == ffmpeg.count_frames(clip)
+    assert info.duration_s == pytest.approx(2.0)
+    assert info.extra["video_duration_s"] == pytest.approx(1.0)
+    assert info.audio is not None and info.audio.duration_s == pytest.approx(2.0)
+
+
+def test_frames_are_counted_when_only_the_container_has_a_duration(tmp_path: Path) -> None:
+    # NUT stores no per-stream duration or frame count; with audio beside the
+    # video the container duration is the audio's, so the packets are counted.
+    footage, _, config = _case(tmp_path)
+    clip = footage / "long_audio.nut"
+    ffmpeg.run_ffmpeg(
+        [
+            "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30:duration=1",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=2",
+            "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-y", clip.as_posix(),
+        ],
+        timeout_s=60,
+    )  # fmt: skip
+    info = probe.probe_file(clip, config=config)
+    assert info.video is not None and info.video.frames == 30
+    assert info.extra.get("frames_counted") is True
+    assert (info.duration_s or 0) > 1.9
+
+
+def test_validate_refuses_an_out_point_past_the_video(tmp_path: Path) -> None:
+    footage, _, config = _case(tmp_path)
+    _long_audio(footage / "long_audio.mkv")
+    edl = {
+        "schema": "edl/1",
+        "timeline": {"width": 64, "height": 64, "fps": "30/1"},
+        "sources": {"s": {"path": "footage/long_audio.mkv"}},
+        "video": [
+            {"id": "s1", "kind": "clip", "source": "s", "in": 0, "out": 1.5, "audio": "none"}
+        ],
+    }
+    envelope = call_tool("validate_edl", {"edl": edl}, ToolContext.create(config))
+    result = _ok(envelope)
+    assert result["ok"] is False and result["errors"] == 1
+    issue = result["issues"][0]
+    assert issue["path"] == "/video/0/out" and issue["fix"] == "set out to 1"
+
+
+def test_probe_file_refuses_a_path_outside_the_roots(synth_set, tmp_path: Path) -> None:
+    _, outside, config = _case(tmp_path)
+    secret = outside / "secret.mp4"
+    shutil.copy(synth_set.path("wide"), secret)
+    with pytest.raises(PathRefused):
+        probe.probe_file(secret, config=config)
+    with pytest.raises(PathRefused):
+        probe.file_fingerprint(secret, config)
+
+
+def test_a_file_swapped_for_a_link_before_ffprobe_is_refused(
+    synth_set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    footage, outside, config = _case(tmp_path)
+    clip = footage / "clip.mp4"
+    shutil.copy(synth_set.path("wide"), clip)
+    secret = outside / "secret.mp4"
+    shutil.copy(synth_set.path("square"), secret)
+    real_stat = probe._stat_media
+
+    def stat_then_swap(real: Path, cfg: Config | None) -> Any:
+        st = real_stat(real, cfg)
+        clip.unlink()
+        clip.symlink_to(secret)
+        return st
+
+    monkeypatch.setattr(probe, "_stat_media", stat_then_swap)
+    with pytest.raises(PathRefused):
+        probe.probe_file(clip, config=config)
+
+
+def test_probe_cache_links_are_never_followed(synth_set, tmp_path: Path) -> None:
+    footage, outside, config = _case(tmp_path)
+    clip = footage / "clip.mp4"
+    shutil.copy(synth_set.path("wide"), clip)
+    ctx = ToolContext.create(config)
+    # A cache namespace replaced by a link to a folder outside the roots.
+    namespace = config.cache_dir / "probe"
+    namespace.parent.mkdir(parents=True)
+    namespace.symlink_to(outside, target_is_directory=True)
+    envelope = call_tool("probe", {"paths": ["footage/clip.mp4"]}, ctx)
+    assert envelope.status == "refused"
+    assert list(outside.iterdir()) == []
+    namespace.unlink()
+    # An entry name planted as a link to a forged entry outside the roots.
+    real = config.resolve_read(clip)
+    keyed_on = probe._entry_keyed_on(real, real.stat(), False)
+    entry = probe._entry_path(config, keyed_on)
+    forged = outside / "forged.json"
+    info = probe._probe_uncached(real, real.stat(), config).model_copy(
+        update={"container": "forged"}
+    )
+    forged_text = json.dumps(
+        {"schema": probe._ENTRY_SCHEMA, "keyed_on": keyed_on, "info": info.to_json_dict()}
+    )
+    forged.write_text(forged_text, encoding="utf-8")
+    entry.symlink_to(forged)
+    # The forged entry is not read (it would answer "forged"), and the write
+    # that follows refuses the link instead of replacing or following it.
+    with pytest.raises(PathRefused):
+        probe.probe_file(clip, config=config)
+    assert forged.read_text(encoding="utf-8") == forged_text
+    entry.unlink()
+    assert probe.probe_file(clip, config=config).container != "forged"
+
+
+def test_walks_and_patterns_never_list_a_linked_folder_outside(synth_set, tmp_path: Path) -> None:
+    footage, outside, config = _case(tmp_path)
+    shutil.copy(synth_set.path("wide"), footage / "wide.mp4")
+    (footage / "sub").mkdir()
+    shutil.copy(synth_set.path("square"), footage / "sub" / "square.mp4")
+    shutil.copy(synth_set.path("talk"), outside / "secret_name.mp4")
+    (footage / "linked").symlink_to(outside, target_is_directory=True)
+    (footage / "single.mp4").symlink_to(outside / "secret_name.mp4")
+    ctx = ToolContext.create(config)
+    for paths in (["footage"], ["footage/**/*.mp4"], ["footage/*/*.mp4"], ["footage/**"]):
+        envelope = call_tool("probe", {"paths": paths}, ctx)
+        result = _ok(envelope)
+        names = sorted(Path(row[0]).name for row in result["rows"])
+        assert "secret_name.mp4" not in names, paths
+        detail = config.resolve_read(result["detail"])
+        assert "secret_name" not in detail.read_text(encoding="utf-8"), paths
+    files, skipped = probe.expand_paths(["footage/**/*.mp4"], config)
+    assert sorted(f.name for f in files) == ["square.mp4", "wide.mp4"]
+    assert [s.path for s in skipped] == ["footage/single.mp4"]
+
+
+def test_pipes_and_broken_links_in_a_folder_are_skipped(synth_set, tmp_path: Path) -> None:
+    footage, _, config = _case(tmp_path)
+    shutil.copy(synth_set.path("wide"), footage / "wide.mp4")
+    os.mkfifo(footage / "pipe.mp4")
+    (footage / "broken.mp4").symlink_to(footage / "gone.mp4")
+    report = probe.probe_paths(["footage"], config)
+    assert [Path(m.path).name for m in report.files] == ["wide.mp4"]
+    assert sorted(s.path for s in report.skipped) == ["footage/broken.mp4", "footage/pipe.mp4"]
+    with pytest.raises(NotFound):
+        probe.probe_file(footage / "pipe.mp4", config=config)
+
+
+def test_not_media_names_the_file_by_its_display_path(tmp_path: Path) -> None:
+    footage, _, config = _case(tmp_path)
+    junk = footage / "notes.mp4"
+    junk.write_text("text\n", encoding="utf-8")
+    with pytest.raises(InvalidInput) as caught:
+        probe.probe_file(junk, config=config)
+    assert caught.value.details["path"] == "footage/notes.mp4"

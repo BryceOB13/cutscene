@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import shutil
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from cutscene.config import Config
+from cutscene.config import Config, explicit_config
 from cutscene.core import ffmpeg, sheets
 from cutscene.core.synth import read_frame_id, split_frame_id
 from cutscene.errors import InvalidInput
@@ -372,3 +374,133 @@ def test_tool_statuses(tool_ctx: ToolContext) -> None:
     refused = call_tool("contact_sheet", {"paths": ["/etc/hosts"]}, tool_ctx)
     assert refused.status == "refused"
     assert images_of(refused) == []
+
+
+# ---------------------------------------------------------------- regressions from the wave 1 review
+
+
+def _case(tmp_path: Path) -> tuple[Path, Path, Config, ToolContext]:
+    """A footage root, a folder outside every root, a config and a tool context."""
+    footage, outside = tmp_path / "footage", tmp_path / "outside"
+    footage.mkdir()
+    outside.mkdir()
+    config = explicit_config([footage], tmp_path / "out", base_dir=tmp_path, env={})
+    return footage, outside, config, ToolContext.create(config, surface="test")
+
+
+def _lavfi(path: Path, *args: str) -> Path:
+    ffmpeg.run_ffmpeg([*args, "-y", path.as_posix()], timeout_s=60)
+    return path
+
+
+def test_sheet_of_a_clip_whose_audio_outlasts_its_video(tmp_path: Path) -> None:
+    footage, _, config, ctx = _case(tmp_path)
+    _lavfi(
+        footage / "long_audio.mkv",
+        "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30:duration=1",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=2",
+        "-c:v", "ffv1", "-c:a", "pcm_s16le",
+    )  # fmt: skip
+    result = _ok(call_tool("contact_sheet", {"paths": ["footage/long_audio.mkv"], "count": 4}, ctx))
+    assert len(result["times"]) == 4 and max(result["times"]) < 1.0
+    bad = call_tool("contact_sheet", {"paths": ["footage/long_audio.mkv"], "times": [1.5]}, ctx)
+    assert bad.status == "error" and bad.error is not None
+    assert bad.error.fix == "use times from 0 to 1.000"
+
+
+def test_sheet_cache_links_are_never_followed(synth_set, tmp_path: Path) -> None:
+    footage, outside, config, ctx = _case(tmp_path)
+    shutil.copy(synth_set.path("wide"), footage / "wide.mp4")
+    Image.new("RGB", (64, 64), "red").save(footage / "decoy.png")
+    # A cache namespace replaced by a link to a folder outside the roots.
+    namespace = config.cache_dir / "sheets"
+    namespace.parent.mkdir(parents=True)
+    namespace.symlink_to(outside, target_is_directory=True)
+    refused = call_tool("contact_sheet", {"paths": ["footage/wide.mp4"], "count": 2}, ctx)
+    assert refused.status == "refused"
+    assert list(outside.iterdir()) == []
+    namespace.unlink()
+    # A cached sheet whose PNG was swapped for a link to another image.
+    first = call_tool("contact_sheet", {"paths": ["footage/wide.mp4"], "count": 2}, ctx)
+    png = Path(images_of(first)[0])
+    png.unlink()
+    png.symlink_to(footage / "decoy.png")
+    again = call_tool("contact_sheet", {"paths": ["footage/wide.mp4"], "count": 2}, ctx)
+    assert again.status == "refused"
+    assert images_of(again) == []
+    with Image.open(footage / "decoy.png") as decoy:
+        assert decoy.size == (64, 64)
+
+
+def test_skipped_paths_are_summed_up_in_one_warning(synth_set, tmp_path: Path) -> None:
+    footage, _, config, ctx = _case(tmp_path)
+    shutil.copy(synth_set.path("wide"), footage / "wide.mp4")
+    for i in range(30):
+        (footage / f"broken_clip_with_a_long_name_{i:02d}.mp4").symlink_to(footage / "gone.mp4")
+    envelope = call_tool("contact_sheet", {"paths": ["footage"], "count": 1}, ctx)
+    _ok(envelope)
+    assert len(envelope.warnings) == 1 and "29 more" in envelope.warnings[0]
+    assert json_tokens(envelope.to_compact_dict()) <= 250
+    detail = next(
+        p for p in (config.cache_dir / "sheets").iterdir() if p.name.endswith(".skipped.json")
+    )
+    assert len(json.loads(detail.read_text(encoding="utf-8"))["skipped"]) == 30
+    (footage / "wide.mp4").unlink()
+    none = call_tool("contact_sheet", {"paths": ["footage"]}, ctx)
+    assert none.status == "error" and none.error is not None and none.error.code == "not_found"
+    assert len(none.error.details["skipped"]) == 5 and none.error.details["skipped_left_out"] == 25
+    assert json_tokens(none.to_compact_dict()) <= 500
+
+
+def _failing_ffmpeg(monkeypatch: pytest.MonkeyPatch, *, when: str) -> None:
+    """Make every ffmpeg call whose arguments contain ``when`` fail with 60 long stderr lines."""
+    real = ffmpeg.run_ffmpeg
+    stderr = "\n".join(
+        f"[filter @ 0x{i:08x}] " + "could not allocate a frame " * 15 for i in range(60)
+    )
+
+    def run(args: list[str], **kwargs: Any) -> Any:
+        if any(when in a for a in args):
+            raise ffmpeg.FFmpegError("ffmpeg", args, 244, stderr, 0.1)
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(ffmpeg, "run_ffmpeg", run)
+
+
+def test_a_failed_videotoolbox_hdr_route_is_unavailable_and_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    footage, _, _, ctx = _case(tmp_path)
+    _lavfi(
+        footage / "hlg.mkv",
+        "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30:duration=0.5",
+        "-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+        "-c:v", "ffv1",
+    )  # fmt: skip
+    monkeypatch.setattr(sheets, "hdr_route", lambda: "scale_vt")
+    _failing_ffmpeg(monkeypatch, when="scale_vt")
+    envelope = call_tool("contact_sheet", {"paths": ["footage/hlg.mkv"], "count": 1}, ctx)
+    assert envelope.status == "unavailable", envelope.to_compact_dict()
+    assert envelope.error is not None and envelope.error.fix == ffmpeg.FEATURES["hdr"].fix
+    assert json_tokens(envelope.to_compact_dict()) <= 500
+
+
+def test_a_failed_decode_keeps_the_error_short(
+    synth_set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    footage, _, _, ctx = _case(tmp_path)
+    shutil.copy(synth_set.path("wide"), footage / "wide.mp4")
+    _failing_ffmpeg(monkeypatch, when="rawvideo")
+    envelope = call_tool("contact_sheet", {"paths": ["footage/wide.mp4"], "count": 1}, ctx)
+    assert envelope.status == "error" and envelope.error is not None
+    assert envelope.error.code == "ffmpeg_failed"
+    assert len(envelope.error.details["stderr_tail"].splitlines()) <= 4
+    assert json_tokens(envelope.to_compact_dict()) <= 500
+
+
+def test_frame_at_takes_a_path_through_a_linked_folder(synth_set, tmp_path: Path) -> None:
+    (tmp_path / "clips").symlink_to(synth_set.path("wide").parent, target_is_directory=True)
+    frame = sheets.frame_at(tmp_path / "clips" / "wide.mp4", 1.0, width=160)
+    assert split_frame_id(read_frame_id(frame)) == split_frame_id(
+        read_frame_id(sheets.frame_at(synth_set.path("wide"), 1.0, width=160))
+    )
