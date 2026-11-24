@@ -1,0 +1,117 @@
+{
+  "schema": "assets/1",
+  "assets": [
+    {
+      "path": "captions/plate.json",
+      "sha256": "93832022489c5ce62c175923cd0311cfc208d51c889db5a7831437f4acf217f0",
+      "role": "caption_style",
+      "license": "MIT, part of cutscene",
+      "source": "Written for cutscene.",
+      "notes": "Captions on a ground plate at 60 % opacity."
+    },
+    {
+      "path": "logos/bug.png",
+      "sha256": "3bce2726a9e428a449bd453068d667ad8d290b88ca48672bcc2a7c595563d54a",
+      "role": "logo",
+      "license": "MIT, part of cutscene",
+      "source": "Drawn by cutscene.packs.example.",
+      "notes": "360 x 120, transparent corners."
+    },
+    {
+      "path": "looks/warm.cube",
+      "sha256": "0f2f58f5179c66c8e85902fd300d6e3f792f618d28b728b5996063ae46e82a7b",
+      "role": "look",
+      "license": "MIT, part of cutscene",
+      "source": "Computed by cutscene.packs.example.",
+      "notes": "Warm: reds up 3 %, blues down 7 %, light S-curve."
+    },
+    {
+      "path": "notes/2026-11-20_intro_v1.json",
+      "sha256": "73d552ca4d3be981d0219b71cd0cf1f075d77fd4257c1d70a47e29a3f0b0f110",
+      "role": "note",
+      "license": "MIT, part of cutscene",
+      "source": "Written for cutscene.",
+      "notes": ""
+    },
+    {
+      "path": "references/frame_caption.png",
+      "sha256": "484ef20d84eebc2ee4ec47139dbd0d410aac525c149cdfcf1d382cc4b625c669",
+      "role": "reference",
+      "license": "MIT, part of cutscene",
+      "source": "Drawn by cutscene.packs.example.",
+      "notes": "Where the caption plate sits, at a quarter of the canvas."
+    },
+    {
+      "path": "references/frame_card.png",
+      "sha256": "da6045aaa94f6e7b1031e3a2f24c52dc985215533c5f2a52f4884762215102bb",
+      "role": "reference",
+      "license": "MIT, part of cutscene",
+      "source": "Drawn by cutscene.packs.example.",
+      "notes": "The end card: an accent rule over the title and the studio line."
+    },
+    {
+      "path": "references/frame_open.png",
+      "sha256": "06a7983ddd07a617f2b560aafa7fa388497bfedbfb512ec9653545fd794c773d",
+      "role": "reference",
+      "license": "MIT, part of cutscene",
+      "source": "Drawn by cutscene.packs.example.",
+      "notes": "The opening frame: speaker centered, logo bug top left."
+    },
+    {
+      "path": "sfx/pop.wav",
+      "sha256": "cc094f236b67dab6dfbc007c2380b97389931a78a07960e6911660f32d586a16",
+      "role": "sfx",
+      "license": "MIT, part of cutscene",
+      "source": "Synthesized by cutscene.packs.example.",
+      "hit_s": 0.004,
+      "start_gain_db": -12.0,
+      "notes": "90 ms, for a caption or graphic landing."
+    },
+    {
+      "path": "sfx/room_tone.wav",
+      "sha256": "2cec13cace30aac9baae7e4848d195c78e1d1cf201f6b2773ad3a1b0d76a5fe0",
+      "role": "sfx",
+      "license": "MIT, part of cutscene",
+      "source": "Synthesized by cutscene.packs.example.",
+      "start_gain_db": -30.0,
+      "notes": "2 s, loops without a seam; an ambience bed."
+    },
+    {
+      "path": "sfx/tick.wav",
+      "sha256": "6df3a84c4d2f8c18990634b9be9bab4b9b9f5dddeda4bd6508b81a2544c32252",
+      "role": "sfx",
+      "license": "MIT, part of cutscene",
+      "source": "Synthesized by cutscene.packs.example.",
+      "hit_s": 0.0,
+      "start_gain_db": -12.0,
+      "notes": "50 ms marker tone."
+    },
+    {
+      "path": "sfx/whoosh.wav",
+      "sha256": "fa7ccdfe722944bfbe8f70d9584188e85cad052bd5b44f71326c57944616da97",
+      "role": "sfx",
+      "license": "MIT, part of cutscene",
+      "source": "Synthesized by cutscene.packs.example.",
+      "hit_s": 0.4,
+      "start_gain_db": -7.0,
+      "notes": "0.6 s; put the hit on the cut."
+    },
+    {
+      "path": "templates/card-9x16.html",
+      "sha256": "8acf663e5e0445582a9ba80db3b0e0a2248b560394373cc9de225414476f6583",
+      "role": "template",
+      "license": "MIT, part of cutscene",
+      "source": "Written for cutscene.",
+      "notes": "End card for 9:16, title in the lower half; uses text and sub. Needs Chrome."
+    },
+    {
+      "path": "templates/card.html",
+      "sha256": "cf03cf9a74bbd056faf55163925660f39226b90b1360cc2e548b9a52f89cb634",
+      "role": "template",
+      "license": "MIT, part of cutscene",
+      "source": "Written for cutscene.",
+      "notes": "End card for any shape, title centered; uses text and sub. Needs Chrome."
+    }
+  ]
+}
+

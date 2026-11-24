@@ -1,0 +1,9 @@
+{
+  "plate": {
+    "color": "ground",
+    "opacity": 0.6,
+    "pad_x": 24,
+    "pad_y": 14,
+    "radius": 12
+  }
+}

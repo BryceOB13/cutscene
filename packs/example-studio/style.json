@@ -1,0 +1,122 @@
+{
+  "schema": "style/1",
+  "targets": [
+    {
+      "name": "shot_length_median_s",
+      "value": 1.083,
+      "tolerance": 0.3,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "shot_length_iqr_s",
+      "value": 0.242,
+      "tolerance": 0.3,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "shot_length_min_s",
+      "value": 1.033,
+      "tolerance": 0.362,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "shot_length_max_s",
+      "value": 1.9,
+      "tolerance": 0.665,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "cuts_per_minute",
+      "value": 38.095,
+      "tolerance": 9.524,
+      "unit": "cuts per minute",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "speed_change_share",
+      "value": 0.0,
+      "tolerance": 0.15,
+      "unit": "fraction",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "slow_motion_share",
+      "value": 0.0,
+      "tolerance": 0.15,
+      "unit": "fraction",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "dissolve_share",
+      "value": 0.25,
+      "tolerance": 0.15,
+      "unit": "fraction",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "transition_length_median_s",
+      "value": 0.3,
+      "tolerance": 0.1,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "end_card_length_s",
+      "value": 1.2,
+      "tolerance": 0.3,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "punch_in_median",
+      "value": 1.1,
+      "tolerance": 0.03,
+      "unit": "ratio",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "caption_chars_per_line_median",
+      "value": 16.0,
+      "tolerance": 4.0,
+      "unit": "characters",
+      "n": 2,
+      "hard": false
+    },
+    {
+      "name": "caption_cue_length_median_s",
+      "value": 1.075,
+      "tolerance": 0.3,
+      "unit": "seconds",
+      "n": 2,
+      "hard": false
+    }
+  ],
+  "sources": [
+    {
+      "file": "examples/edl/talking_head.json",
+      "kind": "edl",
+      "sha256": "31f3797b659d1da5b932ef7322219792c4512a4c06128b2b8de47448dcbc4d45"
+    },
+    {
+      "file": "examples/edl/talking_head_pack.json",
+      "kind": "edl",
+      "sha256": "320052613d0ef7d9aac76235b78d2350ddaefbdb9a79b7d39ceceb82a24023ed"
+    }
+  ]
+}
+

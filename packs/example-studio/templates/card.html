@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: {{width}}px; height: {{height}}px; overflow: hidden; }
+  body {
+    background: {{ground}};
+    color: {{ink}};
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    text-align: center;
+  }
+  .rule { width: calc({{width}}px * 0.14); height: calc({{width}}px * 0.008); background: {{accent}}; margin-bottom: calc({{width}}px * 0.05); }
+  h1 { margin: 0 calc({{width}}px * 0.1); font-size: calc({{width}}px * 0.064); font-weight: 600; line-height: 1.2; }
+  p { margin: calc({{width}}px * 0.035) calc({{width}}px * 0.1) 0; font-size: calc({{width}}px * 0.036); letter-spacing: 0.08em; opacity: 0.8; }
+</style>
+</head>
+<body>
+  <div class="rule"></div>
+  <h1>{{text}}</h1>
+  <p>{{sub}}</p>
+</body>
+</html>

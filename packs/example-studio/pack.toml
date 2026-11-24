@@ -1,0 +1,35 @@
+schema = "pack/1"
+name = "example-studio"
+version = "2026.11.23"
+description = "House style of a synthetic studio, for the demo and the tests."
+
+[canvas]
+width = 1080
+height = 1920
+
+[brand]
+colors = { accent = "#F2C14E", ink = "#FFFFFF", ground = "#000000" }
+logo = { file = "logos/bug.png", x = 60, y = 350, w = 180, on_screen = "always" }
+safe_area = { top = 220, bottom = 1500, left = 60, right = 1020 }
+
+[captions]
+size_px = 46
+center_y = 1350
+max_chars_per_line = 30
+max_lines = 2
+case = "sentence"
+emphasis = { color = "accent", max_per_cue = 1 }
+
+[audio]
+lufs = -14.0
+true_peak_db = -1.0
+music_under_voice_db = 12
+voice_highpass_hz = 80
+
+[edit]
+open_on_first_word = true
+jump_cut_punch_in = [1.08, 1.12]
+
+[copy]
+banned_words = ["synergy", "game-changer", "revolutionary"]
+spelling = ["cutscene"]

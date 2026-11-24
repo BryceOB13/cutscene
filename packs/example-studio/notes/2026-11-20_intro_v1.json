@@ -1,0 +1,44 @@
+{
+  "schema": "notes/1",
+  "title": "Talking-head intro, version 1",
+  "reviewer": "producer",
+  "notes": [
+    {
+      "id": "n1",
+      "segment": "v1",
+      "fix": "trim_start",
+      "text": "Open on the first word. Cut the silent look before the speaker starts.",
+      "severity": "must"
+    },
+    {
+      "id": "n2",
+      "segment": "v2",
+      "fix": "reframe",
+      "text": "Punch in on the jump cut, about 110 percent, so the cut does not jump in place.",
+      "severity": "should"
+    },
+    {
+      "id": "n3",
+      "from": 2.1,
+      "to": 4.0,
+      "fix": "caption_text",
+      "text": "Keep each caption to two lines of at most 30 characters, broken between phrases.",
+      "severity": "should"
+    },
+    {
+      "id": "n4",
+      "from": 0.0,
+      "to": 5.1,
+      "fix": "audio_level",
+      "text": "The music fights the voice. Sit it 12 dB under while anyone speaks.",
+      "severity": "must"
+    },
+    {
+      "id": "n5",
+      "segment": "v5",
+      "fix": "retime",
+      "text": "Hold the end card longer, about 1.2 s, so the line can be read twice.",
+      "severity": "nit"
+    }
+  ]
+}
