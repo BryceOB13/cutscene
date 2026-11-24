@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
@@ -346,3 +347,173 @@ def test_experimental_capcut_flag_sets_the_export_option() -> None:
         ["--edl", "e.json", "--target", "capcut", "--out-dir", "o", "--options", "mode=draft"]
     )
     assert "experimental" not in cli.payload_from_args(spec, parser, ns)["options"]
+
+
+# ---------------------------------------------------------------- @FILE and the read roots
+
+CANARY = "PRIVATE_CANARY_7821"
+
+
+@pytest.fixture
+def roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``footage/`` (read root), ``out/`` (output root) and ``outside/`` (neither) under tmp_path.
+
+    ``outside/secret.json`` holds the canary, and ``footage/`` holds a link to
+    that file and a link to the whole folder.
+    """
+    (tmp_path / "footage").mkdir()
+    (tmp_path / "out").mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "secret.json").write_text(
+        json.dumps({"paths": [CANARY], "edl": CANARY, "options": {"k": CANARY}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "footage" / "link.json").symlink_to(tmp_path / "outside" / "secret.json")
+    (tmp_path / "footage" / "dirlink").symlink_to(tmp_path / "outside")
+    (tmp_path / "cutscene.toml").write_text(
+        '[roots]\nfootage = ["footage"]\noutput = "out"\npacks = []\n', encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CUTSCENE_CONFIG", raising=False)
+    monkeypatch.delenv("CUTSCENE_CACHE_DIR", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def at_tool(demo_tool: str) -> Iterator[str]:
+    """A second demo tool whose positional is a structured field, so ``@FILE`` works there too."""
+
+    @reg.tool(
+        name="zz_at",
+        summary="Echo the parsed input; its positional is a structured field.",
+        input=DemoIn,
+        output=DemoOut,
+        writes=False,
+        positional=("edl",),
+    )
+    def zz_at(args: DemoIn, ctx: reg.ToolContext) -> DemoOut:
+        return DemoOut(ok=True, seen=args.model_dump(mode="json"))
+
+    yield "zz-at"
+    reg.unregister("zz_at")
+
+
+def _at_forms(tool: str, positional: str, ref: str) -> list[list[str]]:
+    """Every way an ``@FILE`` reaches a tool: --json, a structured flag, a dict flag, a positional."""
+    return [
+        [tool, "--json", ref],
+        [tool, "a.mov", "--edl", ref],
+        [tool, "a.mov", "--options", ref],
+        [positional, ref, "--paths", "a.mov"],
+    ]
+
+
+def _outside_refs(root: Path) -> list[str]:
+    refs = [
+        "@outside/secret.json",
+        f"@{root}/outside/secret.json",
+        "@footage/../outside/secret.json",
+        "@footage/link.json",
+        "@footage/dirlink/secret.json",
+    ]
+    probe = root / "footage" / "CaseProbe"
+    probe.mkdir()
+    if (root / "footage" / "caseprobe").exists():
+        refs.append(f"@{root}/OUTSIDE/secret.json")
+    probe.rmdir()
+    return refs
+
+
+def test_at_file_outside_the_roots_is_a_refused_envelope_in_every_form(
+    roots: Path, demo_tool: str, at_tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The review's repro: ``probe --json @outside/secret.json`` echoed the file's canary.
+
+    Every form of ``@FILE`` (absolute, relative, ``..``, a file link and a
+    folder link inside a root, a case variant) is refused before the file is
+    read: exit 3, a ``path_outside_roots`` envelope on stdout within the
+    500-token budget, and the canary nowhere in the output.
+    """
+    from cutscene.tokens import json_tokens
+
+    for ref in _outside_refs(roots):
+        for argv in _at_forms(demo_tool, at_tool, ref):
+            code, out, err = run(capsys, argv)
+            assert code == 3, (argv, out, err)
+            assert out["status"] == "refused"
+            assert out["error"]["code"] == "path_outside_roots"
+            assert CANARY not in json.dumps(out) + err
+            assert json_tokens(out) <= 500
+
+
+def test_at_file_inside_the_roots_is_read(
+    roots: Path, demo_tool: str, at_tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = {"paths": ["a.mov"], "edl": "e.json", "options": {"k": 1}}
+    (roots / "footage" / "p.json").write_text(json.dumps(payload), encoding="utf-8")
+    for argv in _at_forms(demo_tool, at_tool, "@footage/p.json"):
+        code, out, err = run(capsys, argv)
+        assert code == 0, (argv, out, err)
+    # A hard link inside a root is the same file listed twice; reading it is allowed.
+    os.link(roots / "footage" / "p.json", roots / "footage" / "hard.json")
+    code, out, _ = run(capsys, [demo_tool, "--json", "@footage/hard.json"])
+    assert code == 0 and out["result"]["seen"]["options"] == {"k": 1}
+
+
+def test_a_long_at_file_path_is_refused_within_budget(
+    roots: Path, demo_tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cutscene.tokens import json_tokens
+
+    long_ref = "@outside/" + "/".join(["d" * 90] * 45) + "/p.json"
+    code, out, _ = run(capsys, [demo_tool, "--json", long_ref])
+    assert code == 3 and out["error"]["code"] == "path_outside_roots"
+    assert json_tokens(out) <= 500
+
+
+def test_an_at_file_that_is_too_large_or_not_text_is_invalid_input(
+    roots: Path, demo_tool: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "AT_FILE_LIMIT", 64)
+    (roots / "footage" / "big.json").write_text(
+        json.dumps({"paths": [CANARY * 10]}), encoding="utf-8"
+    )
+    code, out, err = run(capsys, [demo_tool, "--json", "@footage/big.json"])
+    assert code == 1 and out["error"]["code"] == "invalid_input"
+    assert "larger than" in out["error"]["message"]
+    assert CANARY not in json.dumps(out) + err
+    (roots / "footage" / "bin.json").write_bytes(b"\xff\xfe" + CANARY.encode("utf-16-le"))
+    code, out, err = run(capsys, [demo_tool, "a.mov", "--edl", "@footage/bin.json"])
+    assert code == 1 and out["error"]["code"] == "invalid_input"
+    assert "not UTF-8" in out["error"]["message"]
+    assert CANARY not in json.dumps(out) + err
+
+
+def test_a_missing_at_file_is_not_found(
+    roots: Path, demo_tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = run(capsys, [demo_tool, "--json", "@footage/none.json"])
+    assert code == 1 and out["error"]["code"] == "not_found"
+
+
+def test_schema_write_and_check_refuse_a_folder_link_inside_the_output_root(
+    roots: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The review's repro: ``schema --write DIR`` wrote 8 files into a folder outside the roots."""
+    (roots / "out" / "lnk").symlink_to(roots / "outside")
+    assert cli.main(["schema", "--write", "out/lnk/s"]) == 3
+    assert cli.main(["schema", "--write", "out/lnk"]) == 3
+    assert cli.main(["schema", "--write", "outside"]) == 3
+    assert cli.main(["schema", "--check", "out/lnk"]) == 3
+    assert sorted(p.name for p in (roots / "outside").iterdir()) == ["secret.json"]
+    err = capsys.readouterr().err
+    assert "fix:" in err and CANARY not in err
+
+
+def test_the_summary_lists_at_most_twenty_problems() -> None:
+    problems = [{"name": f"check_{i}", "detail": "x" * 500} for i in range(30)]
+    envelope = reg.Envelope(status="ok", result={"ok": False, "problems": problems})
+    text = cli.summarize("checks", envelope)
+    assert text.count("failed check_") == cli.SUMMARY_LINES
+    assert "and 10 more" in text
+    assert max(len(line) for line in text.splitlines()) < 260

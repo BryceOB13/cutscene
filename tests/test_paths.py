@@ -537,11 +537,10 @@ def test_cli_json_at_file_outside_the_roots_is_refused(
     secret = in_tree / "outside" / "payload.json"
     secret.write_text(json.dumps({"paths": [CANARY]}), encoding="utf-8")
     for argv in (["probe", "--json", f"@{secret}"], ["probe", "--json", "@outside/payload.json"]):
-        with pytest.raises(SystemExit) as exit_info:
-            cli.main(argv)
-        assert exit_info.value.code == 2
+        assert cli.main(argv) == 3
         captured = capsys.readouterr()
         assert CANARY not in captured.out + captured.err
+        assert json.loads(captured.out)["error"]["code"] == "path_outside_roots"
         assert "outside the allowed roots" in captured.err
     (in_tree / "footage" / "payload.json").write_text(
         json.dumps({"paths": ["footage/a.mov"]}), encoding="utf-8"
