@@ -133,7 +133,10 @@ def fd_path(fd: int) -> str | None:
         except OSError:
             return None
         return None if target.endswith(" (deleted)") else target
-    return None
+    else:
+        # mypy on Linux treats code after the platform check as unreachable,
+        # so the fallback sits in an else branch.
+        return None
 
 
 def _probe_path(path: Path) -> str | None:
