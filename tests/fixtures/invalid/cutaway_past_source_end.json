@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "a cutaway that runs past the end of its 4 s source",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/overlays/0/in",
+      "value": 3.5
+    }
+  ],
+  "expect": [
+    {
+      "path": "/overlays/0/in",
+      "rule": "span_inside_source"
+    }
+  ]
+}

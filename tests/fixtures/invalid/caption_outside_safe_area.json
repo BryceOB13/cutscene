@@ -1,0 +1,31 @@
+{
+  "base": "talking_head_pack",
+  "note": "a 16:9 rendition whose window ends above the caption line",
+  "change": [
+    {
+      "op": "add",
+      "path": "/renditions/-",
+      "value": {
+        "id": "16x9",
+        "width": 360,
+        "height": 202
+      }
+    }
+  ],
+  "expect": [
+    {
+      "path": "/captions/style",
+      "rule": "caption_safe_area"
+    }
+  ],
+  "expect_warnings": [
+    {
+      "path": "/overlays/0",
+      "rule": "overlay_on_canvas"
+    },
+    {
+      "path": "/overlays/2",
+      "rule": "overlay_on_canvas"
+    }
+  ]
+}

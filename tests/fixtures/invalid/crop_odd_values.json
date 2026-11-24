@@ -1,0 +1,22 @@
+{
+  "base": "talking_head",
+  "note": "an odd x in a crop",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/0/crop",
+      "value": [
+        1,
+        0,
+        180,
+        320
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/0/crop",
+      "rule": "crop_even_for_420"
+    }
+  ]
+}

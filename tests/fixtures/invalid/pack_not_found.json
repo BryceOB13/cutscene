@@ -1,0 +1,17 @@
+{
+  "base": "talking_head_pack",
+  "note": "the named pack does not exist",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/pack",
+      "value": "no-such-pack"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/pack",
+      "rule": "pack_declared"
+    }
+  ]
+}

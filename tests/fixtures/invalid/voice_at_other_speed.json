@@ -1,0 +1,22 @@
+{
+  "base": "talking_head",
+  "note": "a clip fitted to a longer duration keeps the voice bus",
+  "change": [
+    {
+      "op": "add",
+      "path": "/video/0/duration",
+      "value": 1.2
+    },
+    {
+      "op": "add",
+      "path": "/video/0/audio",
+      "value": "voice"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/0/audio",
+      "rule": "voice_needs_unit_speed"
+    }
+  ]
+}

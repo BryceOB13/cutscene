@@ -1,0 +1,21 @@
+{
+  "base": "lineup",
+  "note": "the first look runs 0.1 s long, so every later cut misses its beat",
+  "spec": {
+    "format": "lineup",
+    "cuts_on_beat_min": 1.0
+  },
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/0/duration",
+      "value": 1.1
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/0/duration",
+      "rule": "spec_cuts_on_beat"
+    }
+  ]
+}

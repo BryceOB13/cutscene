@@ -1,0 +1,21 @@
+{
+  "base": "talking_head",
+  "note": "a two-second dip between segments of about one second",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/transitions/0",
+      "value": {
+        "into": "v5",
+        "kind": "dip",
+        "duration": 2.0
+      }
+    }
+  ],
+  "expect": [
+    {
+      "path": "/transitions/0/duration",
+      "rule": "transition_too_long"
+    }
+  ]
+}

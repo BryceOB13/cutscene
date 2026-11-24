@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "one word longer than the 30-character line",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/captions/cues/0/text",
+      "value": "every frame has supercalifragilisticexpialidocious"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/captions/cues/0/text",
+      "rule": "caption_chars"
+    }
+  ]
+}

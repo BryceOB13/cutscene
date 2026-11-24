@@ -1,0 +1,14 @@
+{
+  "base": "talking_head",
+  "note": "a renderer without text overlays",
+  "not_rendered": [
+    "overlay.text"
+  ],
+  "change": [],
+  "expect": [
+    {
+      "path": "/overlays/1",
+      "rule": "feature_not_rendered"
+    }
+  ]
+}

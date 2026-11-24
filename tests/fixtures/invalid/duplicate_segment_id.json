@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "two segments named v1",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/3/id",
+      "value": "v1"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/3/id",
+      "rule": "unique_ids"
+    }
+  ]
+}

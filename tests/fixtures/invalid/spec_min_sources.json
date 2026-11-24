@@ -1,0 +1,14 @@
+{
+  "base": "lineup",
+  "note": "the spec asks for eight sources and the lineup uses seven",
+  "spec": {
+    "min_distinct_sources": 8
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/video",
+      "rule": "spec_min_sources"
+    }
+  ]
+}

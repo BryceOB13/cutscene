@@ -1,0 +1,22 @@
+{
+  "base": "talking_head",
+  "note": "a 4x5 crop override at 9:16",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/renditions/1/crops/v3",
+      "value": [
+        0,
+        0,
+        180,
+        320
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "path": "/renditions/1/crops/v3",
+      "rule": "crop_aspect"
+    }
+  ]
+}

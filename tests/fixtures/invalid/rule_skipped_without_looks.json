@@ -1,0 +1,15 @@
+{
+  "base": "talking_head",
+  "note": "without cutscene.core.looks the look options are not checked",
+  "missing": [
+    "cutscene.core.looks"
+  ],
+  "change": [],
+  "expect": [],
+  "expect_warnings": [
+    {
+      "path": "",
+      "rule": "rule_skipped"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "base": "ramp",
+  "note": "the spec asks for an end card",
+  "spec": {
+    "end_card": true
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/video/3",
+      "rule": "spec_end_card"
+    }
+  ]
+}

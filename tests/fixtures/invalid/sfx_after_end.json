@@ -1,0 +1,17 @@
+{
+  "base": "talking_head_pack",
+  "note": "a sound effect placed after the timeline ends",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/audio/sfx/0/at",
+      "value": 9.0
+    }
+  ],
+  "expect": [
+    {
+      "path": "/audio/sfx/0/at",
+      "rule": "time_order"
+    }
+  ]
+}

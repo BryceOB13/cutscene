@@ -1,0 +1,20 @@
+{
+  "base": "lineup",
+  "note": "two cool looks in a row",
+  "spec": {
+    "no_repeat_look": true
+  },
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/1/look",
+      "value": "cool"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/1/look",
+      "rule": "spec_no_repeat_look"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "base": "talking_head",
+  "note": "a card a third of a frame long",
+  "change": [
+    {
+      "op": "add",
+      "path": "/video/1",
+      "value": {
+        "id": "blip",
+        "kind": "card",
+        "duration": 0.01
+      }
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/1/duration",
+      "rule": "segment_zero_frames"
+    }
+  ]
+}

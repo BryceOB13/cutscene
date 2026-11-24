@@ -1,0 +1,22 @@
+{
+  "base": "talking_head",
+  "note": "crop past the bottom edge",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/2/crop",
+      "value": [
+        0,
+        100,
+        180,
+        320
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/2/crop",
+      "rule": "crop_inside_source"
+    }
+  ]
+}

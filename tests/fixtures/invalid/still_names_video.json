@@ -1,0 +1,17 @@
+{
+  "base": "lineup",
+  "note": "a still that names a video",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/4/source",
+      "value": "wide"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/4/source",
+      "rule": "source_kind"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "base": "talking_head",
+  "note": "the spec asks for at least ten seconds",
+  "spec": {
+    "duration_min_s": 10
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/video",
+      "rule": "spec_duration"
+    }
+  ]
+}

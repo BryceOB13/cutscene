@@ -1,0 +1,17 @@
+{
+  "base": "lineup",
+  "note": "a dissolve into end",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/transitions/1/kind",
+      "value": "dissolve"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/transitions/1/into",
+      "rule": "transition_target"
+    }
+  ]
+}

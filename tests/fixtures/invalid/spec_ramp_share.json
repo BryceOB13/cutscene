@@ -1,0 +1,14 @@
+{
+  "base": "lineup",
+  "note": "the spec asks for ramps on half the clips",
+  "spec": {
+    "ramp_share_min": 0.5
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/video",
+      "rule": "spec_ramp_share"
+    }
+  ]
+}

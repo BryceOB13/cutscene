@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "a pinned hash that the file does not have",
+  "change": [
+    {
+      "op": "add",
+      "path": "/sources/talk/sha256",
+      "value": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/sources/talk/sha256",
+      "rule": "sha256_matches"
+    }
+  ]
+}

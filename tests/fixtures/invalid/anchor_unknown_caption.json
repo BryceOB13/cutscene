@@ -1,0 +1,17 @@
+{
+  "base": "talking_head_pack",
+  "note": "a sound effect on a caption that does not exist",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/audio/sfx/1/at",
+      "value": "caption:9"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/audio/sfx/1/at",
+      "rule": "anchor_resolves"
+    }
+  ]
+}

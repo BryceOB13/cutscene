@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "out past the end of the 7.3 s clip",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/3/out",
+      "value": 7.5
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/3/out",
+      "rule": "span_inside_source"
+    }
+  ]
+}

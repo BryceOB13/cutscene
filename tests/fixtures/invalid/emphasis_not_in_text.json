@@ -1,0 +1,19 @@
+{
+  "base": "talking_head",
+  "note": "an emphasis word that is not in the cue",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/captions/cues/1/emphasis",
+      "value": [
+        "receipts"
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "path": "/captions/cues/1/emphasis/0",
+      "rule": "caption_emphasis"
+    }
+  ]
+}

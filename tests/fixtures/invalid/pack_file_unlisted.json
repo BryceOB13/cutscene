@@ -1,0 +1,17 @@
+{
+  "base": "talking_head_pack",
+  "note": "a pack sound that assets.json does not list",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/audio/sfx/1/file",
+      "value": "pack:sfx/unlisted.wav"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/audio/sfx/1/file",
+      "rule": "pack_asset_licensed"
+    }
+  ]
+}

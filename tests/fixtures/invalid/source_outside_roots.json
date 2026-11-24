@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "a source path that leaves the footage root",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/sources/wide/path",
+      "value": "../outside/wide.mp4"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/sources/wide/path",
+      "rule": "asset_inside_roots"
+    }
+  ]
+}

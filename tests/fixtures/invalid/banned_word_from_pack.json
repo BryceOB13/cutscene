@@ -1,0 +1,17 @@
+{
+  "base": "talking_head_pack",
+  "note": "the pack bans a word in the lower third",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/overlays/2/text",
+      "value": "Test speaker, synergy lead"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/overlays/2/text",
+      "rule": "banned_words"
+    }
+  ]
+}

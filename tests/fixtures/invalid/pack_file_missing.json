@@ -1,0 +1,17 @@
+{
+  "base": "talking_head_pack",
+  "note": "a pack sound that is not in the pack",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/audio/sfx/0/file",
+      "value": "pack:sfx/whosh.wav"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/audio/sfx/0/file",
+      "rule": "asset_exists"
+    }
+  ]
+}

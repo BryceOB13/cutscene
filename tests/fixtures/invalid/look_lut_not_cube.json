@@ -1,0 +1,21 @@
+{
+  "base": "talking_head_pack",
+  "note": "a LUT that is not a .cube file",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/looks/talk_warm/lut",
+      "value": "pack:looks/warm.3dl"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/looks/talk_warm/lut",
+      "rule": "look_options"
+    },
+    {
+      "path": "/looks/talk_warm/lut",
+      "rule": "asset_exists"
+    }
+  ]
+}

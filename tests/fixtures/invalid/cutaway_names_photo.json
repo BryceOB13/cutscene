@@ -1,0 +1,24 @@
+{
+  "base": "talking_head",
+  "note": "a cutaway that names a photo",
+  "change": [
+    {
+      "op": "add",
+      "path": "/sources/photo",
+      "value": {
+        "path": "photos/photo_portrait.png"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "/overlays/0/source",
+      "value": "photo"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/overlays/0/source",
+      "rule": "source_kind"
+    }
+  ]
+}

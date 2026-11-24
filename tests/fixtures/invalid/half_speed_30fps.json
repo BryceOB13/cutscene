@@ -1,0 +1,18 @@
+{
+  "base": "talking_head",
+  "note": "half speed on a 30 fps clip shows 15 real frames per second",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/1/speed",
+      "value": 0.5
+    }
+  ],
+  "expect": [],
+  "expect_warnings": [
+    {
+      "path": "/video/1/speed",
+      "rule": "real_fps_low"
+    }
+  ]
+}

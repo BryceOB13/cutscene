@@ -1,0 +1,22 @@
+{
+  "base": "lineup",
+  "note": "a pan keyframe that runs past the right edge of the photo",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/5/crop/1/1",
+      "value": [
+        160,
+        0,
+        360,
+        640
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "path": "/video/5/crop/1/1",
+      "rule": "crop_inside_source"
+    }
+  ]
+}

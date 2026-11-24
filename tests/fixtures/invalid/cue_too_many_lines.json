@@ -1,0 +1,17 @@
+{
+  "base": "talking_head",
+  "note": "a cue that needs three lines at 30 characters",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/captions/cues/0/text",
+      "value": "every single frame of this edit has a receipt and every receipt names its source"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/captions/cues/0/text",
+      "rule": "caption_lines"
+    }
+  ]
+}

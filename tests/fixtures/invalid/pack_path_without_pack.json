@@ -1,0 +1,23 @@
+{
+  "base": "talking_head",
+  "note": "a pack: image in an edit that names no pack",
+  "change": [
+    {
+      "op": "add",
+      "path": "/overlays/-",
+      "value": {
+        "kind": "image",
+        "image": "pack:logos/bug.png",
+        "x": 20,
+        "y": 116,
+        "w": 60
+      }
+    }
+  ],
+  "expect": [
+    {
+      "path": "/overlays/2/image",
+      "rule": "pack_declared"
+    }
+  ]
+}

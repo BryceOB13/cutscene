@@ -1,0 +1,16 @@
+{
+  "base": "talking_head",
+  "note": "the spec allows 25 fps only",
+  "spec": {
+    "fps_allowed": [
+      "25/1"
+    ]
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/timeline/fps",
+      "rule": "spec_fps"
+    }
+  ]
+}

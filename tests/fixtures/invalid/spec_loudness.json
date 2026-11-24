@@ -1,0 +1,15 @@
+{
+  "base": "talking_head",
+  "note": "the master targets -14 LUFS and the spec asks for -16",
+  "spec": {
+    "lufs": -16
+  },
+  "change": [],
+  "expect": [],
+  "expect_warnings": [
+    {
+      "path": "/audio/master/lufs",
+      "rule": "spec_loudness"
+    }
+  ]
+}

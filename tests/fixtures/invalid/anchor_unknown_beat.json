@@ -1,0 +1,17 @@
+{
+  "base": "lineup",
+  "note": "an overlay timed to a beat after the music ends",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/overlays/0/to",
+      "value": "beat:40"
+    }
+  ],
+  "expect": [
+    {
+      "path": "/overlays/0/to",
+      "rule": "anchor_resolves"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "base": "talking_head",
+  "note": "the spec bans a word the card and a cue use",
+  "spec": {
+    "banned_words": [
+      "receipt"
+    ]
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/video/4/text",
+      "rule": "banned_words"
+    },
+    {
+      "path": "/captions/cues/1/text",
+      "rule": "banned_words"
+    }
+  ]
+}

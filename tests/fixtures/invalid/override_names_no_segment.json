@@ -1,0 +1,22 @@
+{
+  "base": "talking_head",
+  "note": "a crop override for a segment that does not exist",
+  "change": [
+    {
+      "op": "add",
+      "path": "/renditions/1/crops/v9",
+      "value": [
+        2,
+        50,
+        176,
+        220
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "path": "/renditions/1/crops/v9",
+      "rule": "anchor_resolves"
+    }
+  ]
+}

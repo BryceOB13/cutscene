@@ -1,0 +1,20 @@
+{
+  "base": "talking_head",
+  "note": "the spec asks for a square output",
+  "spec": {
+    "renditions": [
+      {
+        "id": "1x1",
+        "width": 360,
+        "height": 360
+      }
+    ]
+  },
+  "change": [],
+  "expect": [
+    {
+      "path": "/renditions",
+      "rule": "spec_renditions"
+    }
+  ]
+}

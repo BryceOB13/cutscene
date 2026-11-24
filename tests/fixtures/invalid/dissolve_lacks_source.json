@@ -1,0 +1,26 @@
+{
+  "base": "talking_head",
+  "note": "a one-second dissolve into a clip that starts 0.1 s into its source",
+  "change": [
+    {
+      "op": "replace",
+      "path": "/video/1/in",
+      "value": 0.1
+    },
+    {
+      "op": "add",
+      "path": "/transitions/-",
+      "value": {
+        "into": "v2",
+        "kind": "dissolve",
+        "duration": 1.0
+      }
+    }
+  ],
+  "expect": [
+    {
+      "path": "/transitions/1",
+      "rule": "transition_needs_source"
+    }
+  ]
+}

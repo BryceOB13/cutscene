@@ -1,0 +1,21 @@
+{
+  "base": "talking_head",
+  "note": "a dissolve into the first segment",
+  "change": [
+    {
+      "op": "add",
+      "path": "/transitions/-",
+      "value": {
+        "into": "v1",
+        "kind": "dissolve",
+        "duration": 0.3
+      }
+    }
+  ],
+  "expect": [
+    {
+      "path": "/transitions/1/into",
+      "rule": "transition_target"
+    }
+  ]
+}
