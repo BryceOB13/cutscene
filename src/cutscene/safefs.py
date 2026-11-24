@@ -485,8 +485,9 @@ class WriteLog:
 
     Pass one to the ``Config`` write methods and every file and folder they
     create is recorded. :func:`remove_file`, :func:`remove_tree` and
-    ``Config.remove`` delete only what is recorded here and still has the same
-    inode, so a run never deletes a file it did not make. Safe to share between
+    ``Config.remove`` delete only what is recorded here and is still the same
+    file (inode, and for a file also size and modification time), so a run
+    never deletes a file it did not make. Safe to share between
     threads.
     """
 
@@ -512,14 +513,26 @@ class WriteLog:
             self._made.pop(path, None)
 
     def created(self, path: Path, st: os.stat_result | None = None) -> bool:
-        """True when this run created ``path`` and, if ``st`` is given, it is still the same file."""
+        """True when this run created ``path`` and, if ``st`` is given, it is still the same file.
+
+        The same file means the same device and inode and, for anything but a
+        folder, the same size and modification time as when it was recorded.
+        """
         with self._lock:
             made = self._made.get(path)
         if made is None:
             return False
         if st is None:
             return True
-        return (made.dev, made.ino) == (st.st_dev, st.st_ino)
+        if (made.dev, made.ino) != (st.st_dev, st.st_ino):
+            return False
+        if made.is_dir or stat.S_ISDIR(st.st_mode):
+            # A folder's size and time change as files go in; its inode is its identity.
+            return made.is_dir and stat.S_ISDIR(st.st_mode)
+        # Linux hands a freed inode number to the next new file at once, so a
+        # file put in place of the run's can carry the same device and inode.
+        # The size and modification time recorded at the write tell them apart.
+        return (made.size, made.mtime_ns) == (st.st_size, st.st_mtime_ns)
 
     def paths(self, under: Path | None = None) -> list[Path]:
         """Recorded paths, sorted; only those inside ``under`` when it is given."""

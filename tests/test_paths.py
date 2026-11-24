@@ -398,6 +398,20 @@ def test_remove_refuses_a_file_replaced_since_it_was_written(conf: cfg.Config, t
     assert path.read_text(encoding="utf-8") == "someone else's"
 
 
+def test_remove_refuses_a_file_rewritten_in_place(conf: cfg.Config, tree: Path) -> None:
+    # The same inode with other bytes: what Linux gives a person's file written
+    # where the run's file was just deleted, and what an in-place rewrite gives.
+    log = cfg.WriteLog()
+    path = conf.write_text("out/r/plan.json", "{}", log=log)
+    before = path.stat().st_ino
+    with open(path, "r+", encoding="utf-8") as handle:
+        handle.write("someone else's")
+    assert path.stat().st_ino == before
+    with pytest.raises(Refused):
+        conf.remove(path, log)
+    assert path.read_text(encoding="utf-8") == "someone else's"
+
+
 def test_remove_of_a_link_removes_the_link_only(conf: cfg.Config, tree: Path) -> None:
     log = cfg.WriteLog()
     conf.make_dirs("out/r", log=log)
