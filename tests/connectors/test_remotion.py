@@ -690,7 +690,13 @@ def _installed_modules() -> Path | None:
 
 @pytest.fixture(scope="module")
 def remotion_project(tmp_path_factory: pytest.TempPathFactory, synth_set: Any) -> Path:
-    """The lineup edit exported on the generated set, with the template's packages linked in."""
+    """The lineup edit exported on the generated set, with the template's packages copied in.
+
+    ``verify_project`` runs only a ``node_modules`` that is a real folder in
+    the project (a link could point anywhere), so the installed packages are
+    copied, as an operator's own ``npm ci`` would leave them. Links inside the
+    copy (``.bin``) stay links.
+    """
     modules = _installed_modules()
     if modules is None or shutil.which("node") is None or shutil.which("npx") is None:
         pytest.skip(
@@ -705,7 +711,7 @@ def remotion_project(tmp_path_factory: pytest.TempPathFactory, synth_set: Any) -
     request = _request(_example("lineup"), config, "lineup")
     remotion.export(request)
     project = remotion.project_dir(request)
-    os.symlink(modules, project / "node_modules", target_is_directory=True)
+    shutil.copytree(modules, project / "node_modules", symlinks=True)
     return project
 
 
