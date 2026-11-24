@@ -1,0 +1,322 @@
+"""The command line: generated flags, envelopes on stdout, summaries on stderr, exit codes, schema, doctor and scan."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+from pydantic import Field
+
+from cutscene import __version__, cli, errors
+from cutscene.schemas.base import Model
+from cutscene.tools import registry as reg
+from cutscene.tools.table import TOOL_TABLE
+
+
+class DemoIn(Model):
+    paths: list[str] = Field(min_length=1, description="Files to list.")
+    mode: Literal["ok", "refuse", "missing", "bad"] = Field(default="ok", description="What to do.")
+    count: int = Field(default=1, ge=1, description="A number.")
+    ratio: float | None = Field(default=None, description="A ratio.")
+    draft: bool = Field(default=True, description="A switch.")
+    span: tuple[float, float] | None = Field(default=None, description="Two numbers.")
+    options: dict[str, Any] = Field(default_factory=dict, description="Free options.")
+    edl: str | dict[str, Any] | None = Field(default=None, description="A path or an object.")
+
+
+class DemoOut(Model):
+    ok: bool = Field(description="Whether it went well.")
+    seen: dict[str, Any] = Field(description="The input as received.")
+    issues: list[dict[str, Any]] = Field(default_factory=list, description="Problems.")
+
+
+@pytest.fixture
+def demo_tool() -> Iterator[str]:
+    @reg.tool(
+        name="zz_demo",
+        summary="Echo the parsed input, for the command line tests.",
+        input=DemoIn,
+        output=DemoOut,
+        writes=False,
+        positional=("paths",),
+    )
+    def zz_demo(args: DemoIn, ctx: reg.ToolContext) -> DemoOut:
+        if args.mode == "refuse":
+            raise errors.Refused("no", fix="do something else")
+        if args.mode == "missing":
+            raise errors.Unavailable("no engine", feature="asr", fix="install it")
+        bad = args.mode == "bad"
+        issues = [{"path": "/x", "rule": "r", "message": "m", "fix": "f"}] if bad else []
+        return DemoOut(ok=not bad, seen=args.model_dump(mode="json"), issues=issues)
+
+    yield "zz-demo"
+    reg.unregister("zz_demo")
+
+
+def run(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, Any, str]:
+    code = cli.main(argv)
+    captured = capsys.readouterr()
+    try:
+        out: Any = json.loads(captured.out)
+    except ValueError:
+        out = captured.out
+    return code, out, captured.err
+
+
+# ---------------------------------------------------------------- top level
+
+
+def test_help_lists_every_tool_and_command(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, _ = run(capsys, ["--help"])
+    assert code == 0
+    for row in TOOL_TABLE:
+        assert f"  {row.cli} " in out or f"  {row.cli}\n" in out
+    for word in ("doctor", "schema", "scan", "mcp", "demo", "bench", "pack"):
+        assert word in out
+    assert run(capsys, [])[0] == 0
+
+
+def test_version(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, _ = run(capsys, ["--version"])
+    assert (code, out.strip()) == (0, f"cutscene {__version__}")
+
+
+def test_unknown_command_and_option_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, err = run(capsys, ["frobnicate"])
+    assert code == 2 and "unknown command" in err
+    assert run(capsys, ["--frob"])[0] == 2
+
+
+def test_module_entry_point(run_cli: Any) -> None:
+    done = run_cli(["--version"])
+    assert done.returncode == 0 and done.stdout.strip() == f"cutscene {__version__}"
+
+
+# ---------------------------------------------------------------- generated tool commands
+
+
+def test_flags_are_generated_from_the_input_model(
+    demo_tool: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(
+        capsys,
+        [
+            demo_tool,
+            "a.mov",
+            "b.mov",
+            "--count",
+            "3",
+            "--ratio",
+            "0.5",
+            "--no-draft",
+            "--span",
+            "1.5",
+            "4",
+            "--options",
+            "template=x",
+            "depth=2",
+            "--edl",
+            '{"schema": "edl/1"}',
+        ],
+    )
+    assert code == 0
+    assert out["status"] == "ok"
+    seen = out["result"]["seen"]
+    assert seen["paths"] == ["a.mov", "b.mov"]
+    assert (seen["count"], seen["ratio"], seen["draft"]) == (3, 0.5, False)
+    assert seen["span"] == [1.5, 4.0]
+    assert seen["options"] == {"template": "x", "depth": 2}
+    assert seen["edl"] == {"schema": "edl/1"}
+    assert err.startswith("cutscene zz-demo: ok")
+
+
+def test_json_payload_file_stdin_and_flag_override(
+    demo_tool: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, _ = run(
+        capsys, [demo_tool, "--json", '{"paths": ["x.mov"], "count": 2}', "--count", "5"]
+    )
+    assert code == 0 and out["result"]["seen"]["count"] == 5
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps({"paths": ["y.mov"], "edl": "edit.json"}), encoding="utf-8")
+    code, out, _ = run(capsys, [demo_tool, "--json", f"@{payload}"])
+    assert out["result"]["seen"]["paths"] == ["y.mov"]
+    assert out["result"]["seen"]["edl"] == "edit.json"
+    code, out, _ = run(capsys, [demo_tool, "x.mov", "--edl", f"@{payload}"])
+    assert out["result"]["seen"]["edl"] == {"paths": ["y.mov"], "edl": "edit.json"}
+
+
+def test_stdout_is_the_compact_envelope_and_stderr_the_summary(
+    demo_tool: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    cli.main([demo_tool, "a.mov", "--compact"])
+    captured = capsys.readouterr()
+    assert captured.out.count("\n") == 1
+    assert set(json.loads(captured.out)) == {"status", "result", "elapsed_ms"}
+    code, out, err = run(capsys, [demo_tool, "a.mov", "--full-envelope", "--quiet"])
+    assert list(out) == ["status", "result", "verified", "warnings", "receipt", "elapsed_ms"]
+    assert err == ""
+    code, out, err = run(capsys, ["-q", demo_tool, "a.mov"])
+    assert err == ""
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "exit_code"),
+    [("ok", "ok", 0), ("bad", "ok", 1), ("refuse", "refused", 3), ("missing", "unavailable", 4)],
+)
+def test_exit_codes(
+    demo_tool: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    status: str,
+    exit_code: int,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(capsys, [demo_tool, "a.mov", "--mode", mode])
+    assert (code, out["status"]) == (exit_code, status)
+    if mode == "bad":
+        assert "error /x r: m Fix: f" in err
+    if mode == "refuse":
+        assert "fix: do something else" in err
+
+
+def test_invalid_input_is_an_error_envelope_with_issues(
+    demo_tool: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(capsys, [demo_tool, "--count", "0"])
+    assert code == 1 and out["status"] == "error"
+    assert out["error"]["code"] == "invalid_input"
+    assert {i["path"] for i in out["error"]["details"]["issues"]} == {"/paths", "/count"}
+    assert "/paths" in err
+
+
+def test_usage_errors_exit_2(demo_tool: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        cli.main([demo_tool, "a.mov", "--count", "many"])
+    assert stop.value.code == 2
+    with pytest.raises(SystemExit) as stop:
+        cli.main([demo_tool, "a.mov", "--json", "{not json"])
+    assert stop.value.code == 2
+    capsys.readouterr()
+
+
+def test_tool_help_describes_flags(demo_tool: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        cli.main([demo_tool, "--help"])
+    assert stop.value.code == 0
+    text = capsys.readouterr().out
+    for flag in ("--paths", "--count", "--draft, --no-draft", "--json", "--compact", "--config"):
+        assert flag in text
+    assert "Echo the parsed input" in text
+
+
+def test_bad_config_is_reported_as_an_envelope(
+    demo_tool: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, _ = run(capsys, ["--config", str(tmp_path / "nope.toml"), demo_tool, "a.mov"])
+    assert code == 1 and out["error"]["code"] == "not_found"
+
+
+def test_unbuilt_table_tool_answers_unavailable(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = [name for name in reg.load_tools()]
+    if not missing:
+        pytest.skip("every tool of the table is built")
+    row = next(r for r in TOOL_TABLE if r.name == missing[0])
+    monkeypatch.chdir(tmp_path)
+    code, out, err = run(capsys, [row.cli])
+    assert code == 4 and out["status"] == "unavailable"
+    assert "not available in this build" in err
+
+
+def test_command_groups_without_modules_say_so(capsys: pytest.CaptureFixture[str]) -> None:
+    for group in ("mcp", "demo", "bench", "pack", "prices", "photo"):
+        if reg.list_commands(group) or not reg.load_commands(group):
+            continue
+        code, _, err = run(capsys, [group])
+        assert code == 4 and "not available in this build" in err
+
+
+# ---------------------------------------------------------------- schema, doctor, scan
+
+
+def test_schema_lists_prints_and_checks(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    code, out, _ = run(capsys, ["schema"])
+    assert code == 0 and "cutscene://schema/edl/1" in out and "tools" in out
+    code, out, _ = run(capsys, ["schema", "edl"])
+    assert code == 0 and out["$id"] == "cutscene://schema/edl/1"
+    code, out, _ = run(capsys, ["schema", "tools"])
+    assert len(out["tools"]) == len(TOOL_TABLE)
+    assert run(capsys, ["schema", "--check"])[0] == 0
+    assert run(capsys, ["schema", "--write", str(tmp_path / "s")])[0] == 0
+    assert run(capsys, ["schema", "--check", str(tmp_path / "s")])[0] == 0
+    (tmp_path / "s" / "edl-1.schema.json").write_text("{}", encoding="utf-8")
+    code, _, err = run(capsys, ["schema", "--check", str(tmp_path / "s")])
+    assert code == 1 and "edl-1.schema.json" in err
+    with pytest.raises(SystemExit):
+        cli.main(["schema", "nope"])
+    capsys.readouterr()
+
+
+def test_doctor_reports_as_json(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, _ = run(capsys, ["doctor", "--json"])
+    assert code in (0, 1)
+    assert out["version"] == __version__
+    names = [c["name"] for c in out["checks"]]
+    for wanted in ("python", "ffmpeg", "Pillow", "config", "output root", "cache", "tools"):
+        assert wanted in names
+    assert set(out["tools"]) == {row.name for row in TOOL_TABLE}
+    code, text, _ = run(capsys, ["doctor"])
+    assert "cutscene " in text and ("Ready." in text or "required item(s) missing" in text)
+
+
+def test_doctor_flags_for_unbuilt_modules(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    monkeypatch.chdir(tmp_path)
+    if importlib.util.find_spec("cutscene.bench.isolation") is None:
+        code, _, err = run(capsys, ["doctor", "--ping"])
+        assert code == 4 and "benchmark" in err
+    if importlib.util.find_spec("cutscene.core.transcribe") is None:
+        code, _, err = run(capsys, ["doctor", "--fetch-models"])
+        assert code == 4 and "speech recognition" in err
+
+
+def test_scan_command(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("nothing private here\n", encoding="utf-8")
+    code, out, _ = run(capsys, ["scan", str(tmp_path)])
+    assert code == 0 and "clean" in out
+    home = "/" + "Users" + "/someone/footage/a.mov"
+    (tmp_path / "b.txt").write_text(f"see {home}\n", encoding="utf-8")
+    code, out, _ = run(capsys, ["scan", str(tmp_path), "--json"])
+    assert code == 1
+    assert [(f["path"], f["rule"], f["line"]) for f in out["findings"]] == [
+        ("b.txt", "private_path", 1)
+    ]

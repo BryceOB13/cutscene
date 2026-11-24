@@ -1,0 +1,277 @@
+"""``cutscene scan``: keep private material out of the tracked files.
+
+The repository is public. This scan fails when a file that git tracks, or
+would track, holds any of the following:
+
+``private_path``
+    a path under a home folder or an external volume;
+``email``
+    an email address;
+``deny_term``
+    a word or phrase from the local deny list: the names of events, clients,
+    partners, brands, people and private task ids that must never appear in a
+    public file. The list is ``local/scan_terms.txt`` (one term per line,
+    ``#`` starts a comment), or the file ``CUTSCENE_SCAN_TERMS`` names. It is
+    private itself, so git ignores it; without it this rule is skipped and
+    the report says so;
+``pack_file``
+    a file under ``packs/`` outside the example pack. Real packs live in
+    ``local/packs/``;
+``large_file``
+    a file over 5 MB that the sample set's manifest
+    (``examples/media/manifest.json``) does not list.
+
+A line that ends with ``scan: allow`` is skipped by the first three rules; use
+it for a test that needs a sample of what the scan looks for. ``make check``
+runs the scan, and so does CI.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+
+from cutscene.schemas.base import Model
+
+__all__ = [
+    "ENV_TERMS",
+    "MAX_FILE_BYTES",
+    "Finding",
+    "ScanReport",
+    "format_report",
+    "load_terms",
+    "scan_text",
+    "scan_tree",
+    "tracked_files",
+]
+
+ENV_TERMS = "CUTSCENE_SCAN_TERMS"
+MAX_FILE_BYTES = 5 * 1024 * 1024
+"""Largest tracked file allowed outside the sample set's manifest."""
+
+_TEXT_LIMIT = 2 * 1024 * 1024
+_ALLOW = "scan: allow"
+_GENERATED = frozenset({"uv.lock", "package-lock.json"})
+_PUBLIC_PACKS = ("packs/example-studio/", "packs/README.md", "packs/.gitkeep")
+
+_PRIVATE_PATH = re.compile(
+    r"(?:/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]|/home/[a-z_][a-z0-9_-]*/|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+)"
+)
+_EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+/-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
+)
+
+Rule = Literal["private_path", "email", "deny_term", "pack_file", "large_file"]
+
+
+class Finding(Model):
+    """One thing the scan found."""
+
+    path: str = Field(description="The file, relative to the repository folder.")
+    line: int | None = Field(default=None, description="Line number, from 1, for a text finding.")
+    rule: Rule = Field(description="Which rule matched.")
+    detail: str = Field(description="What matched, shortened.")
+
+
+class ScanReport(Model):
+    """The result of scanning one repository folder."""
+
+    ok: bool = Field(description="True when nothing was found.")
+    files: int = Field(description="Files examined.")
+    terms: int = Field(
+        description="Terms in the deny list. 0 means the deny_term rule did not run."
+    )
+    source: Literal["git", "walk"] = Field(
+        description="How the file list was made: from git, or by walking the folder with .gitignore applied."
+    )
+    findings: list[Finding] = Field(default_factory=list, description="Everything found.")
+
+
+def _gitignore(root: Path) -> tuple[set[str], list[str]]:
+    """Folder names and file patterns from the top-level ``.gitignore``. Enough for a walk when git is absent."""
+    folders = {".git"}
+    patterns: list[str] = []
+    path = root / ".gitignore"
+    if path.is_file():
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith("!"):
+                continue
+            if line.endswith("/"):
+                folders.add(line.strip("/"))
+            else:
+                patterns.append(line.lstrip("/"))
+    return folders, patterns
+
+
+def tracked_files(root: Path) -> tuple[list[Path], Literal["git", "walk"]]:
+    """The files a commit of everything would hold, relative to ``root``, sorted.
+
+    Inside a git work tree this is what git tracks plus what it would add
+    (untracked and not ignored). Elsewhere the folder is walked and the
+    top-level ``.gitignore`` is applied.
+    """
+    root = root.resolve()
+    if (root / ".git").exists():
+        try:
+            listed = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "ls-files",
+                    "-z",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                ],
+                capture_output=True,
+                check=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError):
+            listed = None
+        if listed is not None:
+            names = [n for n in listed.stdout.decode("utf-8", errors="replace").split("\0") if n]
+            files = sorted(Path(n) for n in names if (root / n).is_file())
+            return files, "git"
+    folders, patterns = _gitignore(root)
+    found: list[Path] = []
+    for current, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if not any(fnmatch.fnmatch(d, pattern) for pattern in folders)
+        )
+        for name in filenames:
+            if any(fnmatch.fnmatch(name, pattern) for pattern in patterns):
+                continue
+            found.append((Path(current) / name).relative_to(root))
+    return sorted(found), "walk"
+
+
+def load_terms(root: Path) -> list[str]:
+    """The deny list for a repository folder, lowercased. Empty when there is no list."""
+    override = os.environ.get(ENV_TERMS, "").strip()
+    path = Path(override).expanduser() if override else root / "local" / "scan_terms.txt"
+    if not path.is_file():
+        return []
+    terms = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip().lower()
+        if len(line) >= 3:
+            terms.append(line)
+    return sorted(set(terms))
+
+
+def _term_pattern(terms: list[str]) -> re.Pattern[str] | None:
+    if not terms:
+        return None
+    body = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{body})(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _clip(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def scan_text(path: str, text: str, terms: list[str] | None = None) -> list[Finding]:
+    """Findings of the three text rules in one file's text."""
+    pattern = _term_pattern(terms or [])
+    out: list[Finding] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if line.rstrip().endswith(_ALLOW):
+            continue
+        m = _PRIVATE_PATH.search(line)
+        if m:
+            out.append(
+                Finding(path=path, line=number, rule="private_path", detail=_clip(m.group(0)))
+            )
+        m = _EMAIL.search(line)
+        if m:
+            out.append(Finding(path=path, line=number, rule="email", detail=_clip(m.group(0))))
+        if pattern is not None:
+            m = pattern.search(line)
+            if m:
+                out.append(
+                    Finding(path=path, line=number, rule="deny_term", detail=_clip(m.group(0)))
+                )
+    return out
+
+
+def _sample_manifest(root: Path) -> set[str]:
+    """Paths the sample set's manifest lists, relative to the repository folder."""
+    manifest = root / "examples" / "media" / "manifest.json"
+    if not manifest.is_file():
+        return set()
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    listed = set()
+    for entry in data.get("files", []) if isinstance(data, dict) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            listed.add("examples/media/" + entry["path"].lstrip("./"))
+    return listed
+
+
+def scan_tree(root: Path) -> ScanReport:
+    """Scan a repository folder. Never raises for a file it cannot read; such a file is reported as a finding only when a rule matches its name or size."""
+    root = root.resolve()
+    files, source = tracked_files(root)
+    terms = load_terms(root)
+    listed = _sample_manifest(root)
+    findings: list[Finding] = []
+    for rel in files:
+        name = rel.as_posix()
+        full = root / rel
+        try:
+            size = full.stat().st_size
+        except OSError:
+            continue
+        if size > MAX_FILE_BYTES and name not in listed:
+            findings.append(
+                Finding(
+                    path=name,
+                    rule="large_file",
+                    detail=f"{size / 1024 / 1024:.1f} MB; the limit is 5 MB outside examples/media/manifest.json",
+                )
+            )
+        if name.startswith("packs/") and not name.startswith(_PUBLIC_PACKS):
+            findings.append(
+                Finding(path=name, rule="pack_file", detail="only packs/example-studio is public")
+            )
+        if rel.name in _GENERATED or size > _TEXT_LIMIT:
+            continue
+        try:
+            raw = full.read_bytes()
+        except OSError:
+            continue
+        if b"\0" in raw[:8192]:
+            continue
+        findings.extend(scan_text(name, raw.decode("utf-8", errors="replace"), terms))
+    return ScanReport(
+        ok=not findings, files=len(files), terms=len(terms), source=source, findings=findings
+    )
+
+
+def format_report(report: ScanReport) -> str:
+    """The report as text for a terminal."""
+    lines = []
+    for f in report.findings:
+        where = f"{f.path}:{f.line}" if f.line is not None else f.path
+        lines.append(f"{where}: {f.rule}: {f.detail}")
+    how = "listed by git" if report.source == "git" else "found by walking the folder"
+    deny = (
+        f"{report.terms} deny-list term(s)"
+        if report.terms
+        else "no deny list (local/scan_terms.txt), so names were not checked"
+    )
+    verdict = "clean" if report.ok else f"{len(report.findings)} finding(s)"
+    lines.append(f"scan: {verdict} in {report.files} file(s) {how}; {deny}")
+    return "\n".join(lines) + "\n"
