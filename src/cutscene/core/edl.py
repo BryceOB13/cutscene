@@ -1382,9 +1382,13 @@ def load_edl(ref: str | Mapping[str, Any] | Edl, config: Config | None = None) -
     if isinstance(ref, str):
         from pathlib import Path
 
-        path = config.resolve_read(ref, kind="file") if config is not None else Path(ref)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            text = (
+                config.read_text(ref)
+                if config is not None
+                else Path(ref).read_text(encoding="utf-8")
+            )
+            data = json.loads(text)
         except OSError as exc:
             raise InvalidInput(f"cannot read the edit list {ref}: {exc.strerror or exc}") from None
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:

@@ -32,14 +32,13 @@ import json
 import logging
 import sys
 import types
-from collections.abc import Sequence
-from pathlib import Path
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic.fields import FieldInfo
 
 from cutscene import __version__
-from cutscene.config import data_dir, load_config
+from cutscene.config import Config, data_dir, load_config
 from cutscene.errors import CutsceneError
 from cutscene.tools.registry import (
     EXIT_CODES,
@@ -111,17 +110,38 @@ def _flag_kind(annotation: Any) -> tuple[str, Any]:
     return "json", None
 
 
+class _AtFile(str):
+    """An ``@FILE`` flag value, read once the configuration is known (through its read roots)."""
+
+
+def _read_at_file(path: str, config: Config | None) -> str:
+    """The text of an ``@FILE`` argument. The file must be inside the configuration's read roots."""
+    try:
+        active = config if config is not None else load_config()
+        return active.read_text(path)
+    except CutsceneError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{exc.message}" + (f"; fix: {exc.fix}" if exc.fix else "")
+        ) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise argparse.ArgumentTypeError(f"cannot read {path}: {exc}") from None
+
+
+def _load_at(value: Any, config: Config | None) -> Any:
+    """Replace an ``@FILE`` marker with the JSON it names; any other value is returned as is."""
+    if not isinstance(value, _AtFile):
+        return value
+    text = _read_at_file(str(value), config)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise argparse.ArgumentTypeError(f"{value} is not valid JSON: {exc}") from None
+
+
 def _json_or_text(text: str) -> Any:
-    """A flag value for a structured field: ``@file`` reads JSON from a file, JSON text is parsed, anything else is a string."""
+    """A flag value for a structured field: ``@file`` names a JSON file (read later, inside the read roots), JSON text is parsed, anything else is a string."""
     if text.startswith("@"):
-        try:
-            return json.loads(Path(text[1:]).expanduser().read_text(encoding="utf-8"))
-        except OSError as exc:
-            raise argparse.ArgumentTypeError(
-                f"cannot read {text[1:]}: {exc.strerror or exc}"
-            ) from None
-        except json.JSONDecodeError as exc:
-            raise argparse.ArgumentTypeError(f"{text[1:]} is not valid JSON: {exc}") from None
+        return _AtFile(text[1:])
     stripped = text.strip()
     if stripped[:1] in ("{", "["):
         try:
@@ -131,11 +151,11 @@ def _json_or_text(text: str) -> Any:
     return text
 
 
-def _dict_from_items(items: Sequence[str]) -> dict[str, Any]:
-    """``KEY=VALUE`` pairs and JSON objects merged into one dict. Values are parsed as JSON when they can be."""
+def _dict_from_items(items: Sequence[str], config: Config | None = None) -> dict[str, Any]:
+    """``KEY=VALUE`` pairs and JSON objects (inline or ``@FILE``) merged into one dict. Values are parsed as JSON when they can be."""
     out: dict[str, Any] = {}
     for item in items:
-        value = _json_or_text(item)
+        value = _load_at(_json_or_text(item), config)
         if isinstance(value, dict):
             out.update(value)
             continue
@@ -288,11 +308,14 @@ def build_tool_parser(spec: ToolSpec) -> argparse.ArgumentParser:
     return parser
 
 
-def _read_json_option(value: str) -> dict[str, Any]:
+def _read_json_option(value: str, config: Config | None = None) -> dict[str, Any]:
     if value == "-":
         text = sys.stdin.read()
     elif value.startswith("@"):
-        text = Path(value[1:]).expanduser().read_text(encoding="utf-8")
+        try:
+            text = _read_at_file(value[1:], config)
+        except argparse.ArgumentTypeError as exc:
+            raise ValueError(str(exc)) from None
     else:
         text = value
     data = json.loads(text)
@@ -302,13 +325,20 @@ def _read_json_option(value: str) -> dict[str, Any]:
 
 
 def payload_from_args(
-    spec: ToolSpec, parser: argparse.ArgumentParser, ns: argparse.Namespace
+    spec: ToolSpec,
+    parser: argparse.ArgumentParser,
+    ns: argparse.Namespace,
+    config: Config | None = None,
 ) -> dict[str, Any]:
-    """Build a tool's payload from parsed arguments: ``--json`` first, then positionals, then flags."""
+    """Build a tool's payload from parsed arguments: ``--json`` first, then positionals, then flags.
+
+    An ``@FILE`` value is read through ``config`` (loaded when not given), so
+    the file must be inside its read roots.
+    """
     payload: dict[str, Any] = {}
     if ns._json is not None:
         try:
-            payload = _read_json_option(ns._json)
+            payload = _read_json_option(ns._json, config)
         except (OSError, ValueError) as exc:
             parser.error(f"--json: {exc}")
     fields = spec.input.model_fields
@@ -331,7 +361,7 @@ def payload_from_args(
                 parser.error(f"{name}: {exc}")
         else:
             try:
-                payload[key] = _json_or_text(extra.pop(0))
+                payload[key] = _load_at(_json_or_text(extra.pop(0)), config)
             except argparse.ArgumentTypeError as exc:
                 parser.error(f"{name}: {exc}")
     if extra:
@@ -343,11 +373,16 @@ def payload_from_args(
         kind, _ = _flag_kind(info.annotation)
         if kind == "dict":
             try:
-                value = _dict_from_items(value)
+                value = _dict_from_items(value, config)
             except argparse.ArgumentTypeError as exc:
                 parser.error(f"--{name.replace('_', '-')}: {exc}")
         elif kind == "tuple":
             value = list(value)
+        elif kind == "json":
+            try:
+                value = _load_at(value, config)
+            except argparse.ArgumentTypeError as exc:
+                parser.error(f"--{name.replace('_', '-')}: {exc}")
         payload[_field_key(name, info)] = value
     for _flag, field, key, value, _help in _SHORTHANDS.get(spec.name, ()):
         if getattr(ns, f"s_{field}_{key}", False):
@@ -468,14 +503,15 @@ def _run_tool(
 ) -> int:
     parser = build_tool_parser(spec)
     ns = parser.parse_args(argv)
-    payload = payload_from_args(spec, parser, ns)
     quiet = quiet or bool(ns._quiet)
     ctx: ToolContext | None = None
+    payload: dict[str, Any] = {}
     try:
         ctx = _context(ns._config or config_path, verbose)
     except CutsceneError as exc:
         envelope = envelope_for_exception(exc)
     else:
+        payload = payload_from_args(spec, parser, ns, ctx.config)
         envelope = call_tool(spec.name, payload, ctx)
     _print_envelope(envelope, compact=bool(ns._compact), full=bool(ns._full))
     if not quiet:
@@ -530,7 +566,7 @@ def _run_doctor(argv: list[str], *, config_path: str | None, verbose: bool) -> i
     return 0 if report.ok else 1
 
 
-def _run_scan(argv: list[str]) -> int:
+def _run_scan(argv: list[str], *, config_path: str | None) -> int:
     from cutscene import scan
 
     parser = argparse.ArgumentParser(
@@ -542,7 +578,8 @@ def _run_scan(argv: list[str]) -> int:
     )
     parser.add_argument("--json", action="store_true", help="Print the findings as JSON.")
     ns = parser.parse_args(argv)
-    report = scan.scan_tree(Path(ns.root))
+    root = load_config(config_path).resolve_read(ns.root, kind="dir")
+    report = scan.scan_tree(root)
     if ns.json:
         sys.stdout.write(report.to_json(exclude_none=False))
     else:
@@ -550,7 +587,7 @@ def _run_scan(argv: list[str]) -> int:
     return 0 if report.ok else 1
 
 
-def _run_schema(argv: list[str]) -> int:
+def _run_schema(argv: list[str], *, config_path: str | None) -> int:
     from cutscene.schemas import catalog
 
     parser = argparse.ArgumentParser(
@@ -562,10 +599,9 @@ def _run_schema(argv: list[str]) -> int:
     parser.add_argument("name", nargs="?", help="The schema to print. Omitted: list the names.")
     parser.add_argument(
         "--write",
-        nargs="?",
-        const="",
         metavar="DIR",
-        help="Write every schema file into DIR (default: the schema folder of this checkout).",
+        help="Write every schema file into DIR, a folder inside the output root "
+        "(make schema regenerates the checkout's own schema folder).",
     )
     parser.add_argument(
         "--check",
@@ -576,12 +612,20 @@ def _run_schema(argv: list[str]) -> int:
     )
     ns = parser.parse_args(argv)
     if ns.write is not None:
-        folder = Path(ns.write).expanduser() if ns.write else data_dir("schema")
-        for path in catalog.write_all(folder):
-            sys.stdout.write(f"wrote {path}\n")
+        config = load_config(config_path)
+        target = config.make_dirs(ns.write)
+        for file, text in catalog.documents().items():
+            written = config.write_text(target / file, text)
+            sys.stdout.write(f"wrote {config.display_path(written)}\n")
         return 0
     if ns.check is not None:
-        folder = Path(ns.check).expanduser() if ns.check else data_dir("schema")
+        # The checkout's own schema folder is cutscene's data, read with data_dir;
+        # any other folder must be inside the read roots.
+        folder = (
+            load_config(config_path).resolve_read(ns.check, kind="dir")
+            if ns.check
+            else data_dir("schema")
+        )
         problems = catalog.check_all(folder)
         for line in problems:
             sys.stderr.write(line + "\n")
@@ -632,6 +676,22 @@ def _run_group(group: str, argv: list[str], *, config_path: str | None, verbose:
     except CutsceneError as exc:
         sys.stderr.write(
             f"cutscene {spec.name}: {exc.message}\n" + (f"fix: {exc.fix}\n" if exc.fix else "")
+        )
+        return EXIT_CODES[exc.status]
+
+
+def _run_builtin(
+    name: str,
+    run: Callable[..., int],
+    argv: list[str],
+    config_path: str | None,
+) -> int:
+    """Run ``schema`` or ``scan``; a refused path or a bad config prints its message and fix."""
+    try:
+        return run(argv, config_path=config_path)
+    except CutsceneError as exc:
+        sys.stderr.write(
+            f"cutscene {name}: {exc.message}\n" + (f"fix: {exc.fix}\n" if exc.fix else "")
         )
         return EXIT_CODES[exc.status]
 
@@ -697,9 +757,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if name == "doctor":
             return _run_doctor(rest, config_path=config_path, verbose=verbose)
         if name == "schema":
-            return _run_schema(rest)
+            return _run_builtin("schema", _run_schema, rest, config_path)
         if name == "scan":
-            return _run_scan(rest)
+            return _run_builtin("scan", _run_scan, rest, config_path)
         if name in COMMAND_MODULES:
             return _run_group(name, rest, config_path=config_path, verbose=verbose)
         try:

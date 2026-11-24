@@ -76,8 +76,10 @@ fmt:
 	$(RUN) ruff format .
 	$(RUN) ruff check --fix .
 
+# The checkout's own schema folder is not under any output root, so this calls
+# the catalog directly; "cutscene schema --write DIR" writes inside the roots.
 schema:
-	$(RUN) cutscene schema --write
+	$(RUN) python -c "from cutscene.config import data_dir; from cutscene.schemas import catalog; print(len(catalog.write_all(data_dir('schema'))), 'schema files written')"
 
 demo:
 	$(RUN) cutscene demo

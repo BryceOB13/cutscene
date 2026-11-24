@@ -1,7 +1,8 @@
 """The published JSON Schemas: which models they come from and the files under ``schema/``.
 
-``cutscene schema`` prints these, ``cutscene schema --write`` regenerates the
-files and ``cutscene schema --check`` (run by the tests) fails when a file on
+``cutscene schema`` prints these, ``make schema`` regenerates the files (and
+``cutscene schema --write DIR`` writes a copy into a folder under the output
+root), and ``cutscene schema --check`` (run by the tests) fails when a file on
 disk differs from what the models generate.
 """
 
@@ -186,13 +187,23 @@ def _files() -> dict[str, str]:
     return out
 
 
+def documents() -> dict[str, str]:
+    """Every schema file's name and the text the models generate for it."""
+    return {file: dumps(build(name)) for file, name in _files().items()}
+
+
 def write_all(folder: Path) -> list[Path]:
-    """Write every schema file into ``folder``. Returns the paths written."""
+    """Write every schema file into ``folder``, a maintainer's own checkout (``make schema``). Returns the paths written.
+
+    This is not a tool path: it takes no configuration and is called only by
+    the Makefile. ``cutscene schema --write DIR`` writes through the
+    configuration's write roots instead.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     written = []
-    for file, name in _files().items():
+    for file, text in documents().items():
         path = folder / file
-        path.write_text(dumps(build(name)), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         written.append(path)
     return written
 
@@ -203,7 +214,7 @@ def check_all(folder: Path) -> list[str]:
     for file, name in _files().items():
         path = folder / file
         if not path.is_file():
-            problems.append(f"{file}: missing; run cutscene schema --write")
+            problems.append(f"{file}: missing; run make schema")
         elif path.read_text(encoding="utf-8") != dumps(build(name)):
-            problems.append(f"{file}: differs from the {name} models; run cutscene schema --write")
+            problems.append(f"{file}: differs from the {name} models; run make schema")
     return problems

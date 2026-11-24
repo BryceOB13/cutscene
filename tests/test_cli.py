@@ -262,7 +262,11 @@ def test_command_groups_without_modules_say_so(capsys: pytest.CaptureFixture[str
 # ---------------------------------------------------------------- schema, doctor, scan
 
 
-def test_schema_lists_prints_and_checks(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+def test_schema_lists_prints_and_checks(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CUTSCENE_CONFIG", raising=False)
     code, out, _ = run(capsys, ["schema"])
     assert code == 0 and "cutscene://schema/edl/1" in out and "tools" in out
     code, out, _ = run(capsys, ["schema", "edl"])
@@ -270,11 +274,15 @@ def test_schema_lists_prints_and_checks(capsys: pytest.CaptureFixture[str], tmp_
     code, out, _ = run(capsys, ["schema", "tools"])
     assert len(out["tools"]) == len(TOOL_TABLE)
     assert run(capsys, ["schema", "--check"])[0] == 0
-    assert run(capsys, ["schema", "--write", str(tmp_path / "s")])[0] == 0
-    assert run(capsys, ["schema", "--check", str(tmp_path / "s")])[0] == 0
-    (tmp_path / "s" / "edl-1.schema.json").write_text("{}", encoding="utf-8")
-    code, _, err = run(capsys, ["schema", "--check", str(tmp_path / "s")])
+    assert run(capsys, ["schema", "--write", "out/s"])[0] == 0
+    assert run(capsys, ["schema", "--check", "out/s"])[0] == 0
+    (tmp_path / "out" / "s" / "edl-1.schema.json").write_text("{}", encoding="utf-8")
+    code, _, err = run(capsys, ["schema", "--check", "out/s"])
     assert code == 1 and "edl-1.schema.json" in err
+    # Writing outside the output root is refused (exit 3) and creates nothing.
+    code, _, err = run(capsys, ["schema", "--write", str(tmp_path.parent / "elsewhere_s")])
+    assert code == 3 and "outside the writable output root" in err
+    assert not (tmp_path.parent / "elsewhere_s").exists()
     with pytest.raises(SystemExit):
         cli.main(["schema", "nope"])
     capsys.readouterr()
@@ -309,7 +317,11 @@ def test_doctor_flags_for_unbuilt_modules(
         assert code == 4 and "speech recognition" in err
 
 
-def test_scan_command(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+def test_scan_command(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CUTSCENE_CONFIG", raising=False)
     (tmp_path / "a.txt").write_text("nothing private here\n", encoding="utf-8")
     code, out, _ = run(capsys, ["scan", str(tmp_path)])
     assert code == 0 and "clean" in out

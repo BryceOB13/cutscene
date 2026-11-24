@@ -475,10 +475,14 @@ def find_task(task_id: str, tasks_dir: str | os.PathLike[str] | None = None) -> 
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
+    return _parse_toml(path.read_bytes(), path.name)
+
+
+def _parse_toml(raw: bytes, name: str) -> dict[str, Any]:
     try:
-        data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+        data: dict[str, Any] = tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise InvalidInput(f"{path.name} is not valid TOML: {exc}") from None
+        raise InvalidInput(f"{name} is not valid TOML: {exc}") from None
     return data
 
 
@@ -540,13 +544,14 @@ def load_spec(ref: str | dict[str, Any], config: Config | None = None) -> Spec:
         path = config.resolve_read(ref, kind="file") if config is not None else Path(ref)
         if not path.is_file():
             raise NotFound(f"spec file {ref} does not exist", details={"path": ref})
+        raw = config.read_bytes(path) if config is not None else path.read_bytes()
         if path.suffix.lower() == ".json":
             try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
+                loaded = json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeDecodeError) as exc:
                 raise InvalidInput(f"spec file {ref} is not valid JSON: {exc}") from None
         else:
-            loaded = _read_toml(path)
+            loaded = _parse_toml(raw, path.name)
             if isinstance(loaded.get("spec"), dict):
                 loaded = loaded["spec"]
         if not isinstance(loaded, dict):

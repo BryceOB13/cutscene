@@ -32,6 +32,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from typing import Literal
@@ -140,7 +141,7 @@ def tracked_files(root: Path) -> tuple[list[Path], Literal["git", "walk"]]:
             listed = None
         if listed is not None:
             names = [n for n in listed.stdout.decode("utf-8", errors="replace").split("\0") if n]
-            files = sorted(Path(n) for n in names if (root / n).is_file())
+            files = sorted(Path(n) for n in names if os.path.lexists(root / n))
             return files, "git"
     folders, patterns = _gitignore(root)
     found: list[Path] = []
@@ -231,9 +232,20 @@ def scan_tree(root: Path) -> ScanReport:
         name = rel.as_posix()
         full = root / rel
         try:
-            size = full.stat().st_size
+            st = full.lstat()
         except OSError:
             continue
+        if stat.S_ISLNK(st.st_mode):
+            # A link is checked by the text it stores (git keeps that text), never followed.
+            try:
+                target = os.readlink(full)
+            except OSError:
+                continue
+            findings.extend(scan_text(name, target, terms))
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        size = st.st_size
         if size > MAX_FILE_BYTES and name not in listed:
             findings.append(
                 Finding(
@@ -249,9 +261,13 @@ def scan_tree(root: Path) -> ScanReport:
         if rel.name in _GENERATED or size > _TEXT_LIMIT:
             continue
         try:
-            raw = full.read_bytes()
+            fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             continue
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                continue
+            raw = handle.read(_TEXT_LIMIT + 1)
         if b"\0" in raw[:8192]:
             continue
         findings.extend(scan_text(name, raw.decode("utf-8", errors="replace"), terms))

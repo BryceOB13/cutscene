@@ -53,6 +53,7 @@ from typing import Any, Generic, TypeVar, cast
 
 from pydantic import BaseModel, Field, ValidationError
 
+from cutscene import safefs
 from cutscene.config import Config, default_config
 from cutscene.errors import (
     STATUSES,
@@ -762,11 +763,15 @@ def _log_call(ctx: ToolContext, name: str, envelope: Envelope, images: Sequence[
             line["text_tokens"] = result[key]
             break
     try:
+        # The call log is operator configuration (CUTSCENE_CALL_LOG), not a tool path; its
+        # folders may be links the operator chose, but the file itself is never followed.
         ctx.call_log.parent.mkdir(parents=True, exist_ok=True)
-        with ctx.call_log.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n")
-    except OSError as exc:
-        ctx.logger.warning("could not write the call log %s: %s", ctx.call_log, exc.strerror or exc)
+        with safefs.open_append(ctx.call_log, walk=False) as handle:
+            text = json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n"
+            handle.write(text.encode("utf-8"))
+    except (OSError, CutsceneError) as exc:
+        reason = exc.message if isinstance(exc, CutsceneError) else (exc.strerror or str(exc))
+        ctx.logger.warning("could not write the call log %s: %s", ctx.call_log, reason)
 
 
 def _error_info(exc: CutsceneError) -> ErrorInfo:

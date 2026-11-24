@@ -18,13 +18,17 @@ import json
 import os
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, ValidationError, model_validator
 
-from cutscene.errors import InvalidInput
+from cutscene import safefs
+from cutscene.errors import InvalidInput, NotFound
 from cutscene.schemas.base import JsonObject, Model, Sha256, unit
 from cutscene.schemas.cost import DEFAULT_PROFILE, Profile, TokenCounts
+
+if TYPE_CHECKING:
+    from cutscene.config import Config
 
 __all__ = [
     "CheckOutcome",
@@ -608,30 +612,39 @@ class RunRecord(Model):
         return self.outcome == "finished" and self.scored and self.hard_ok is True
 
 
-def read_ledger(path: str | os.PathLike[str]) -> list[RunRecord]:
+def read_ledger(path: str | os.PathLike[str], *, config: Config | None = None) -> list[RunRecord]:
     """Read a ledger: one results/1 record per line, blank lines skipped.
 
     A missing file is an empty ledger. A line that is not a valid record
     raises :class:`cutscene.errors.InvalidInput` naming the line number, so a
-    damaged ledger is never read as a shorter one.
+    damaged ledger is never read as a shorter one. With ``config`` the file
+    must be inside its read roots and is opened without following links;
+    pass one for any ledger path a caller supplied or a glob found.
     """
     file = Path(os.fspath(path))
-    if not file.is_file():
-        return []
+    if config is not None:
+        try:
+            raw = config.read_bytes(file)
+        except NotFound:
+            return []
+        lines = raw.decode("utf-8").split("\n")
+    else:
+        if not file.is_file():
+            return []
+        lines = file.read_text(encoding="utf-8").split("\n")
     records: list[RunRecord] = []
-    with file.open(encoding="utf-8") as handle:
-        for number, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            try:
-                records.append(RunRecord.model_validate_json(line))
-            except ValidationError as exc:
-                first = exc.errors()[0]
-                where = ".".join(str(part) for part in first["loc"]) or "(top level)"
-                raise InvalidInput(
-                    f"{file.name} line {number} is not a results/1 record: {where}: {first['msg']}",
-                    details={"line": number},
-                ) from None
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            records.append(RunRecord.model_validate_json(line))
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            where = ".".join(str(part) for part in first["loc"]) or "(top level)"
+            raise InvalidInput(
+                f"{file.name} line {number} is not a results/1 record: {where}: {first['msg']}",
+                details={"line": number},
+            ) from None
     return records
 
 
@@ -639,20 +652,41 @@ def _line(record: RunRecord) -> str:
     return json.dumps(record.to_json_dict(), separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
-def append_ledger(path: str | os.PathLike[str], record: RunRecord) -> None:
-    """Append one record to a ledger as one line, creating the file and its folder when needed."""
+def append_ledger(
+    path: str | os.PathLike[str], record: RunRecord, *, config: Config | None = None
+) -> None:
+    """Append one record to a ledger as one line, creating the file and its folder when needed.
+
+    With ``config`` the ledger must be inside its write roots, and neither its
+    folders nor the file may be links. Without one (an operator's own ledger
+    path) the file itself is still never opened through a link.
+    """
     file = Path(os.fspath(path))
+    data = _line(record).encode("utf-8")
+    if config is not None:
+        with config.open_append(file) as handle:
+            handle.write(data)
+        return
     file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("a", encoding="utf-8") as handle:
-        handle.write(_line(record))
+    with safefs.open_append(file, walk=False) as handle:
+        handle.write(data)
 
 
-def write_ledger(path: str | os.PathLike[str], records: Iterable[RunRecord]) -> None:
-    """Replace a ledger with the given records. The file is written beside the target and renamed over it."""
+def write_ledger(
+    path: str | os.PathLike[str], records: Iterable[RunRecord], *, config: Config | None = None
+) -> None:
+    """Replace a ledger with the given records, by a fresh temporary file renamed over it.
+
+    With ``config`` the ledger must be inside its write roots (see
+    :meth:`cutscene.config.Config.open_write`). Without one the temporary file
+    still gets an unguessable name, created with ``O_EXCL``.
+    """
     file = Path(os.fspath(path))
+    data = "".join(_line(record) for record in records).encode("utf-8")
+    if config is not None:
+        config.write_bytes(file, data)
+        return
     file.parent.mkdir(parents=True, exist_ok=True)
-    scratch = file.with_name(file.name + ".tmp")
-    with scratch.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(_line(record))
-    os.replace(scratch, file)
+    real = Path(os.path.realpath(file.parent)) / file.name
+    with safefs.open_write(real, overwrite=True) as handle:
+        handle.write(data)

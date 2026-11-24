@@ -39,7 +39,8 @@ message names the flag to add.
 
 Path policy. Every path a tool receives goes through :meth:`Config.resolve_read`
 or :meth:`Config.resolve_write`. Both expand ``~``, resolve symlinks and ``..``
-first and then test the real path against the roots, so a link inside a root
+first, take the spelling the file system stores (case and Unicode form on
+macOS), and then test the real path against the roots, so a link inside a root
 that points outside it is refused. Reads are allowed inside the footage roots,
 the pack folders, the output root and the cache folder. Writes are allowed
 inside the output root and the cache folder only. A path outside the roots
@@ -47,20 +48,43 @@ raises :class:`cutscene.errors.PathRefused`. cutscene's own data folders
 (schemas, prices, tasks, examples) are not read roots: modules that need them
 call :func:`data_dir`, and a caller-supplied path never reaches a task's
 reference solution.
+
+Each root's real path is pinned when the configuration is built. A root that
+is later replaced by a link (an output folder, or a ``.cache`` folder planted
+before first use) no longer matches its pin, so every path under it is
+refused. The default cache, ``<output>/.cache``, is pinned as a plain folder
+inside the output root and must never be a link.
+
+Resolution answers where a path leads at the moment it is asked. Opening the
+file is a second step, and a link swapped in between could redirect it. The
+``Config`` file methods close that gap: :meth:`Config.read_bytes`,
+:meth:`Config.open_read`, :meth:`Config.write_bytes`, :meth:`Config.write_text`,
+:meth:`Config.open_write`, :meth:`Config.staged_output`,
+:meth:`Config.make_dirs`, :meth:`Config.work_dir`, :meth:`Config.remove`,
+:meth:`Config.remove_tree`, :meth:`Config.write_manifest` and
+:meth:`Config.clear_written` resolve the path and then reach it through
+:mod:`cutscene.safefs`, which never follows a link and writes by renaming a
+fresh temporary file. A path that must go to another program by name (ffmpeg)
+goes through :meth:`Config.recheck` immediately before the call. A run deletes
+only files it created, recorded in a :class:`cutscene.safefs.WriteLog`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
+from cutscene import safefs
 from cutscene.errors import InvalidInput, NotFound, PathRefused
+from cutscene.safefs import ClearResult, WriteLog, short_path
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -73,7 +97,10 @@ __all__ = [
     "DATA_NAMES",
     "ENV_CACHE_DIR",
     "ENV_CONFIG",
+    "ROOTS_LISTED",
+    "ClearResult",
     "Config",
+    "WriteLog",
     "cache_key",
     "data_dir",
     "default_config",
@@ -91,6 +118,12 @@ DATA_NAMES: tuple[str, ...] = ("schema", "prices", "packs", "tasks", "examples")
 
 CACHE_KEY_LENGTH = 16
 """Hex characters in a cache key. Short on purpose: cache paths appear in tool results, and a 32-character hex name costs an agent about twice the tokens of a 16-character one."""
+
+ROOTS_LISTED = 20
+"""Roots named in a refusal's details; the rest are counted (``LINE_LIMIT`` of section 2)."""
+
+PATH_SHOWN = 160
+"""Characters of a caller's path shown in an error message; longer paths are cut in the middle."""
 
 PathLike = str | os.PathLike[str]
 
@@ -168,18 +201,39 @@ def _absolute(path: PathLike, base: Path) -> Path:
 
 
 def _real(path: Path) -> Path:
-    """Resolve symlinks. Components that do not exist yet are kept as written."""
+    """Resolve symlinks and take the stored spelling. Components that do not exist yet are kept as written."""
     try:
-        return path.resolve(strict=False)
-    except (OSError, RuntimeError) as exc:  # a symlink loop raises RuntimeError before 3.13
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
         raise PathRefused(
-            f"{path} cannot be resolved: {exc}", fix="remove the symlink loop"
+            f"{short_path(path, PATH_SHOWN)} cannot be resolved: it passes through a symlink loop",
+            fix="remove the symlink loop",
+            details={"path": short_path(path, PATH_SHOWN)},
         ) from None
+    return safefs.canonical(resolved)
 
 
-def _within(real: Path, root: Path) -> bool:
-    root_real = _real(root)
-    return real == root_real or root_real in real.parents
+_within = safefs.inside
+
+
+@dataclass(frozen=True)
+class _Pins:
+    """The real paths of the roots, taken once when the configuration was built."""
+
+    key: tuple[Any, ...]
+    read: tuple[Path, ...]
+    write: tuple[Path, ...]
+    builtin_packs: Path
+
+
+def _real_or_same(path: Path) -> Path:
+    try:
+        return _real(path)
+    except PathRefused:
+        return path
+
+
+_pin = _real_or_same
 
 
 def user_cache_dir(env: Mapping[str, str] | None = None) -> Path:
@@ -229,6 +283,11 @@ class Config(BaseModel):
     asr_engine: str | None = Field(default=None, description="Speech recognition engine to prefer.")
     asr_model: str | None = Field(default=None, description="Speech recognition model to prefer.")
 
+    _pins: _Pins | None = PrivateAttr(default=None)
+
+    def model_post_init(self, context: Any, /) -> None:
+        self._pinned()
+
     # ------------------------------------------------------------ roots
 
     def read_roots(self) -> tuple[Path, ...]:
@@ -251,12 +310,47 @@ class Config(BaseModel):
         builtin = data_dir("packs")
         return (*self.pack_dirs, builtin) if builtin not in self.pack_dirs else self.pack_dirs
 
+    def _cache_is_derived(self) -> bool:
+        return self.output_root is not None and self.cache_dir == self.output_root / ".cache"
+
+    def _pinned(self) -> _Pins:
+        """The roots' real paths as they were when this configuration was built.
+
+        A copy made with ``model_copy`` and new roots pins its own on first use.
+        The default cache (``<output>/.cache``) is pinned as a plain child of
+        the pinned output root, so a link planted there is never followed.
+        """
+        key = (self.footage_roots, self.pack_dirs, self.output_root, self.cache_dir)
+        pins = self._pins
+        if pins is not None and pins.key == key:
+            return pins
+        output_pin = _pin(self.output_root) if self.output_root is not None else None
+        if output_pin is not None and self._cache_is_derived():
+            cache_pin = output_pin / ".cache"
+        else:
+            cache_pin = _pin(self.cache_dir)
+        read: list[Path] = []
+        for root in self.read_roots():
+            if root == self.cache_dir:
+                pin = cache_pin
+            elif root == self.output_root and output_pin is not None:
+                pin = output_pin
+            else:
+                pin = _pin(root)
+            if pin not in read:
+                read.append(pin)
+        write = (cache_pin,) if output_pin is None else (output_pin, cache_pin)
+        pins = _Pins(key=key, read=tuple(read), write=write, builtin_packs=_pin(data_dir("packs")))
+        self._pins = pins
+        return pins
+
     def with_roots(self, footage_roots: Sequence[PathLike], output_root: PathLike | None) -> Config:
         """A copy with the roots replaced, as ``--root`` and ``--out`` do.
 
         Relative paths resolve against ``base_dir`` and ``~`` is expanded. The
         cache moves to ``<output_root>/.cache`` unless it was set outside the
-        old output root (by ``[cache] dir`` or ``CUTSCENE_CACHE_DIR``).
+        old output root (by ``[cache] dir`` or ``CUTSCENE_CACHE_DIR``). The new
+        roots are pinned here.
         """
         new_out = _absolute(output_root, self.base_dir) if output_root is not None else None
         default_cache = self.output_root / ".cache" if self.output_root else None
@@ -264,23 +358,49 @@ class Config(BaseModel):
             cache = new_out / ".cache" if new_out is not None else self.cache_dir
         else:
             cache = self.cache_dir
-        return self.model_copy(
+        copy = self.model_copy(
             update={
                 "footage_roots": tuple(_absolute(p, self.base_dir) for p in footage_roots),
                 "output_root": new_out,
                 "cache_dir": cache,
             }
         )
+        copy._pinned()
+        return copy
+
+    def _inside_any(self, real: Path, pins: Sequence[Path]) -> bool:
+        return self._rebased(real, pins) is not None
+
+    @staticmethod
+    def _rebased(real: Path, pins: Sequence[Path]) -> Path | None:
+        """``real`` with its root part spelled as the root's pin, or None when it is under no pin.
+
+        On a volume that ignores case, ``OUT/x`` is inside the root ``out``; the
+        result is ``out/x``, so a folder created for it takes the root's spelling.
+        """
+        for pin in pins:
+            if real == pin or pin in real.parents:
+                return real
+        for pin in pins:
+            if _within(real, pin):
+                return pin.joinpath(*real.parts[len(pin.parts) :])
+        return None
 
     def can_read(self, path: PathLike) -> bool:
         """True when ``path`` resolves inside a read root. Does not test existence."""
-        real = _real(_absolute(path, self.base_dir))
-        return any(_within(real, root) for root in self.read_roots())
+        try:
+            real = _real(_absolute(path, self.base_dir))
+        except (PathRefused, InvalidInput):
+            return False
+        return self._inside_any(real, self._pinned().read)
 
     def can_write(self, path: PathLike) -> bool:
         """True when ``path`` resolves inside the output root or the cache."""
-        real = _real(_absolute(path, self.base_dir))
-        return any(_within(real, root) for root in self.write_roots())
+        try:
+            real = _real(_absolute(path, self.base_dir))
+        except (PathRefused, InvalidInput):
+            return False
+        return self._inside_any(real, self._pinned().write)
 
     # ------------------------------------------------------------ resolution
 
@@ -290,46 +410,53 @@ class Config(BaseModel):
         *,
         must_exist: bool = True,
         kind: Literal["any", "file", "dir"] = "any",
+        builtin_packs: bool = False,
     ) -> Path:
         """Return the real path of a file or folder a tool may read.
 
-        Relative paths resolve against ``base_dir``. Symlinks are resolved
-        before the root test. Raises :class:`PathRefused` when the real path is
-        outside every read root, and :class:`NotFound` when ``must_exist`` is
-        true and nothing is there (or it is the wrong kind).
+        Relative paths resolve against ``base_dir``. Symlinks are resolved and
+        the stored spelling taken before the root test. Raises
+        :class:`PathRefused` when the real path is outside every read root, and
+        :class:`NotFound` when ``must_exist`` is true and nothing is there (or
+        it is the wrong kind). ``builtin_packs`` also allows the packs that
+        ship with cutscene (M10's pack lookup); no other data folder is ever
+        readable this way.
+
+        A hard link is not refused: it is the same file in two folders, and
+        only someone who could already read the file can make one.
         """
+        shown = short_path(path, PATH_SHOWN)
         real = _real(_absolute(path, self.base_dir))
-        if not any(_within(real, root) for root in self.read_roots()):
+        pins = self._pinned()
+        allowed = pins.read + ((pins.builtin_packs,) if builtin_packs else ())
+        rebased = self._rebased(real, allowed)
+        if rebased is None:
             if not self.footage_roots:
                 raise PathRefused(
-                    f"{os.fspath(path)} is refused: no footage root is configured",
+                    f"{shown} is refused: no footage root is configured",
                     code="no_roots",
                     fix="start the server with --root <folder> (repeatable) and --out <folder>, "
                     "or list folders under [roots] footage in cutscene.toml",
-                    details={"path": os.fspath(path), "roots": []},
+                    details={"path": shown, "roots": []},
                 )
+            roots = [self.display_path(r) for r in self.read_roots()]
+            details: dict[str, Any] = {"path": shown, "roots": roots[:ROOTS_LISTED]}
+            if len(roots) > ROOTS_LISTED:
+                details["roots_left_out"] = len(roots) - ROOTS_LISTED
             raise PathRefused(
-                f"{os.fspath(path)} resolves outside the allowed roots",
+                f"{shown} resolves outside the allowed roots",
                 fix="use a path inside a footage root, a pack folder or the output root, "
                 "or add the folder with --root or under [roots] footage in cutscene.toml",
-                details={
-                    "path": os.fspath(path),
-                    "roots": [self.display_path(r) for r in self.read_roots()],
-                },
+                details=details,
             )
+        real = rebased
         if must_exist:
-            if not real.exists():
-                raise NotFound(
-                    f"{os.fspath(path)} does not exist", details={"path": os.fspath(path)}
-                )
-            if kind == "file" and not real.is_file():
-                raise NotFound(
-                    f"{os.fspath(path)} is not a file", details={"path": os.fspath(path)}
-                )
-            if kind == "dir" and not real.is_dir():
-                raise NotFound(
-                    f"{os.fspath(path)} is not a folder", details={"path": os.fspath(path)}
-                )
+            if not os.path.exists(real):
+                raise NotFound(f"{shown} does not exist", details={"path": shown})
+            if kind == "file" and not os.path.isfile(real):
+                raise NotFound(f"{shown} is not a file", details={"path": shown})
+            if kind == "dir" and not os.path.isdir(real):
+                raise NotFound(f"{shown} is not a folder", details={"path": shown})
         return real
 
     def resolve_write(self, path: PathLike) -> Path:
@@ -340,25 +467,44 @@ class Config(BaseModel):
         the output root that points elsewhere is refused. Nothing is created.
         Raises :class:`PathRefused` outside the output root and the cache.
         """
-        real = _real(_absolute(path, self.base_dir))
-        if not any(_within(real, root) for root in self.write_roots()):
+        shown = short_path(path, PATH_SHOWN)
+        rebased = self._rebased(_real(_absolute(path, self.base_dir)), self._pinned().write)
+        if rebased is None:
             if self.output_root is None:
                 raise PathRefused(
-                    f"{os.fspath(path)} is refused: no output root is configured",
+                    f"{shown} is refused: no output root is configured",
                     code="no_output_root",
                     fix="start the server with --out <folder>, or set [roots] output in cutscene.toml",
-                    details={"path": os.fspath(path), "output_root": None},
+                    details={"path": shown, "output_root": None},
                 )
+            out = self.display_path(self.output_root)
             raise PathRefused(
-                f"{os.fspath(path)} is outside the writable output root",
-                fix=f"write under {self.display_path(self.output_root)}, "
+                f"{shown} is outside the writable output root",
+                fix=f"write under {short_path(out, PATH_SHOWN)}, "
                 "or set the output root with --out or [roots] output in cutscene.toml",
-                details={
-                    "path": os.fspath(path),
-                    "output_root": self.display_path(self.output_root),
-                },
+                details={"path": shown, "output_root": short_path(out, PATH_SHOWN)},
             )
-        return real
+        return rebased
+
+    def recheck(self, real: Path, *, write: bool = False) -> Path:
+        """Resolve ``real`` again and refuse if it no longer leads to itself.
+
+        Call this immediately before handing a path to another program by name
+        (ffmpeg, ffprobe, Chrome, node), which opens it later and follows links.
+        ``real`` is a path ``resolve_read`` or ``resolve_write`` returned. If a
+        component was replaced by a link since then, the path now resolves
+        somewhere else and the call is refused.
+        """
+        again = self.resolve_write(real) if write else self.resolve_read(real, must_exist=False)
+        if not safefs.same_location(again, real):
+            shown = short_path(real, PATH_SHOWN)
+            raise PathRefused(
+                f"{shown} changed after it was checked: it now leads elsewhere",
+                code="path_outside_roots",
+                fix="keep links out of the footage and output folders while a tool runs",
+                details={"path": shown},
+            )
+        return again
 
     def display_path(self, path: PathLike) -> str:
         """A path as tools print it: relative to ``base_dir`` when inside it, else absolute.
@@ -369,17 +515,219 @@ class Config(BaseModel):
         p = Path(os.fspath(path))
         if not p.is_absolute():
             return p.as_posix()
-        for base in (self.base_dir, _real(self.base_dir)):
+        for base in (self.base_dir, _real_or_same(self.base_dir)):
             try:
                 return p.relative_to(base).as_posix() or "."
             except ValueError:
                 continue
         try:
-            return _real(p).relative_to(_real(self.base_dir)).as_posix() or "."
+            return _real_or_same(p).relative_to(_real_or_same(self.base_dir)).as_posix() or "."
         except ValueError:
             return p.as_posix()
 
+    # ------------------------------------------------------------ files
+
+    def _write_target(self, path: PathLike) -> Path:
+        """The real path to write ``path`` at; refused when the name itself is a link."""
+        given = _absolute(path, self.base_dir)
+        real = self.resolve_write(given)
+        if os.path.islink(given) or os.path.islink(real):
+            shown = short_path(path, PATH_SHOWN)
+            raise PathRefused(
+                f"{shown} is a symbolic link; cutscene does not write through links",
+                code="link_in_the_way",
+                fix="delete the link, then run again",
+                details={"path": shown},
+            )
+        return real
+
+    def make_dirs(self, path: PathLike, *, log: WriteLog | None = None) -> Path:
+        """Create a folder (and missing parents) inside the write roots. Returns its real path.
+
+        Each folder on the way is opened without following links, so a link
+        planted after the check is refused, not followed. Folders created are
+        recorded in ``log``.
+        """
+        real = self.resolve_write(path)
+        safefs.make_dirs(real, log=log)
+        return real
+
+    def make_link(self, link: PathLike, target: PathLike, *, log: WriteLog | None = None) -> Path:
+        """Create symbolic link ``link`` (inside the write roots) to ``target`` (inside the read roots).
+
+        For exports that point at footage instead of copying it (a Remotion
+        project's ``public/`` folder). Nothing may be at ``link`` already
+        (code ``exists``); clear what an earlier export made with
+        :meth:`clear_written`. The link is recorded in ``log``, so the next
+        run's :meth:`clear_written` removes it and only it. Returns the link's
+        real location.
+        """
+        real_target = self.resolve_read(target)
+        entry = self._entry(link)
+        safefs.make_link(entry, os.fspath(real_target), log=log, display=self.display_path(entry))
+        return entry
+
+    def work_dir(self, namespace: str, log: WriteLog) -> Path:
+        """A fresh, empty folder under ``<cache>/<namespace>/`` that belongs to this run.
+
+        Its name is unguessable and it is recorded in ``log``, so
+        :meth:`remove_tree` may delete it and everything the run put in it.
+        """
+        parent = self._cache_folder(namespace)
+        return safefs.make_fresh_dir(parent, "work", log)
+
+    def write_bytes(
+        self,
+        path: PathLike,
+        data: bytes,
+        *,
+        overwrite: bool = True,
+        log: WriteLog | None = None,
+    ) -> Path:
+        """Write ``data`` to ``path`` inside the write roots, by temporary file and rename.
+
+        Refused when the path resolves outside the output root and the cache,
+        when the name is a symbolic link or has more than one hard link, and
+        (code ``exists``) when it exists and ``overwrite`` is false. Returns the
+        real path written.
+        """
+        real = self._write_target(path)
+        with safefs.open_write(
+            real, overwrite=overwrite, log=log, display=self.display_path(real)
+        ) as handle:
+            handle.write(data)
+        return real
+
+    def write_text(
+        self,
+        path: PathLike,
+        text: str,
+        *,
+        overwrite: bool = True,
+        log: WriteLog | None = None,
+        encoding: str = "utf-8",
+    ) -> Path:
+        """:meth:`write_bytes` for text."""
+        return self.write_bytes(path, text.encode(encoding), overwrite=overwrite, log=log)
+
+    @contextlib.contextmanager
+    def open_write(
+        self,
+        path: PathLike,
+        *,
+        overwrite: bool = True,
+        log: WriteLog | None = None,
+    ) -> Iterator[BinaryIO]:
+        """A binary file to write; its bytes land at ``path`` only if the block finishes.
+
+        The same refusals as :meth:`write_bytes`. Wrap it in
+        ``io.TextIOWrapper`` for text, CSV or ``json.dump``.
+        """
+        real = self._write_target(path)
+        with safefs.open_write(
+            real, overwrite=overwrite, log=log, display=self.display_path(real)
+        ) as handle:
+            yield handle
+
+    @contextlib.contextmanager
+    def staged_output(
+        self,
+        path: PathLike,
+        *,
+        overwrite: bool = True,
+        log: WriteLog | None = None,
+    ) -> Iterator[Path]:
+        """A fresh temporary path, with ``path``'s suffix, for ffmpeg or another program to write.
+
+        Hand the yielded path to the program; when the block finishes the file
+        is moved onto ``path``. The same refusals as :meth:`write_bytes`.
+        """
+        real = self._write_target(path)
+        with safefs.staged_output(
+            real, overwrite=overwrite, log=log, display=self.display_path(real)
+        ) as temp:
+            yield temp
+
+    def open_append(self, path: PathLike, *, log: WriteLog | None = None) -> BinaryIO:
+        """A file inside the write roots opened to append (a ledger, a log), created when missing.
+
+        Refused when the path resolves outside the write roots, or the file is
+        a link or has more than one hard link.
+        """
+        real = self._write_target(path)
+        return safefs.open_append(real, log=log, display=self.display_path(real))
+
+    def open_read(self, path: PathLike, *, builtin_packs: bool = False) -> BinaryIO:
+        """Open a regular file inside the read roots for reading, without following a link swapped in after the check."""
+        real = self.resolve_read(path, kind="file", builtin_packs=builtin_packs)
+        return safefs.open_read(real)
+
+    def read_bytes(
+        self, path: PathLike, *, limit: int | None = None, builtin_packs: bool = False
+    ) -> bytes:
+        """The bytes of a file inside the read roots (at most ``limit`` when given)."""
+        with self.open_read(path, builtin_packs=builtin_packs) as handle:
+            return handle.read() if limit is None else handle.read(limit)
+
+    def read_text(
+        self, path: PathLike, *, encoding: str = "utf-8", builtin_packs: bool = False
+    ) -> str:
+        """The text of a file inside the read roots."""
+        return self.read_bytes(path, builtin_packs=builtin_packs).decode(encoding)
+
+    def _entry(self, path: PathLike) -> Path:
+        """The real path of the entry ``path`` names, without resolving the entry itself."""
+        given = _absolute(path, self.base_dir)
+        parent = self.resolve_write(given.parent)
+        return parent / given.name
+
+    def remove(self, path: PathLike, log: WriteLog) -> bool:
+        """Delete a file this run created (it is in ``log`` with the same inode).
+
+        Anything else raises :class:`cutscene.errors.Refused` with code
+        ``not_created_here``. A link is removed, never followed. Returns False
+        when the file is already gone.
+        """
+        entry = self._entry(path)
+        return safefs.remove_file(entry, log, display=self.display_path(entry))
+
+    def remove_tree(self, path: PathLike, log: WriteLog) -> bool:
+        """Delete a folder this run created (a :meth:`work_dir`) and everything in it."""
+        entry = self._entry(path)
+        return safefs.remove_tree(entry, log, display=self.display_path(entry))
+
+    def write_manifest(self, folder: PathLike, log: WriteLog) -> Path:
+        """Record in ``<folder>/.cutscene-written.json`` every file ``log`` created in ``folder``.
+
+        The next run in the same folder calls :meth:`clear_written`, which
+        deletes those files (if unchanged) and nothing else.
+        """
+        real = self.resolve_write(folder)
+        target = safefs.write_manifest(real, log, display=self.display_path(real))
+        return target
+
+    def clear_written(self, folder: PathLike) -> ClearResult:
+        """Delete what the previous run in ``folder`` listed in its manifest, if unchanged since.
+
+        A file the manifest does not list is never touched; a listed file that
+        changed, or became a link, is kept and named in ``kept``. A caller that
+        needs the folder empty then refuses with code ``exists`` for anything
+        still in the way.
+        """
+        return safefs.clear_written(self.resolve_write(folder))
+
     # ------------------------------------------------------------ cache
+
+    def _cache_folder(self, namespace: str) -> Path:
+        if not namespace or not namespace.replace("_", "").replace("-", "").isalnum():
+            raise ValueError(
+                f"cache namespace must be letters, digits, '-' or '_', not {namespace!r}"
+            )
+        pins = self._pinned()
+        cache_pin = pins.write[-1]
+        folder = cache_pin / namespace
+        safefs.make_dirs(folder)
+        return folder
 
     def cache_path(self, namespace: str, key: str, suffix: str = "") -> Path:
         """Path of one cache entry: ``<cache>/<namespace>/<key><suffix>``.
@@ -387,18 +735,19 @@ class Config(BaseModel):
         ``namespace`` is the owning module's name (``probe``, ``transcribe``,
         ``sheets``, ``beats``, ``proxy``, ``text``, ``audio``, ``validate``,
         ``context``, ``estimate``, ``reference``). ``key`` is a hex digest from
-        :func:`cache_key`. The parent folder is created. Names are kept short
-        because these paths are printed in tool results.
+        :func:`cache_key`. The folder is created under the pinned cache root,
+        and every folder on the way is opened without following links, so a
+        cache or namespace folder replaced by a link raises
+        :class:`PathRefused`. Write the entry with :meth:`write_bytes`,
+        :meth:`open_write` or :meth:`staged_output`, which never write through a
+        link at the entry's name. Names are kept short because these paths are
+        printed in tool results.
         """
-        if not namespace or not namespace.replace("_", "").replace("-", "").isalnum():
-            raise ValueError(
-                f"cache namespace must be letters, digits, '-' or '_', not {namespace!r}"
-            )
         if not key or not key.isalnum():
             raise ValueError(f"cache key must be alphanumeric, not {key!r}")
-        folder = self.cache_dir / namespace
-        folder.mkdir(parents=True, exist_ok=True)
-        return folder / f"{key}{suffix}"
+        if suffix and ("/" in suffix or "\x00" in suffix or ".." in suffix):
+            raise ValueError(f"cache suffix must be a plain file suffix, not {suffix!r}")
+        return self._cache_folder(namespace) / f"{key}{suffix}"
 
     def describe(self) -> dict[str, Any]:
         """A JSON-ready summary for ``cutscene doctor``."""
