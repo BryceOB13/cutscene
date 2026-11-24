@@ -1,0 +1,107 @@
+# The house check set, version 1: cutscene's default checks and thresholds.
+#
+# A released set never changes; a change is a new version file. Thresholds
+# come from the task's spec. The params below are the house defaults for the
+# checks whose spec field is optional; cutscene.core.checks.house_check_set
+# keeps a param only when the spec leaves that field unset and the spec's
+# format turns the check on, so a spec value always wins.
+
+name = "house"
+version = 1
+
+[[checks]]
+name = "container"
+
+[[checks]]
+name = "size"
+
+[[checks]]
+name = "fps"
+
+[[checks]]
+name = "color_tags"
+
+[[checks]]
+name = "faststart"
+
+[[checks]]
+name = "audio_format"
+
+[[checks]]
+name = "duration"
+
+[[checks]]
+name = "loudness"
+
+[[checks]]
+name = "true_peak"
+
+[[checks]]
+name = "no_clipping"
+
+[[checks]]
+name = "no_black"
+
+[[checks]]
+name = "no_freeze"
+
+[[checks]]
+name = "provenance"
+
+[[checks]]
+name = "edl_matches_render"
+
+[[checks]]
+name = "speech_at_start"
+params = { speech_at_start_max_s = 0.15 }
+
+[[checks]]
+name = "cuts_between_words"
+
+[[checks]]
+name = "caption_coverage"
+params = { caption_coverage_min = 1.0 }
+
+[[checks]]
+name = "caption_sync"
+
+[[checks]]
+name = "caption_layout"
+
+[[checks]]
+name = "logo_persistent"
+params = { logo_min_share = 0.99 }
+
+[[checks]]
+name = "music_under_voice"
+params = { music_under_voice_min_db = 10.0 }
+
+[[checks]]
+name = "joins_clean"
+params = { max_spike_db = 12.0 }
+
+[[checks]]
+name = "cuts_on_beat"
+params = { cuts_on_beat_min = 0.8 }
+
+[[checks]]
+name = "looks_consistent"
+params = { max_delta_e = 4.0 }
+
+[[checks]]
+name = "originals_untouched"
+
+[[checks]]
+name = "must_say"
+
+[[checks]]
+name = "names_spelled"
+
+[[checks]]
+name = "end_card"
+
+[[checks]]
+name = "renditions_present"
+
+[[checks]]
+name = "report"

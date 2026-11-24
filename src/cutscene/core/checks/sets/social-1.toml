@@ -1,0 +1,69 @@
+# The social check set, version 1: the comparison set ported from the earlier
+# harness, with its brief update to -14 LUFS and -1.0 dBTP. It allows 45
+# characters a caption line, a 3.0 s freeze, 0.8 s of black and asks for 50 ms
+# of clearance at word edges. Every params value here overrides the spec.
+# A released set never changes; a change is a new version file.
+
+name = "social"
+version = 1
+origin = "fork"
+
+[[checks]]
+name = "container"
+
+[[checks]]
+name = "size"
+
+[[checks]]
+name = "fps"
+
+[[checks]]
+name = "duration"
+
+[[checks]]
+name = "loudness"
+params = { lufs = -14.0, lufs_tolerance = 1.0 }
+
+[[checks]]
+name = "true_peak"
+params = { true_peak_max_db = -1.0 }
+
+[[checks]]
+name = "no_black"
+params = { max_black_s = 0.8 }
+
+[[checks]]
+name = "no_freeze"
+params = { max_freeze_s = 3.0 }
+
+[[checks]]
+name = "edl_matches_render"
+
+[[checks]]
+name = "speech_at_start"
+params = { speech_at_start_max_s = 0.15 }
+
+[[checks]]
+name = "cuts_between_words"
+params = { word_edge_clearance_s = 0.05 }
+
+[[checks]]
+name = "caption_layout"
+params = { max_chars_per_line = 45 }
+
+[[checks]]
+name = "logo_persistent"
+params = { logo_min_share = 0.99 }
+
+[[checks]]
+name = "music_under_voice"
+params = { music_under_voice_min_db = 10.0 }
+
+[[checks]]
+name = "end_card"
+
+[[checks]]
+name = "renditions_present"
+
+[[checks]]
+name = "report"
