@@ -50,10 +50,11 @@ from typing import Any, cast, get_args
 import numpy as np
 from pydantic import Field, ValidationError
 
+from cutscene import safefs
 from cutscene.config import Config
 from cutscene.core.edl import Edl, layout, load_edl
 from cutscene.cost.prices import load_snapshot, price
-from cutscene.errors import InvalidInput, NotFound
+from cutscene.errors import InvalidInput, NotFound, PathRefused
 from cutscene.schemas.base import Model, unit
 from cutscene.schemas.cost import (
     DEFAULT_PROFILE,
@@ -65,7 +66,7 @@ from cutscene.schemas.cost import (
     Range,
     TokenCounts,
 )
-from cutscene.schemas.results import RunRecord
+from cutscene.schemas.results import RunRecord, read_ledger
 from cutscene.schemas.task import FAMILIES, Task, Variant, find_task, load_task
 from cutscene.schemas.tools import EstimateCostInput, EstimateCostOutput
 from cutscene.tokens import estimate_tokens
@@ -98,6 +99,9 @@ RIDGE_LAMBDA = 1.0
 
 P90_LEVEL = 0.9
 CROSS_FOLDS = 10
+
+_BRIEF_BYTES = 1_000_000
+"""At most this much of a task's brief is read to size it."""
 
 
 class ReferenceJob(Model):
@@ -183,14 +187,19 @@ def _check_variant(variant: str) -> None:
 
 
 def _task_folder_brief(task: Task) -> int:
+    """Tokens of the brief of a task that ships with cutscene; 0 when it has none.
+
+    The brief is cutscene's own data, outside every read root, so it is opened
+    with no link followed at any step: a link planted at ``instruction.md``
+    is refused, never read.
+    """
     try:
         folder = find_task(task.id)
+        with safefs.open_read(folder / "instruction.md") as handle:
+            raw = handle.read(_BRIEF_BYTES)
     except NotFound:
         return 0
-    brief = folder / "instruction.md"
-    if not brief.is_file():
-        return 0
-    return estimate_tokens(brief.read_text(encoding="utf-8", errors="replace"))
+    return estimate_tokens(raw.decode("utf-8", errors="replace"))
 
 
 def _edl_footage(edl: Edl, config: Config) -> tuple[float, int, int]:
@@ -746,13 +755,35 @@ def calibration(records: Sequence[RunRecord]) -> Calibration:
 # ---------------------------------------------------------------- the tool
 
 
-def _history(ctx: ToolContext, family: str | None, harness: str) -> list[RunRecord]:
+def _history(ctx: ToolContext, family: str | None, harness: str) -> tuple[list[RunRecord], int]:
+    """Past runs from every ledger S1 finds, and how many ledgers were skipped.
+
+    Each ledger is read through the configuration's read roots and never
+    through a link (``read_ledger(path, config=...)``), so a ledger listed in
+    ``CUTSCENE_LEDGER`` or planted as a link to a file outside the roots is
+    skipped, not read. Records are kept once per ``(run_id, attempt)``, the
+    last one read winning, as S1's ``load_results`` keeps them.
+    """
     try:
         results = importlib.import_module("cutscene.bench.results")
     except ImportError:
-        return []
-    records: list[RunRecord] = list(results.load_results(results.find_ledgers(ctx.config)))
-    return relevant_history(records, family=family, harness=harness)
+        return [], 0
+    order: list[tuple[str, int]] = []
+    kept: dict[tuple[str, int], RunRecord] = {}
+    skipped = 0
+    for path in results.find_ledgers(ctx.config):
+        try:
+            records = read_ledger(path, config=ctx.config)
+        except PathRefused:
+            skipped += 1
+            continue
+        for record in records:
+            key = (record.run_id, record.attempt)
+            if key not in kept:
+                order.append(key)
+            kept[key] = record
+    found = [kept[key] for key in order]
+    return relevant_history(found, family=family, harness=harness), skipped
 
 
 @tool(name="estimate_cost")
@@ -779,5 +810,12 @@ def estimate_cost_tool(args: EstimateCostInput, ctx: ToolContext) -> EstimateCos
     family = None
     if task is not None:
         family = task.family or FAMILIES.get(task.spec.format)
-    history = _history(ctx, family, args.harness)
-    return estimate(args.model, harness=args.harness, features=features, history=history)
+    history, skipped = _history(ctx, family, args.harness)
+    result = estimate(args.model, harness=args.harness, features=features, history=history)
+    if skipped:
+        note = (
+            f"{skipped} ledger(s) outside the read roots or behind a link were skipped; "
+            "add their folder with --root to use them"
+        )
+        result = result.model_copy(update={"notes": [*result.notes, note]})
+    return result

@@ -348,3 +348,62 @@ def test_estimate_cost_refuses_an_edit_list_outside_the_roots(
 
 def test_snapshot_is_pinned_in_every_estimate() -> None:
     assert estimate("claude-opus-5-5", features=FEATURES).price_snapshot == load_snapshot().id
+
+
+def test_history_never_reads_a_ledger_outside_the_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ledger link planted under <out>/runs, or a CUTSCENE_LEDGER path outside the roots, is skipped."""
+    pytest.importorskip("cutscene.bench.results")
+    from cutscene.config import explicit_config
+    from cutscene.cost.estimate import _history
+
+    footage = tmp_path / "footage"
+    outside = tmp_path / "outside"
+    footage.mkdir()
+    outside.mkdir()
+    secret = outside / "ledger.jsonl"
+    secret.write_text(
+        "".join(json.dumps(r.to_json_dict()) + "\n" for r in history(5)), encoding="utf-8"
+    )
+    config = explicit_config([footage], tmp_path / "out", base_dir=footage, env={})
+    linked = tmp_path / "out" / "runs" / "planted" / "ledger.jsonl"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to(secret)
+    real = tmp_path / "out" / "runs" / "real" / "ledger.jsonl"
+    real.parent.mkdir(parents=True)
+    kept = [run(i, total=20_000_000 + i, minutes=10.0) for i in (1, 2)]
+    real.write_text(
+        "".join(json.dumps(r.to_json_dict()) + "\n" for r in [*kept, kept[0]]), encoding="utf-8"
+    )
+    monkeypatch.setenv("CUTSCENE_LEDGER", str(secret))
+    ctx = ToolContext.create(config, surface="test")
+    records, skipped = _history(ctx, "talking_head", "claude-code")
+    assert skipped == 2
+    assert sorted(r.tokens.total for r in records) == [20_000_001, 20_000_002]
+
+
+def test_a_task_brief_behind_a_link_is_refused_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+    from types import SimpleNamespace
+    from typing import cast
+
+    from cutscene.errors import PathRefused
+    from cutscene.schemas.task import Task
+
+    estimate_module = importlib.import_module("cutscene.cost.estimate")
+    folder = tmp_path.resolve() / "talking_head"
+    folder.mkdir()
+    secret = tmp_path.resolve() / "secret.md"
+    secret.write_text("word " * 400, encoding="utf-8")
+    monkeypatch.setattr(estimate_module, "find_task", lambda task_id: folder)
+    task = cast(Task, SimpleNamespace(id="talking_head"))
+    assert estimate_module._task_folder_brief(task) == 0
+    (folder / "instruction.md").write_text("word " * 40, encoding="utf-8")
+    assert estimate_module._task_folder_brief(task) > 0
+    (folder / "instruction.md").unlink()
+    (folder / "instruction.md").symlink_to(secret)
+    with pytest.raises(PathRefused):
+        estimate_module._task_folder_brief(task)

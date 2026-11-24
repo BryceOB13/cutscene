@@ -104,8 +104,10 @@ def test_long_context_tier_is_priced_per_request() -> None:
     assert any("short-context tier" in a for a in flagged.assumptions)
     assert flagged.total_usd == pytest.approx(0.4 * 2.0 + 0.002 * 10.0)
     # One request of 100k and one of 300k: 3/4 of the input and 1/2 of the output are long-context.
+    # Sizes alone leave the output split by share of requests: an estimate, so per_request is false.
     per = price(tokens, "gpt-6.1-sol", snap, request_input_tokens=[100_000, 300_000])
-    assert per.per_request is True
+    assert per.per_request is False
+    assert any("estimated" in a for a in per.assumptions)
     assert per.long_context_requests == 1
     expected_input = 0.1 * 2.0 + 0.3 * 4.0
     expected_output = 0.001 * 10.0 + 0.001 * 15.0
@@ -325,3 +327,163 @@ def test_prices_commands_run_in_a_subprocess(run_cli: Callable[..., CompletedPro
     proc = run_cli(["prices", "show"])
     assert proc.returncode == 0, proc.stderr
     assert "claude-opus-5-5" in proc.stdout
+
+
+# ---------------------------------------------------------------- review regressions (Nov 24)
+
+
+def test_long_context_requests_are_each_billed_at_their_own_tier() -> None:
+    """The review's reproduction: (1,000 in, 100,000 out) and (272,001 in, 1 out) on gpt-6-astra.
+
+    Splitting output by share of requests billed 50,000 output tokens at the
+    long rate and reported $11.700083 with per_request true. Each request at
+    its own tier sums to $10.450095.
+    """
+    snap = load_snapshot("2026-11-23")
+    row = snap.find("gpt-6-astra")
+    assert row is not None and row.long_context is not None
+    threshold = row.long_context.threshold_tokens
+    short = TokenCounts(input=1000, output=100_000)
+    long = TokenCounts(input=threshold + 1, output=1)
+    alone = sum(
+        float(price(t, "gpt-6-astra", snap, request_input_tokens=[t.input]).total_usd or 0.0)
+        for t in (short, long)
+    )
+    assert alone == pytest.approx(10.450095)
+    both = short.plus(long)
+    exact = price(both, "gpt-6-astra", snap, request_tokens=[short, long])
+    assert exact.total_usd == pytest.approx(10.450095)
+    assert exact.per_request is True
+    assert exact.long_context_requests == 1
+    # Sizes alone cannot say where the output went: the estimate is labeled as one.
+    sizes = price(both, "gpt-6-astra", snap, request_input_tokens=[1000, threshold + 1])
+    assert sizes.per_request is False
+    assert sizes.total_usd == pytest.approx(11.700083)
+    assert any("estimated" in a for a in sizes.assumptions)
+
+
+def test_request_counts_that_do_not_add_up_fall_back_to_sizes() -> None:
+    snap = load_snapshot("2026-11-23")
+    run = TokenCounts(input=300_000, output=10)
+    stale = [TokenCounts(input=1000, output=5)]
+    cost = price(run, "gpt-6-astra", snap, request_tokens=stale)
+    assert any("do not add up" in a for a in cost.assumptions)
+    assert cost.per_request is True  # one request, below the threshold: one tier, so exact
+    assert cost.long_context_requests == 0
+
+
+def test_mixed_cache_lifetimes_are_priced_per_request() -> None:
+    snap = load_snapshot("2026-11-23")
+    a = TokenCounts(cache_read=280_000, cache_write=1000, output=100)
+    b = TokenCounts(input=10, cache_write=500, cache_write_short=500, cache_write_long=0)
+    # The run's total has no split, because one request did not report it (as usage.py sums them).
+    run = TokenCounts(input=10, cache_read=280_000, cache_write=1500, output=100)
+    cost = price(run, "gpt-6-astra", snap, request_tokens=[a, b])
+    assert cost.priced and cost.per_request and cost.long_context_requests == 1
+    assert any("1,000 cache-write tokens have no lifetime split" in x for x in cost.assumptions)
+    expected = (280_000 * 2.0 + 1000 * 12.5 + 100 * 75.0 + 10 * 10.0 + 500 * 12.5) / 1e6
+    assert cost.total_usd == pytest.approx(expected)
+
+
+def test_prices_update_writes_under_the_output_root_by_default(
+    cli: Callable[[list[str]], tuple[int, str, str]], tmp_path: Path
+) -> None:
+    """Without --dir the snapshot goes to <output root>/prices, never cutscene's own data folder."""
+    shipped = sorted(p.name for p in data_dir("prices").iterdir())
+    rows = {"models": [_row("gpt-6-luna", 0.12)]}
+    (tmp_path / "rows.json").write_text(json.dumps(rows), encoding="utf-8")
+    code, out, err = cli(["prices", "update", "--from", "rows.json", "--date", "2026-12-05"])
+    assert code == 0, err
+    assert (tmp_path / "out" / "prices" / "2026-12-05.json").is_file()
+    assert "out/prices/2026-12-05.json" in out
+    assert sorted(p.name for p in data_dir("prices").iterdir()) == shipped
+    # The scratch file of the old writer (<id>.json.tmp) is never left behind.
+    assert sorted(p.name for p in (tmp_path / "out" / "prices").iterdir()) == ["2026-12-05.json"]
+
+
+def test_prices_update_refuses_without_an_output_root(tmp_path: Path) -> None:
+    from cutscene.config import explicit_config
+    from cutscene.cost.prices import prices_update
+    from cutscene.errors import PathRefused
+    from cutscene.tools.registry import ToolContext
+
+    (tmp_path / "rows.json").write_text(json.dumps({"models": [_row("x", 1.0)]}), "utf-8")
+    config = explicit_config(
+        [tmp_path], None, base_dir=tmp_path, cache_dir=tmp_path / "cache", env={}
+    )
+    ctx = ToolContext.create(config, surface="test")
+    with pytest.raises(PathRefused) as info:
+        prices_update(["--from", "rows.json", "--date", "2026-12-06"], ctx)
+    assert info.value.code == "no_output_root"
+    assert not (data_dir("prices") / "2026-12-06.json").exists()
+
+
+def _row(model_id: str, rate: float) -> dict[str, object]:
+    return {
+        "id": model_id,
+        "name": model_id,
+        "provider": "example",
+        "input": rate,
+        "output": rate * 5,
+        "source_url": "https://example.com/pricing",
+        "read_on": "2026-12-01",
+    }
+
+
+def test_prices_update_never_reads_or_writes_through_a_link(
+    cli: Callable[[list[str]], tuple[int, str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A snapshot link planted in --dir is neither merged nor written through."""
+    work = tmp_path / "work"
+    outside = tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    planted = load_snapshot("2026-11-23").model_copy(update={"id": "2026-12-01"})
+    canary = PriceSnapshot.model_validate(
+        {**planted.to_json_dict(), "models": [_row("canary-model", 9.0)]}
+    )
+    secret = outside / "2026-12-01.json"
+    secret.write_text(json.dumps(canary.to_json_dict()), encoding="utf-8")
+    folder = work / "out" / "prices"
+    folder.mkdir(parents=True)
+    (folder / "2026-12-01.json").symlink_to(secret)
+    (work / "rows.json").write_text(json.dumps({"models": [_row("gpt-6-luna", 0.2)]}), "utf-8")
+    monkeypatch.chdir(work)
+    code, _, err = cli(
+        ["prices", "update", "--from", "rows.json", "--date", "2026-12-02", "--dir", "out/prices"]
+    )
+    assert code == 0, err
+    written = PriceSnapshot.model_validate_json((folder / "2026-12-02.json").read_bytes())
+    assert written.find("canary-model") is None
+    # A link at the target itself, pointing outside: refused, and the outside file is untouched.
+    before = secret.read_bytes()
+    (folder / "2026-12-03.json").symlink_to(secret)
+    code, _, err = cli(
+        ["prices", "update", "--from", "rows.json", "--date", "2026-12-03", "--dir", "out/prices"]
+    )
+    assert code == 3
+    assert "already exists" not in err
+    assert secret.read_bytes() == before
+    assert (folder / "2026-12-03.json").is_symlink()
+
+
+def test_row_problems_are_capped_with_the_full_list_in_a_detail_file(tmp_path: Path) -> None:
+    from cutscene.config import explicit_config
+    from cutscene.tokens import json_tokens
+    from cutscene.tools.registry import envelope_for_exception
+
+    config = explicit_config([tmp_path], tmp_path / "out", base_dir=tmp_path, env={})
+    rows = {"models": [{"id": f"bad-model-{i:02d}-" + "x" * 300, "input": -1} for i in range(40)]}
+    with pytest.raises(InvalidInput) as info:
+        merge_rows(load_snapshot("2026-11-23"), rows, "2026-12-01", config=config)
+    details = info.value.details
+    assert len(details["problems"]) == 8
+    assert details["problems_left_out"] > 100
+    detail = tmp_path / details["detail"]
+    full = json.loads(detail.read_text(encoding="utf-8"))
+    assert len(full["problems"]) == 8 + details["problems_left_out"]
+    envelope = envelope_for_exception(info.value)
+    assert json_tokens(envelope.to_compact_dict()) <= 500
+    assert len(info.value.message) < 700

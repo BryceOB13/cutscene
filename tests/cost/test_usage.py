@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -244,3 +245,50 @@ def test_side_model_and_fast_mode_are_kept_apart(tmp_path: Path) -> None:
     # Writes without a lifetime split stay unsplit.
     assert usage.tokens.cache_write == 50
     assert usage.tokens.cache_write_short is None
+
+
+def test_per_request_counts_add_up_to_the_run() -> None:
+    from cutscene.schemas.cost import TokenCounts
+
+    claude = parse_claude_code(FIXTURES / "claude_stream.jsonl")
+    assert claude.request_tokens is not None and len(claude.request_tokens) == 3
+    assert [r.total_input for r in claude.request_tokens] == claude.request_input_tokens
+    summed = TokenCounts.sum(claude.request_tokens)
+    assert (summed.input, summed.cache_read, summed.cache_write, summed.output) == (
+        claude.tokens.input,
+        claude.tokens.cache_read,
+        claude.tokens.cache_write,
+        claude.tokens.output,
+    )
+    codex = parse_codex(FIXTURES / "codex_rollout.jsonl")
+    assert codex.request_tokens is not None
+    assert [r.total_input for r in codex.request_tokens] == [100_000, 300_000]
+    assert sum(r.output for r in codex.request_tokens) == codex.tokens.output
+    assert sum(r.cache_read for r in codex.request_tokens) == codex.tokens.cache_read
+
+
+def test_a_transcript_is_read_only_inside_the_roots(tmp_path: Path) -> None:
+    """With a configuration, a transcript link to a file outside the roots is refused, not parsed."""
+    from cutscene.config import explicit_config
+    from cutscene.errors import PathRefused
+
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    secret = outside / "session.jsonl"
+    secret.write_bytes((FIXTURES / "claude_stream.jsonl").read_bytes())
+    (root / "run.jsonl").symlink_to(secret)
+    config = explicit_config([root], tmp_path / "out", base_dir=root, env={})
+    harnesses: tuple[Literal["claude-code", "codex"], ...] = ("claude-code", "codex")
+    for harness in harnesses:
+        with pytest.raises(PathRefused):
+            parse_transcript(root / "run.jsonl", harness, config=config)
+        with pytest.raises(PathRefused):
+            parse_transcript(secret, harness, config=config)
+    inside = root / "copy.jsonl"
+    inside.write_bytes(secret.read_bytes())
+    usage = parse_claude_code(inside, config=config)
+    assert usage.tokens.output == 120
+    missing = parse_claude_code(root / "missing.jsonl", config=config)
+    assert missing.partial is True and "token counts are unknown" in (missing.error or "")

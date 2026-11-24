@@ -257,6 +257,10 @@ class Usage(Model):
         default=None,
         description="Input size of each model request (fresh + cache read + cache write), when the transcript gives per-request counts. Long-context pricing needs it.",
     )
+    request_tokens: list[TokenCounts] | None = Field(
+        default=None,
+        description="Tokens by type of each model request, in order, when the transcript gives per-request counts. With it, long-context pricing bills each request at its own tier exactly.",
+    )
     turns: int | None = Field(
         default=None,
         ge=0,

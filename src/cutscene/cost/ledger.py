@@ -57,17 +57,29 @@ def price_usage(usage: Usage, model: str, snapshot: PriceSnapshot) -> CostBreakd
 
     A Claude Code run can use more than one model (a smaller model for side
     tasks, or fast mode, which is billed at other rates and shows up as
-    ``<model> (fast)``). When ``usage.by_model`` holds more than one model,
-    each is priced on its own and the sum is returned; one unpriced model
-    makes the whole run unpriced. Otherwise ``usage.tokens`` is priced as
-    ``model`` with the per-request input sizes when the transcript gave them.
+    ``<model> (fast)``). ``usage.tokens`` is priced as ``model``, with the
+    per-request counts the transcript gave, only when ``usage.by_model`` is
+    empty or every name in it resolves to the same snapshot row as
+    ``model``. Otherwise each name is priced on its own under its own row and
+    the sum is returned, so a run made only of fast requests is priced at the
+    fast rates, never the standard ones. A name the snapshot does not know
+    (``claude-opus-5-5 (fast)`` in a snapshot without fast rows) makes the
+    whole run unpriced.
     """
     per_model = _priced_models(usage)
-    entries = {name: snapshot.find(name) for name in per_model}
     main = snapshot.find(model)
-    distinct = {e.id if e is not None else name for name, e in entries.items()}
-    if len(per_model) <= 1 or (main is not None and distinct == {main.id}):
-        return price(usage.tokens, model, snapshot, request_input_tokens=usage.request_input_tokens)
+    distinct: set[str] = set()
+    for name in per_model:
+        entry = snapshot.find(name)
+        distinct.add(entry.id if entry is not None else f"unknown:{name}")
+    if not per_model or (main is not None and distinct == {main.id}):
+        return price(
+            usage.tokens,
+            model,
+            snapshot,
+            request_input_tokens=usage.request_input_tokens,
+            request_tokens=usage.request_tokens,
+        )
     parts = [(name, price(counts, name, snapshot)) for name, counts in sorted(per_model.items())]
     assumptions = [f"{name}: {a}" for name, b in parts for a in b.assumptions]
     if not all(b.priced for _, b in parts):

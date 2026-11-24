@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,48 @@ def test_price_usage_prices_each_model() -> None:
             "claude-opus-5-5 (fast)": sonnet.to_json_dict(),
         },
     )
-    assert price_usage(fast, "claude-opus-5-5", snap).priced is False
+    # A snapshot without fast rows leaves the run unpriced; one with them prices fast output at $40.
+    assert price_usage(fast, "claude-opus-5-5", load_snapshot("2026-11-23")).priced is False
+    mixed = price_usage(fast, "claude-opus-5-5", load_snapshot("2026-11-24"))
+    assert mixed.priced is True
+    assert mixed.total_usd == pytest.approx(4.0 + 40.0)
+
+
+def _fast_transcript(folder: Path) -> Path:
+    """The review's reproduction: one fast-mode request of 1,000 input and 1,000 output tokens."""
+    path = folder / "fast.jsonl"
+    events = [
+        {"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m1",
+                "model": "claude-opus-5-5",
+                "content": [],
+                "usage": {"input_tokens": 1000, "output_tokens": 1000, "speed": "fast"},
+            },
+        },
+        {"type": "result", "num_turns": 1, "result": "done"},
+    ]
+    path.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+    return path
+
+
+def test_a_run_made_only_of_fast_requests_is_never_priced_at_the_standard_rate(
+    tmp_path: Path,
+) -> None:
+    usage = parse_claude_code(_fast_transcript(tmp_path))
+    assert list(usage.by_model) == ["claude-opus-5-5 (fast)"]
+    # Before the fix this priced at the standard $4 / $20: $0.024, priced true.
+    old = price_usage(usage, usage.model or "", load_snapshot("2026-11-23"))
+    assert old.priced is False and old.total_usd is None
+    assert any("no price for claude-opus-5-5 (fast)" in a for a in old.assumptions)
+    record_out = apply_usage(record(), usage, load_snapshot("2026-11-23"))
+    assert record_out.list_usd is None
+    # The 2026-11-24 snapshot carries the fast rows: $8 / $40, twice the standard rate.
+    new = price_usage(usage, usage.model or "", load_snapshot("2026-11-24"))
+    assert new.priced is True
+    assert new.total_usd == pytest.approx((1000 * 8.0 + 1000 * 40.0) / 1e6)
 
 
 def test_dollars_per_passing_edit_counts_failed_attempts() -> None:

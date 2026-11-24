@@ -47,13 +47,16 @@ harness's list.
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import json
 import re
 import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
+from cutscene.config import Config
+from cutscene.errors import NotFound
 from cutscene.schemas.cost import Outage, TokenCounts, Usage
 
 __all__ = [
@@ -214,10 +217,32 @@ def _outage_from_codes(codes: Sequence[str], texts: Sequence[str], now: float) -
 # ---------------------------------------------------------------- reading
 
 
-def _events(path: Path) -> Iterator[dict[str, Any]]:
-    """JSON objects, one per line. Lines that are not JSON objects are skipped."""
+def _open_transcript(path: Path, config: Config | None) -> IO[str] | None:
+    """The transcript as text, or None when there is no such file.
+
+    With ``config`` the file must be inside its read roots and is opened
+    without following a link swapped in after the check (``PathRefused``
+    otherwise). Without one the caller vouches for the path, as the benchmark
+    does for transcripts it wrote itself.
+    """
+    if config is not None:
+        try:
+            handle = config.open_read(path)
+        except NotFound:
+            return None
+        return io.TextIOWrapper(handle, encoding="utf-8", errors="replace")
+    if not path.is_file():
+        return None
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
+        return path.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _events(handle: IO[str]) -> Iterator[dict[str, Any]]:
+    """JSON objects, one per line. Lines that are not JSON objects are skipped. Closes ``handle``."""
+    with handle:
+        try:
             for line in handle:
                 line = line.strip()
                 if not line.startswith("{"):
@@ -228,8 +253,8 @@ def _events(path: Path) -> Iterator[dict[str, Any]]:
                     continue
                 if isinstance(value, dict):
                     yield value
-    except OSError:
-        return
+        except OSError:
+            return
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -377,15 +402,24 @@ def _text_of(content: Any) -> str:
     return ""
 
 
-def parse_claude_code(path: Path, *, model: str | None = None, stderr_text: str = "") -> Usage:
+def parse_claude_code(
+    path: Path,
+    *,
+    model: str | None = None,
+    stderr_text: str = "",
+    config: Config | None = None,
+) -> Usage:
     """Usage of one Claude Code run from its stream-json transcript or its session log.
 
     ``model`` names the model when the transcript does not. ``stderr_text``
     is the CLI's stderr, searched for outage text only when the run did not
     complete. A missing file gives a ``partial`` usage with unknown counts.
+    Pass ``config`` for any path a caller supplied: the file is then read
+    only inside its read roots, never through a link.
     """
     path = Path(path)
-    if not path.is_file():
+    handle = _open_transcript(path, config)
+    if handle is None:
         return _missing(path, "claude-code", model)
     messages: dict[str, _Message] = {}
     order: list[str] = []
@@ -402,7 +436,7 @@ def parse_claude_code(path: Path, *, model: str | None = None, stderr_text: str 
     last_text = ""
     anonymous = 0
 
-    for ev in _events(path):
+    for ev in _events(handle):
         if "parentUuid" in ev:
             session_log = True
         ts = _timestamp(ev.get("timestamp"))
@@ -480,6 +514,7 @@ def parse_claude_code(path: Path, *, model: str | None = None, stderr_text: str 
     if ordered:
         tokens = _claude_counts(ordered)
         usage_out["request_input_tokens"] = [m.size for m in ordered]
+        usage_out["request_tokens"] = [_claude_counts([m]) for m in ordered]
     elif result is not None and isinstance(result.get("usage"), dict):
         tokens = _result_counts(result["usage"])
     else:
@@ -590,20 +625,29 @@ def _usage_minus(a: dict[str, Any], b: dict[str, Any]) -> dict[str, int]:
     return {k: max(_int(a.get(k)) - _int(b.get(k)), 0) for k in keys}
 
 
-def parse_codex(path: Path, *, model: str | None = None, stderr_text: str = "") -> Usage:
+def parse_codex(
+    path: Path,
+    *,
+    model: str | None = None,
+    stderr_text: str = "",
+    config: Config | None = None,
+) -> Usage:
     """Usage of one Codex run from ``codex exec --json`` events or a rollout file.
 
     ``model`` names the model when the events do not (the exec stream never
     does). ``stderr_text`` is the CLI's stderr: lines its tool router logged
     are tool output and are skipped; lines with ``Rejected(`` count as
-    permission denials. A missing file gives a ``partial`` usage.
+    permission denials. A missing file gives a ``partial`` usage. Pass
+    ``config`` for any path a caller supplied, as for :func:`parse_claude_code`.
     """
     path = Path(path)
-    if not path.is_file():
+    handle = _open_transcript(path, config)
+    if handle is None:
         return _missing(path, "codex", model)
     totals: list[dict[str, Any]] = []
     first_last_usage: dict[str, Any] | None = None
     requests: list[int] = []
+    request_counts: list[TokenCounts] = []
     turn_sum: dict[str, int] = {}
     turns_completed = 0
     used_percent: list[float] = []
@@ -617,7 +661,7 @@ def parse_codex(path: Path, *, model: str | None = None, stderr_text: str = "") 
     first_ts: float | None = None
     last_ts: float | None = None
 
-    for ev in _events(path):
+    for ev in _events(handle):
         ts = _timestamp(ev.get("timestamp"))
         if ts is not None:
             first_ts = ts if first_ts is None else min(first_ts, ts)
@@ -642,6 +686,7 @@ def parse_codex(path: Path, *, model: str | None = None, stderr_text: str = "") 
                     if first_last_usage is None:
                         first_last_usage = last
                     requests.append(_int(last.get("input_tokens")))
+                    request_counts.append(_codex_counts(last))
             limits = body.get("rate_limits")
             primary = limits.get("primary") if isinstance(limits, dict) else None
             if isinstance(primary, dict) and isinstance(primary.get("used_percent"), (int, float)):
@@ -711,6 +756,7 @@ def parse_codex(path: Path, *, model: str | None = None, stderr_text: str = "") 
             last_total = _usage_minus(last_total, baseline)
         tokens = _codex_counts(last_total)
         out["request_input_tokens"] = requests or None
+        out["request_tokens"] = request_counts or None
     elif turns_completed:
         tokens = _codex_counts(turn_sum)
     else:
@@ -749,12 +795,16 @@ def parse_transcript(
     model: str | None = None,
     exit_code: int | None = None,
     stderr_text: str = "",
+    config: Config | None = None,
 ) -> Usage:
-    """Usage of one run for either CLI. A nonzero ``exit_code`` marks a run that reported success as not completed."""
+    """Usage of one run for either CLI. A nonzero ``exit_code`` marks a run that reported success as not completed.
+
+    ``config``, when given, confines the read to its roots (see :func:`parse_claude_code`).
+    """
     if harness == "claude-code":
-        usage = parse_claude_code(path, model=model, stderr_text=stderr_text)
+        usage = parse_claude_code(path, model=model, stderr_text=stderr_text, config=config)
     elif harness == "codex":
-        usage = parse_codex(path, model=model, stderr_text=stderr_text)
+        usage = parse_codex(path, model=model, stderr_text=stderr_text, config=config)
     else:
         raise ValueError(f"harness must be claude-code or codex, not {harness!r}")
     if exit_code not in (None, 0):
