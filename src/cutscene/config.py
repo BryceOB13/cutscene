@@ -52,8 +52,16 @@ reference solution.
 Each root's real path is pinned when the configuration is built. A root that
 is later replaced by a link (an output folder, or a ``.cache`` folder planted
 before first use) no longer matches its pin, so every path under it is
-refused. The default cache, ``<output>/.cache``, is pinned as a plain folder
-inside the output root and must never be a link.
+refused with code ``link_in_the_way``, and the refusal names the root. The
+default cache, ``<output>/.cache``, is pinned as a plain folder inside the
+output root and must never be a link.
+
+Every refusal fits the 500-token budget of an envelope that is not ``ok``: a
+caller's path is cut in the middle by characters and by estimated tokens, and
+a refusal names only the roots that fit. When roots are left out, all of them
+are written to ``<cache>/config/<key>.roots.json`` and the refusal's
+``detail`` names that file. A broken config file is reported before any root
+exists, so its error names the first problems and counts the rest.
 
 Resolution answers where a path leads at the moment it is asked. Opening the
 file is a second step, and a link swapped in between could redirect it. The
@@ -73,6 +81,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -83,8 +92,9 @@ from typing import Any, BinaryIO, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from cutscene import safefs
-from cutscene.errors import InvalidInput, NotFound, PathRefused
+from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused
 from cutscene.safefs import ClearResult, WriteLog, short_path
+from cutscene.tokens import estimate_tokens
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -120,12 +130,60 @@ CACHE_KEY_LENGTH = 16
 """Hex characters in a cache key. Short on purpose: cache paths appear in tool results, and a 32-character hex name costs an agent about twice the tokens of a 16-character one."""
 
 ROOTS_LISTED = 20
-"""Roots named in a refusal's details; the rest are counted (``LINE_LIMIT`` of section 2)."""
+"""Roots named in a refusal's details at most; the rest are counted (``LINE_LIMIT`` of section 2)."""
 
 PATH_SHOWN = 160
 """Characters of a caller's path shown in an error message; longer paths are cut in the middle."""
 
+PATH_TOKENS = 80
+"""Estimated tokens of a caller's path shown in an error message. A path in another script costs about a token a character, so 160 characters can be 160 tokens; this cuts it further."""
+
+ROOT_SHOWN = 80
+"""Characters of one root named in a refusal."""
+
+ROOT_TOKENS = 40
+"""Estimated tokens of one root named in a refusal."""
+
+ROOTS_TOKENS = 120
+"""Estimated tokens of all the roots named in one refusal. With the path shown twice, the fix and the envelope, a refusal stays inside the 500-token budget for an envelope that is not ``ok`` (section 2)."""
+
+PROBLEMS_LISTED = 8
+"""Problems with a config file named in its error, at most; the rest are counted."""
+
+PROBLEM_SHOWN = 120
+"""Characters of one config-file problem named in its error."""
+
+PROBLEMS_TOKENS = 160
+"""Estimated tokens of all the config-file problems named in one error."""
+
 PathLike = str | os.PathLike[str]
+
+
+def _cut(text: object, chars: int = PATH_SHOWN, tokens: int = PATH_TOKENS) -> str:
+    """``text`` cut in the middle to at most ``chars`` characters and about ``tokens`` estimated tokens."""
+    full = os.fspath(text) if isinstance(text, (str, os.PathLike)) else str(text)
+    value = short_path(full, chars)
+    limit = len(value)
+    while estimate_tokens(value) > tokens and limit > 12:
+        limit = max(12, limit * 3 // 4)
+        value = short_path(full, limit)
+    return value
+
+
+def _capped(
+    items: Sequence[str], *, count: int, each_chars: int, each_tokens: int, total_tokens: int
+) -> tuple[list[str], int]:
+    """The first ``items`` that fit: at most ``count``, each cut, all within ``total_tokens``. Returns them and how many were left out."""
+    shown: list[str] = []
+    used = 0
+    for item in items:
+        text = _cut(item, each_chars, each_tokens)
+        cost = estimate_tokens(text) + 1
+        if len(shown) >= count or used + cost > total_tokens:
+            break
+        shown.append(text)
+        used += cost
+    return shown, len(items) - len(shown)
 
 
 def data_dir(name: str) -> Path:
@@ -206,9 +264,9 @@ def _real(path: Path) -> Path:
         resolved = path.resolve(strict=False)
     except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
         raise PathRefused(
-            f"{short_path(path, PATH_SHOWN)} cannot be resolved: it passes through a symlink loop",
+            f"{_cut(path)} cannot be resolved: it passes through a symlink loop",
             fix="remove the symlink loop",
-            details={"path": short_path(path, PATH_SHOWN)},
+            details={"path": _cut(path)},
         ) from None
     return safefs.canonical(resolved)
 
@@ -224,6 +282,8 @@ class _Pins:
     read: tuple[Path, ...]
     write: tuple[Path, ...]
     builtin_packs: Path
+    pairs: tuple[tuple[Path, Path], ...]
+    """Each configured root with its pin, in the order of :meth:`Config.read_roots`."""
 
 
 def _real_or_same(path: Path) -> Path:
@@ -330,6 +390,7 @@ class Config(BaseModel):
         else:
             cache_pin = _pin(self.cache_dir)
         read: list[Path] = []
+        pairs: list[tuple[Path, Path]] = []
         for root in self.read_roots():
             if root == self.cache_dir:
                 pin = cache_pin
@@ -337,10 +398,17 @@ class Config(BaseModel):
                 pin = output_pin
             else:
                 pin = _pin(root)
+            pairs.append((root, pin))
             if pin not in read:
                 read.append(pin)
         write = (cache_pin,) if output_pin is None else (output_pin, cache_pin)
-        pins = _Pins(key=key, read=tuple(read), write=write, builtin_packs=_pin(data_dir("packs")))
+        pins = _Pins(
+            key=key,
+            read=tuple(read),
+            write=write,
+            builtin_packs=_pin(data_dir("packs")),
+            pairs=tuple(pairs),
+        )
         self._pins = pins
         return pins
 
@@ -425,12 +493,14 @@ class Config(BaseModel):
         A hard link is not refused: it is the same file in two folders, and
         only someone who could already read the file can make one.
         """
-        shown = short_path(path, PATH_SHOWN)
-        real = _real(_absolute(path, self.base_dir))
+        shown = _cut(path)
+        given = _absolute(path, self.base_dir)
+        real = _real(given)
         pins = self._pinned()
         allowed = pins.read + ((pins.builtin_packs,) if builtin_packs else ())
         rebased = self._rebased(real, allowed)
         if rebased is None:
+            self._refuse_if_root_moved(given, shown, write=False)
             if not self.footage_roots:
                 raise PathRefused(
                     f"{shown} is refused: no footage root is configured",
@@ -439,10 +509,7 @@ class Config(BaseModel):
                     "or list folders under [roots] footage in cutscene.toml",
                     details={"path": shown, "roots": []},
                 )
-            roots = [self.display_path(r) for r in self.read_roots()]
-            details: dict[str, Any] = {"path": shown, "roots": roots[:ROOTS_LISTED]}
-            if len(roots) > ROOTS_LISTED:
-                details["roots_left_out"] = len(roots) - ROOTS_LISTED
+            details: dict[str, Any] = {"path": shown, **self._roots_details()}
             raise PathRefused(
                 f"{shown} resolves outside the allowed roots",
                 fix="use a path inside a footage root, a pack folder or the output root, "
@@ -467,9 +534,11 @@ class Config(BaseModel):
         the output root that points elsewhere is refused. Nothing is created.
         Raises :class:`PathRefused` outside the output root and the cache.
         """
-        shown = short_path(path, PATH_SHOWN)
-        rebased = self._rebased(_real(_absolute(path, self.base_dir)), self._pinned().write)
+        shown = _cut(path)
+        given = _absolute(path, self.base_dir)
+        rebased = self._rebased(_real(given), self._pinned().write)
         if rebased is None:
+            self._refuse_if_root_moved(given, shown, write=True)
             if self.output_root is None:
                 raise PathRefused(
                     f"{shown} is refused: no output root is configured",
@@ -477,14 +546,82 @@ class Config(BaseModel):
                     fix="start the server with --out <folder>, or set [roots] output in cutscene.toml",
                     details={"path": shown, "output_root": None},
                 )
-            out = self.display_path(self.output_root)
+            out = _cut(self.display_path(self.output_root), ROOT_SHOWN, ROOT_TOKENS)
             raise PathRefused(
                 f"{shown} is outside the writable output root",
-                fix=f"write under {short_path(out, PATH_SHOWN)}, "
+                fix="write under the output root, "
                 "or set the output root with --out or [roots] output in cutscene.toml",
-                details={"path": shown, "output_root": short_path(out, PATH_SHOWN)},
+                details={"path": shown, "output_root": out},
             )
         return rebased
+
+    def _refuse_if_root_moved(self, given: Path, shown: str, *, write: bool) -> None:
+        """Raise a clear refusal when ``given`` lies under a root that no longer leads to its pin.
+
+        A root replaced by a link after the configuration was built (an output
+        folder, or a ``.cache`` planted before first use) refuses every path
+        under it. Saying which root moved tells the caller what to remove,
+        where "outside the roots" would only puzzle them.
+        """
+        lexical = Path(os.path.normpath(given))
+        writable = self.write_roots()
+        for root, pin in self._pinned().pairs:
+            if write and root not in writable:
+                continue
+            plain = Path(os.path.normpath(root))
+            if lexical != plain and plain not in lexical.parents:
+                continue
+            try:
+                now: Path | None = _real(plain)
+            except PathRefused:
+                now = None
+            if now is not None and safefs.same_location(now, pin):
+                continue
+            where = _cut(self.display_path(root), ROOT_SHOWN, ROOT_TOKENS)
+            raise PathRefused(
+                f"{shown} is refused: the root {where} has been replaced by a link "
+                "since cutscene started, and cutscene does not follow links at its roots",
+                code="link_in_the_way",
+                fix="delete that link (cutscene creates its output and cache folders itself), "
+                "or start cutscene again with the folder the link leads to as a root",
+                details={"path": shown, "root": where},
+            )
+
+    def _roots_details(self) -> dict[str, Any]:
+        """The read roots for a refusal's details, capped to fit the error budget.
+
+        When some are left out, every root is written to a detail file in the
+        cache (best effort) and its path is given as ``detail``.
+        """
+        roots = self.read_roots()
+        shown, left_out = _capped(
+            [self.display_path(r) for r in roots],
+            count=ROOTS_LISTED,
+            each_chars=ROOT_SHOWN,
+            each_tokens=ROOT_TOKENS,
+            total_tokens=ROOTS_TOKENS,
+        )
+        details: dict[str, Any] = {"roots": shown}
+        if left_out:
+            details["roots_left_out"] = left_out
+            detail = self._write_roots_detail()
+            if detail is not None:
+                details["detail"] = detail
+        return details
+
+    def _write_roots_detail(self) -> str | None:
+        """Write every read and write root to ``<cache>/config/<key>.roots.json``; its display path, or None when it cannot be written."""
+        body = {
+            "read_roots": [os.fspath(r) for r in self.read_roots()],
+            "write_roots": [os.fspath(r) for r in self.write_roots()],
+        }
+        text = json.dumps(body, indent=1, ensure_ascii=False) + "\n"
+        try:
+            path = self.cache_path("config", cache_key("roots", text), ".roots.json")
+            self.write_text(path, text)
+        except (CutsceneError, OSError, ValueError):
+            return None
+        return _cut(self.display_path(path), ROOT_SHOWN, ROOT_TOKENS)
 
     def recheck(self, real: Path, *, write: bool = False) -> Path:
         """Resolve ``real`` again and refuse if it no longer leads to itself.
@@ -497,7 +634,7 @@ class Config(BaseModel):
         """
         again = self.resolve_write(real) if write else self.resolve_read(real, must_exist=False)
         if not safefs.same_location(again, real):
-            shown = short_path(real, PATH_SHOWN)
+            shown = _cut(real)
             raise PathRefused(
                 f"{shown} changed after it was checked: it now leads elsewhere",
                 code="path_outside_roots",
@@ -532,7 +669,7 @@ class Config(BaseModel):
         given = _absolute(path, self.base_dir)
         real = self.resolve_write(given)
         if os.path.islink(given) or os.path.islink(real):
-            shown = short_path(path, PATH_SHOWN)
+            shown = _cut(path)
             raise PathRefused(
                 f"{shown} is a symbolic link; cutscene does not write through links",
                 code="link_in_the_way",
@@ -897,29 +1034,66 @@ def load_config(
         source, origin = here / CONFIG_FILENAME, f"./{CONFIG_FILENAME}"
     if source is None:
         return default_config(here, env=environ)
-    if not source.is_file():
+    # A config error is raised before any root exists, so there is no folder
+    # cutscene may write a detail file into: the error itself is capped and
+    # says how many problems it left out.
+    name = _cut(source.name, ROOT_SHOWN, ROOT_TOKENS)
+    shown = _cut(source.as_posix())
+    try:
+        present = source.is_file()
+        why = "does not exist"
+    except OSError as exc:  # a name too long for the file system, a folder that cannot be searched
+        present, why = False, f"cannot be opened ({exc.strerror or type(exc).__name__})"
+    if not present:
         raise NotFound(
-            f"config file {source.name} from {origin} does not exist",
+            f"config file {name} from {origin} {why}",
             fix=f"create it, or unset {ENV_CONFIG} to use ./{CONFIG_FILENAME} or the defaults",
-            details={"path": source.as_posix()},
+            details={"path": shown},
         )
     try:
-        data = tomllib.loads(source.read_text(encoding="utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        text = source.read_text(encoding="utf-8")
+    except OSError as exc:
         raise InvalidInput(
-            f"{source.name} is not valid TOML: {exc}", details={"path": source.as_posix()}
+            f"config file {name} cannot be read ({exc.strerror or type(exc).__name__})",
+            fix="check the file's permissions",
+            details={"path": shown},
+        ) from None
+    except UnicodeDecodeError:
+        raise InvalidInput(
+            f"{name} is not valid TOML: it is not UTF-8 text",
+            fix="save the file as UTF-8",
+            details={"path": shown},
+        ) from None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise InvalidInput(
+            f"{name} is not valid TOML: {_cut(exc, PROBLEM_SHOWN, PROBLEMS_TOKENS)}",
+            details={"path": shown},
         ) from None
     try:
         file = _ConfigFile.model_validate(data)
     except ValidationError as exc:
-        problems = [
+        found = [
             f"{'.'.join(str(part) for part in err['loc']) or '(top level)'}: {err['msg']}"
             for err in exc.errors()
         ]
+        problems, left_out = _capped(
+            found,
+            count=PROBLEMS_LISTED,
+            each_chars=PROBLEM_SHOWN,
+            each_tokens=PROBLEMS_TOKENS // 2,
+            total_tokens=PROBLEMS_TOKENS,
+        )
+        details: dict[str, Any] = {"path": shown, "problems": problems}
+        if left_out:
+            details["problems_left_out"] = left_out
+        first = problems[0] if problems else _cut(found[0], 60, 30)
         raise InvalidInput(
-            f"{source.name} has {len(problems)} problem(s): " + "; ".join(problems),
+            f"{name} has {len(found)} problem(s), the first: {first}",
             fix="known tables are [roots] (footage, output, packs), [cache] (dir), "
-            "[ffmpeg] (ffmpeg, ffprobe), [chrome] (path) and [asr] (engine, model)",
-            details={"path": source.as_posix(), "problems": problems},
+            "[ffmpeg] (ffmpeg, ffprobe), [chrome] (path) and [asr] (engine, model)"
+            + ("; fix the listed problems and run again to see the rest" if left_out else ""),
+            details=details,
         ) from None
     return _build(file, base=source.parent.absolute(), source=source, env=environ)

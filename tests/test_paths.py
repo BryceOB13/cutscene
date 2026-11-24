@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
@@ -647,3 +648,225 @@ def test_links_an_export_makes_are_tracked_and_cleared(conf: cfg.Config, tree: P
     assert result.removed == ["public/media"]
     assert (tree / "out" / "proj" / "public" / "theirs").is_symlink()
     assert (tree / "footage" / "deep").is_dir()
+
+
+# ---------------------------------------------------------------- review of wave 1: S1, S2 and envelopes
+#
+# Each test below reproduces a finding of the cross-vendor review of wave 1
+# (commit 6ae2b95), where the bad behaviour was observed. Every one fails on
+# that commit's config.
+
+CACHE_NAMESPACES = (
+    "probe",
+    "transcribe",
+    "sheets",
+    "beats",
+    "proxy",
+    "text",
+    "audio",
+    "validate",
+    "context",
+    "estimate",
+    "reference",
+    "render",
+    "config",
+)
+
+CARD_EDL = {
+    "schema": "edl/1",
+    "timeline": {"width": 64, "height": 64, "fps": "30/1"},
+    "sources": {},
+    "video": [{"id": "card", "kind": "card", "text": "x", "duration": 0.5}],
+}
+
+
+def _tree_names(folder: Path) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+
+
+def test_s1_a_planted_cache_root_names_the_root_that_moved(conf: cfg.Config, tree: Path) -> None:
+    """S1: ``resolve_write('out/.cache/r1')`` returned a path under ``outside/``."""
+    (tree / "out").mkdir()
+    (tree / "outside" / "anything").mkdir()
+    (tree / "out" / ".cache").symlink_to(tree / "outside" / "anything")
+    for call in (
+        lambda: conf.resolve_write("out/.cache/r1"),
+        lambda: conf.resolve_read("out/.cache/r1", must_exist=False),
+        lambda: conf.write_text("out/.cache/r1/plan.json", "{}"),
+        lambda: conf.work_dir("render", cfg.WriteLog()),
+    ):
+        with pytest.raises(PathRefused):
+            call()
+    with pytest.raises(PathRefused) as err:
+        conf.resolve_write("out/.cache/r1")
+    assert err.value.code == "link_in_the_way"
+    assert err.value.details["root"] == "out/.cache"
+    assert json_tokens(envelope_for_exception(err.value).to_compact_dict()) <= 500
+    assert _tree_names(tree / "outside" / "anything") == []
+    assert conf.can_write("out/x.json")
+
+
+def test_s1_an_explicit_cache_folder_planted_as_a_link_is_refused(tree: Path) -> None:
+    """S1, with ``[cache] dir`` set: the cache root is pinned too, not only the derived one."""
+    conf = cfg.explicit_config(
+        [tree / "footage"], tree / "out", base_dir=tree, cache_dir=tree / "out" / "cache", env={}
+    )
+    (tree / "out").mkdir()
+    (tree / "out" / "cache").symlink_to(tree / "outside")
+    with pytest.raises(PathRefused):
+        conf.cache_path("probe", cfg.cache_key("e"), ".json")
+    with pytest.raises(PathRefused) as err:
+        conf.resolve_write("out/cache/probe/x.json")
+    assert err.value.code == "link_in_the_way"
+    with pytest.raises(PathRefused):
+        conf.resolve_read("out/cache/secret.txt")
+    _outside_untouched(tree)
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg and ffprobe are not on PATH",
+)
+def test_s1_render_into_a_planted_cache_writes_nothing_outside(
+    conf: cfg.Config, tree: Path
+) -> None:
+    """S1 end to end: render with ``out_dir: out/.cache/r1`` wrote its master, edl.json, plan.json,
+    provenance.csv, receipt.json and stems/ outside the output root, and returned ok."""
+    from cutscene.tools.registry import ToolContext, call_tool
+
+    (tree / "out").mkdir()
+    (tree / "outside" / "anything").mkdir()
+    (tree / "out" / ".cache").symlink_to(tree / "outside" / "anything")
+    envelope = call_tool(
+        "render",
+        {"edl": CARD_EDL, "out_dir": "out/.cache/r1", "draft": False},
+        ToolContext.create(conf),
+    )
+    assert envelope.status == "refused", envelope.to_compact_dict()
+    assert _tree_names(tree / "outside" / "anything") == []
+    _outside_untouched(tree, expect={"secret.txt", "victim.json", "anything"})
+    assert json_tokens(envelope.to_compact_dict()) <= 500
+
+
+@pytest.mark.parametrize("namespace", CACHE_NAMESPACES)
+def test_s2_every_cache_namespace_link_is_refused(
+    conf: cfg.Config, tree: Path, namespace: str
+) -> None:
+    """S2: ``cache_path`` ran ``mkdir`` and returned a path through any namespace link."""
+    conf.cache_dir.mkdir(parents=True)
+    (conf.cache_dir / namespace).symlink_to(tree / "outside")
+    with pytest.raises(PathRefused):
+        conf.cache_path(namespace, cfg.cache_key(namespace), ".json")
+    with pytest.raises(PathRefused):
+        conf.work_dir(namespace, cfg.WriteLog())
+    with pytest.raises(PathRefused):
+        conf.write_text(conf.cache_dir / namespace / "x.json", "{}")
+    _outside_untouched(tree)
+
+
+def test_s2_a_namespace_link_planted_deeper_in_the_cache_root_is_refused(
+    conf: cfg.Config, tree: Path
+) -> None:
+    """S2, one level up: the cache folder's parent chain is walked without following links."""
+    (tree / "out").mkdir()
+    (tree / "elsewhere").mkdir()
+    (tree / "elsewhere" / "probe").symlink_to(tree / "outside")
+    (tree / "out" / ".cache").symlink_to(tree / "elsewhere")
+    with pytest.raises(PathRefused):
+        conf.cache_path("probe", cfg.cache_key("d"), ".json")
+    _outside_untouched(tree)
+
+
+def _plant_namespace(config: cfg.Config, outside: Path, namespace: str) -> Path:
+    target = outside / namespace
+    target.mkdir(parents=True)
+    config.cache_dir.mkdir(parents=True, exist_ok=True)
+    (config.cache_dir / namespace).symlink_to(target, target_is_directory=True)
+    return target
+
+
+def test_s2_contact_sheet_through_a_linked_namespace_writes_nothing_outside(
+    tool_config: cfg.Config, tool_ctx: object, tmp_path: Path
+) -> None:
+    """S2 end to end: contact_sheet wrote ``<key>.png`` and ``<key>.json`` outside, then returned refused."""
+    from cutscene.tools.registry import call_tool
+
+    target = _plant_namespace(tool_config, tmp_path / "outside", "sheets")
+    envelope = call_tool("contact_sheet", {"paths": ["clips"]}, tool_ctx)  # type: ignore[arg-type]
+    assert envelope.status != "ok", envelope.to_compact_dict()
+    assert _tree_names(target) == []
+    assert json_tokens(envelope.to_compact_dict()) <= 500
+
+
+def test_s2_probe_through_a_linked_namespace_writes_nothing_outside(
+    tool_config: cfg.Config, tool_ctx: object, tmp_path: Path
+) -> None:
+    """S2 end to end (the review's repro_paths): probe returned ok and left its entries outside."""
+    from cutscene.tools.registry import call_tool
+
+    target = _plant_namespace(tool_config, tmp_path / "outside", "probe")
+    envelope = call_tool("probe", {"paths": ["clips"]}, tool_ctx)  # type: ignore[arg-type]
+    assert _tree_names(target) == [], envelope.to_compact_dict()
+
+
+def test_e3_a_refusal_with_long_roots_fits_the_budget_and_writes_them_all(tree: Path) -> None:
+    """Twenty long roots made a 2,500-token refusal; now the list is cut and the rest go to a detail file."""
+    far = tree / ("long_" + "d" * 60) / ("deeper_" + "e" * 60)
+    roots = []
+    for i in range(25):
+        root = far / f"footage_root_number_{i:02d}_with_a_long_descriptive_name"
+        root.mkdir(parents=True)
+        roots.append(root)
+    conf = cfg.explicit_config(roots, tree / "out", base_dir=tree / "project", env={})
+    with pytest.raises(PathRefused) as err:
+        conf.resolve_read(tree / "outside" / "secret.txt")
+    details = err.value.details
+    assert details["roots_left_out"] == 27 - len(details["roots"])
+    assert json_tokens(envelope_for_exception(err.value).to_compact_dict()) <= 500
+    detail_files = sorted((conf.cache_dir / "config").glob("*.roots.json"))
+    assert len(detail_files) == 1 and details["detail"].endswith(".roots.json")
+    written = json.loads(detail_files[0].read_text(encoding="utf-8"))
+    assert written["read_roots"][:25] == [str(r) for r in roots]
+    _outside_untouched(tree)
+
+
+def test_e3_a_path_in_another_script_is_cut_by_tokens(conf: cfg.Config, tree: Path) -> None:
+    """160 characters of CJK are about 160 tokens, and the path is shown twice."""
+    path = "/" + "影片" * 400 + "/x.mov"
+    for call in (
+        lambda: conf.resolve_read(path),
+        lambda: conf.resolve_write(path),
+        lambda: conf.resolve_read("footage/" + "影" * 400, kind="file"),
+    ):
+        with pytest.raises((PathRefused, NotFound)) as err:
+            call()
+        assert json_tokens(envelope_for_exception(err.value).to_compact_dict()) <= 500
+
+
+def test_e3_a_config_file_with_many_problems_fits_the_budget(tree: Path) -> None:
+    """A config file with 300 unknown keys made an 11,780-token error."""
+    from cutscene.errors import InvalidInput
+
+    source = tree / cfg.CONFIG_FILENAME
+    source.write_text(
+        "[roots]\n" + "".join(f"bad_key_{i}_{'z' * 50} = 1\n" for i in range(300)),
+        encoding="utf-8",
+    )
+    with pytest.raises(InvalidInput) as err:
+        cfg.load_config(source, env={})
+    details = err.value.details
+    assert "300 problem(s)" in str(err.value)
+    assert details["problems_left_out"] == 300 - len(details["problems"]) > 0
+    assert json_tokens(envelope_for_exception(err.value).to_compact_dict()) <= 500
+    source.write_text("[" + "k" * 3000 + "]\nx = 1\n", encoding="utf-8")
+    with pytest.raises(InvalidInput) as err:
+        cfg.load_config(source, env={})
+    assert json_tokens(envelope_for_exception(err.value).to_compact_dict()) <= 500
+    source.write_text("[roots\n" + "x" * 5000, encoding="utf-8")
+    with pytest.raises(InvalidInput) as err:
+        cfg.load_config(source, env={})
+    assert json_tokens(envelope_for_exception(err.value).to_compact_dict()) <= 500
+    deep = tree / ("q" * 200) / ("r" * 200) / ("影" * 200) / "missing.toml"
+    with pytest.raises(NotFound) as missing:
+        cfg.load_config(deep, env={})
+    assert json_tokens(envelope_for_exception(missing.value).to_compact_dict()) <= 500
