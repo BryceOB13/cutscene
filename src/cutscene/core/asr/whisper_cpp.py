@@ -1,0 +1,289 @@
+"""The whisper.cpp engine: the ``whisper-cli`` binary. Owned by module M2.
+
+Install whisper.cpp (``brew install whisper-cpp`` on a Mac, or build it) so
+``whisper-cli`` is on ``PATH``. Models are ggml files. A model is given as a
+path to a ``.bin`` file or as a short name (``large-v3-turbo``, ``small.en``);
+a short name is looked up as ``ggml-<name>.bin`` in the ``WHISPER_CPP_MODELS``
+folder, else in ``<user cache>/models/whisper.cpp`` (``~/.cache/cutscene`` by
+default). :meth:`WhisperCppEngine.fetch` downloads a named model there from
+the ``ggerganov/whisper.cpp`` repository on Hugging Face.
+
+The engine writes the 16 kHz mono samples to a temporary WAV file under the
+transcribe cache, runs ``whisper-cli`` with one word per segment and full JSON
+output, and groups the words into phrases.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import wave
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from cutscene.config import Config, user_cache_dir
+from cutscene.core.asr.common import (
+    ASR_SAMPLE_RATE,
+    cpu_threads,
+    group_words,
+    install_fix,
+    load_audio,
+    module_present,
+)
+from cutscene.errors import ToolError, Unavailable
+from cutscene.schemas.transcript import EngineStatus, TranscriptSegment, Word
+
+__all__ = ["BINARIES", "DEFAULT_MODEL", "WhisperCppEngine", "parse_full_json"]
+
+DEFAULT_MODEL = "large-v3-turbo"
+"""The model used when none is named."""
+
+BINARIES: tuple[str, ...] = ("whisper-cli", "whisper-cpp")
+"""Binary names tried on ``PATH``, in order."""
+
+ENV_MODELS = "WHISPER_CPP_MODELS"
+"""Environment variable naming a folder of ggml model files."""
+
+_HF_REPO = "ggerganov/whisper.cpp"
+_HF_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{name}"
+
+
+def binary() -> str | None:
+    """The whisper.cpp binary on ``PATH``, or None."""
+    for name in BINARIES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def models_dir() -> Path:
+    """Where named ggml models are looked up and downloaded."""
+    env = os.environ.get(ENV_MODELS, "").strip()
+    if env:
+        return Path(env).expanduser()
+    return user_cache_dir() / "models" / "whisper.cpp"
+
+
+def model_file(model: str) -> Path:
+    """The ggml file for a model name or path."""
+    candidate = Path(model).expanduser()
+    if candidate.suffix == ".bin" or candidate.is_absolute():
+        return candidate
+    return models_dir() / f"ggml-{model}.bin"
+
+
+def _word_probability(tokens: Any) -> float | None:
+    probs = []
+    for tok in tokens or []:
+        if not isinstance(tok, Mapping):
+            continue
+        text = str(tok.get("text", ""))
+        if text.startswith("[_") or text.startswith("<|"):
+            continue
+        p = tok.get("p")
+        if isinstance(p, (int, float)) and np.isfinite(p):
+            probs.append(min(1.0, max(0.0, float(p))))
+    return round(sum(probs) / len(probs), 4) if probs else None
+
+
+def parse_full_json(doc: Mapping[str, Any]) -> tuple[list[TranscriptSegment], str | None]:
+    """Phrases and the language from ``whisper-cli --output-json-full`` run with one word per segment.
+
+    Each entry of ``transcription`` is one word: ``offsets.from`` and
+    ``offsets.to`` in milliseconds, ``text`` with its leading space, and
+    ``tokens`` with a probability ``p`` each. Words are grouped into phrases
+    with :func:`cutscene.core.asr.common.group_words`.
+    """
+    words: list[Word] = []
+    for item in doc.get("transcription") or []:
+        if not isinstance(item, Mapping):
+            continue
+        text = str(item.get("text", "")).strip()
+        if not text or (text.startswith("[") and text.endswith("]")):
+            continue
+        offsets = item.get("offsets") or {}
+        try:
+            start = max(0.0, float(offsets.get("from", 0)) / 1000.0)
+            end = max(start, float(offsets.get("to", 0)) / 1000.0)
+        except (TypeError, ValueError):
+            continue
+        words.append(
+            Word(
+                word=text,
+                start=round(start, 3),
+                end=round(end, 3),
+                probability=_word_probability(item.get("tokens")),
+            )
+        )
+    result = doc.get("result") or {}
+    language = result.get("language") if isinstance(result, Mapping) else None
+    return group_words(words), (str(language) if language else None)
+
+
+def _write_wav(samples: np.ndarray, out: Path) -> None:
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).round().astype("<i2")
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(ASR_SAMPLE_RATE)
+        w.writeframes(pcm.tobytes())
+
+
+class WhisperCppEngine:
+    """whisper.cpp through its command-line binary."""
+
+    name = "whisper.cpp"
+    default_model = DEFAULT_MODEL
+    last_language: str | None = None
+    """The language the latest call detected or was given."""
+
+    def installed(self) -> bool:
+        """True when ``whisper-cli`` (or ``whisper-cpp``) is on ``PATH``."""
+        return binary() is not None
+
+    def status(self, *, model: str | None, offline: bool, config: Config) -> EngineStatus:
+        """Whether the binary and the model file are on this machine. Never downloads."""
+        name = model or DEFAULT_MODEL
+        found = binary()
+        if found is None:
+            return EngineStatus(
+                engine=self.name,
+                available=False,
+                model=name,
+                detail="whisper-cli is not on PATH",
+                fix=install_fix(self.name),
+            )
+        cached = model_file(name).is_file()
+        return EngineStatus(
+            engine=self.name,
+            available=True,
+            model=name,
+            model_cached=cached,
+            detail=f"{Path(found).name} on PATH; {name} model file "
+            + ("on disk" if cached else "not on disk"),
+            fix=None if cached else "cutscene doctor --fetch-models",
+        )
+
+    def transcribe(
+        self,
+        audio: Path,
+        *,
+        model: str | None,
+        language: str | None,
+        config: Config,
+        progress: Callable[[float], None] | None = None,
+    ) -> list[TranscriptSegment]:
+        """Recognize the speech of ``audio`` (any media file with sound)."""
+        exe = binary()
+        if exe is None:
+            raise Unavailable(
+                "the whisper.cpp speech engine is not installed on this machine",
+                feature="asr",
+                fix=install_fix(self.name),
+            )
+        name = model or DEFAULT_MODEL
+        weights = model_file(name)
+        if not weights.is_file():
+            raise Unavailable(
+                f"the whisper.cpp model file {weights.name} is not on disk",
+                feature="asr-model",
+                fix="cutscene doctor --fetch-models",
+            )
+        samples = load_audio(audio)
+        if progress is not None:
+            progress(0.0)
+        work_root = config.cache_dir / "transcribe"
+        work_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="wcpp_", dir=work_root) as tmp:
+            wav = Path(tmp) / "audio.wav"
+            _write_wav(samples, wav)
+            out_base = Path(tmp) / "out"
+            argv = [
+                exe,
+                "-m",
+                str(weights),
+                "-f",
+                str(wav),
+                "-l",
+                language or "auto",
+                "-t",
+                str(cpu_threads()),
+                "-ml",
+                "1",
+                "-sow",
+                "-ojf",
+                "-of",
+                str(out_base),
+                "-np",
+            ]
+            timeout = max(600.0, 20.0 * len(samples) / ASR_SAMPLE_RATE)
+            try:
+                proc = subprocess.run(
+                    argv, capture_output=True, text=True, timeout=timeout, check=False
+                )
+            except subprocess.TimeoutExpired:
+                raise ToolError(
+                    f"whisper.cpp did not finish {audio.name} within {timeout:.0f} s",
+                    code="asr_failed",
+                    fix="use a smaller model, or pass engine: mlx-whisper or faster-whisper",
+                ) from None
+            out_json = out_base.with_suffix(".json")
+            if proc.returncode != 0 or not out_json.is_file():
+                tail = "\n".join((proc.stderr or "").strip().splitlines()[-8:])
+                raise ToolError(
+                    f"whisper.cpp exited with code {proc.returncode} on {audio.name}: {tail}",
+                    code="asr_failed",
+                    fix="run whisper-cli by hand on the file to see the full error",
+                )
+            try:
+                doc = json.loads(out_json.read_text(encoding="utf-8", errors="replace"))
+            except json.JSONDecodeError as exc:
+                raise ToolError(
+                    f"whisper.cpp wrote JSON that does not parse: {exc}",
+                    code="asr_failed",
+                    fix="update whisper.cpp",
+                ) from None
+        segments, detected = parse_full_json(doc if isinstance(doc, Mapping) else {})
+        self.last_language = language or detected
+        if progress is not None:
+            progress(1.0)
+        return segments
+
+    def fetch(self, model: str | None, *, config: Config) -> EngineStatus:
+        """Download a named ggml model into :func:`models_dir`."""
+        name = model or DEFAULT_MODEL
+        target = model_file(name)
+        if target.is_file() or Path(name).expanduser().suffix == ".bin":
+            return self.status(model=name, offline=True, config=config)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if module_present("huggingface_hub"):
+                from huggingface_hub import hf_hub_download
+
+                hf_hub_download(repo_id=_HF_REPO, filename=target.name, local_dir=target.parent)
+            else:
+                partial = target.with_suffix(".part")
+                with (
+                    urllib.request.urlopen(_HF_URL.format(name=target.name), timeout=60) as resp,
+                    partial.open("wb") as fh,
+                ):
+                    shutil.copyfileobj(resp, fh, length=1 << 20)
+                partial.replace(target)
+        except Exception as exc:  # noqa: BLE001 - network errors vary
+            return EngineStatus(
+                engine=self.name,
+                available=binary() is not None,
+                model=name,
+                model_cached=False,
+                detail=f"downloading {target.name} failed: {type(exc).__name__}: {exc}",
+                fix="check the network connection and run cutscene doctor --fetch-models again",
+            )
+        return self.status(model=name, offline=True, config=config)
