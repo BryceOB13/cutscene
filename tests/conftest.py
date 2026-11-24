@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
@@ -28,6 +29,14 @@ import pytest
 
 from cutscene.config import Config, explicit_config
 from cutscene.tools.registry import ToolContext
+
+# Numba, which librosa uses, writes its compile cache beside the installed
+# package or in the user's cache folder. Where neither can be written (a
+# read-only environment, a sandbox) the librosa comparison test errors, so the
+# cache goes to a temporary folder unless the caller chose one.
+os.environ.setdefault(
+    "NUMBA_CACHE_DIR", os.path.join(tempfile.gettempdir(), "cutscene-tests-numba")
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
