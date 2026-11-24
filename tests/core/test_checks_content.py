@@ -575,3 +575,320 @@ def test_onset_refinement_keeps_words_inside_continuous_speech(
     assert onsets[0] == 12.087  # inside a phrase: the transcript time stands
     assert onsets[1] == 16.024  # the region after belongs to the next word
     assert onsets[2] == 12.009  # after a pause: the region start on the stem
+
+
+# ---------------------------------------------------------------- the file, the receipt and the folder
+#
+# Regression tests for the wave 1 cross-review (F4, F8, C1 to C5 and the receipt
+# filter): each one failed on commit 6ae2b95.
+
+
+def _clip_like(folder: Path, color: str, *, source: str = "color") -> Path:
+    """Replace the folder's mp4 with a clip of the same size and frame count: a solid color or testsrc2."""
+    receipt = Receipt.from_json((folder / "receipt.json").read_bytes())
+    out = receipt.outputs[0]
+    target = folder / out.path
+    made = folder / ".replacement.mp4"
+    lavfi = (
+        f"color={color}:s={out.width}x{out.height}:r=30"
+        if source == "color"
+        else f"testsrc2=s={out.width}x{out.height}:r=30"
+    )
+    ff.run_ffmpeg(
+        ["-f", "lavfi", "-i", lavfi, "-frames:v", str(out.frames), *cf.encode_args(), str(made)]
+    )
+    made.replace(target)
+    return target
+
+
+def _receipt_names(folder: Path, target: Path) -> None:
+    """Edit the receipt so it records the file now at ``target`` (an attacker who edits both)."""
+    import hashlib
+
+    receipt = Receipt.from_json((folder / "receipt.json").read_bytes())
+    receipt.outputs[0].sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
+    receipt.outputs[0].size_bytes = target.stat().st_size
+    (folder / "receipt.json").write_text(receipt.to_json())
+
+
+def _gray_reference(**_: Any) -> Any:
+    def ref(receipt: Receipt, rendition: str, out_frame: int, **kw: Any) -> np.ndarray:
+        out = next(o for o in receipt.outputs if o.rendition == rendition)
+        return np.full((out.height, out.width, 3), 128, dtype=np.uint8)
+
+    return ref
+
+
+def test_a_replaced_file_fails_provenance_and_edl_matches_render(
+    seams: list[str], cfg: Config, good: Path, work: Path
+) -> None:
+    """C3, F8: same frame count, different pictures. edl_matches_render passed it before."""
+    folder = copy_render(good, work / "replaced_file")
+    _clip_like(folder, "red")
+    report = run_checks(folder, config=cfg, check_set=only("provenance", "edl_matches_render"))
+    for name in ("provenance", "edl_matches_render"):
+        result = check(report, name)
+        assert result.ok is False and result.hard is True, (name, result.detail)
+        assert "not the one the receipt rendered" in result.detail
+    assert report.ok is False
+
+
+def test_a_static_render_replaced_by_red_fails_on_the_floor(
+    seams: list[str], cfg: Config, good: Path, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C1: every neighbor of a static picture is the same picture, so only the floor can fail it."""
+    monkeypatch.setattr(base, "reference_frame", _gray_reference())
+    folder = copy_render(good, work / "static_red")
+    _receipt_names(folder, _clip_like(folder, "0x808080"))
+    result = check(run_checks(folder, config=cfg, check_set=only("provenance")), "provenance")
+    assert result.ok is True, result.detail
+    assert result.measured["low_db"] > 30
+    base.clear_memos()
+    _receipt_names(folder, _clip_like(folder, "red"))
+    result = check(run_checks(folder, config=cfg, check_set=only("provenance")), "provenance")
+    assert result.ok is False, result.detail
+    assert result.measured["low_db"] < 10 and "floor" in result.detail
+
+
+def test_a_render_with_no_clip_frames_is_compared_segment_by_segment(
+    seams: list[str], cfg: Config, good: Path, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C2: with no frame the neighbor test can sample, provenance passed on 0 of 0."""
+    monkeypatch.setattr(base, "reference_frame", _gray_reference())
+    folder = copy_render(good, work / "stills_only")
+
+    def as_stills(body: list[list[str]]) -> list[list[str]]:
+        for row in body:
+            row[2] = "still"
+        return body
+
+    _rewrite_provenance(folder, as_stills)
+    _receipt_names(folder, _clip_like(folder, "0x808080"))
+    result = check(run_checks(folder, config=cfg, check_set=only("provenance")), "provenance")
+    assert result.ok is True, result.detail
+    passed, sampled = (int(x) for x in result.measured["neighbor"].split("/"))
+    assert sampled >= 3 and passed == sampled
+    base.clear_memos()
+    _receipt_names(folder, _clip_like(folder, "unused", source="testsrc2"))
+    result = check(run_checks(folder, config=cfg, check_set=only("provenance")), "provenance")
+    assert result.ok is False, result.detail
+    assert result.measured["neighbor"] != "0/0"
+
+
+def test_a_receipt_that_names_a_file_elsewhere_finds_nothing(
+    seams: list[str], cfg: Config, good: Path, work: Path, tmp_path: Path
+) -> None:
+    """C4, F4: a copy without its mp4 was graded against another folder's file, or one outside the roots."""
+    from cutscene.errors import NotFound
+
+    outside = tmp_path / "outside.mp4"
+    ff.run_ffmpeg(
+        ["-f", "lavfi", "-i", "color=blue:s=32x48:r=30:d=1", *cf.encode_args(), str(outside)]
+    )
+    assert not cfg.can_read(outside)
+    other = good / "checks_test_9x16.mp4"
+    for name, recorded in (
+        ("elsewhere_inside", str(other)),
+        ("elsewhere_outside", str(outside)),
+        ("elsewhere_climb", "../good/checks_test_9x16.mp4"),
+    ):
+        folder = copy_render(good, work / name)
+        (folder / "checks_test_9x16.mp4").unlink()
+        receipt = Receipt.from_json((folder / "receipt.json").read_bytes())
+        receipt.outputs[0].path = recorded
+        (folder / "receipt.json").write_text(receipt.to_json())
+        with pytest.raises(NotFound):
+            run_checks(folder, config=cfg, check_set=only("size", "edl_matches_render"))
+
+
+def test_a_linked_video_in_a_checked_folder_is_not_read(
+    seams: list[str], cfg: Config, good: Path, work: Path, tmp_path: Path
+) -> None:
+    """F4: a folder without a receipt listed a link to a file outside the roots and measured it."""
+    secret = tmp_path / "private.mp4"
+    ff.run_ffmpeg(
+        ["-f", "lavfi", "-i", "color=red:s=32x48:r=30:d=0.5", *cf.encode_args(), str(secret)]
+    )
+    folder = work / "linked_folder"
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir()
+    shutil.copy(good / "checks_test_9x16.mp4", folder / "mine.mp4")
+    (folder / "linked.mp4").symlink_to(secret)
+    report = run_checks(folder, config=cfg, check_set=only("size"))
+    measured = [(c.rendition, c.measured) for c in report.checks]
+    assert measured == [("file1", "180x320")], measured
+    (folder / "mine.mp4").unlink()
+    from cutscene.errors import NotFound
+
+    with pytest.raises(NotFound) as caught:
+        run_checks(folder, config=cfg, check_set=only("size"))
+    assert caught.value.details["left_out"] == 1
+
+
+def test_a_linked_receipt_or_edit_list_is_not_followed(
+    seams: list[str], cfg: Config, good: Path, work: Path, tmp_path: Path
+) -> None:
+    """F4: receipt.json and edl.json were read through links out of the folder."""
+    from cutscene.errors import PathRefused
+
+    folder = copy_render(good, work / "linked_receipt")
+    moved = tmp_path / "receipt.json"
+    shutil.move(folder / "receipt.json", moved)
+    (folder / "receipt.json").symlink_to(moved)
+    with pytest.raises(PathRefused):
+        run_checks(folder, config=cfg, check_set=only("size"))
+    folder = copy_render(good, work / "linked_edl")
+    moved = tmp_path / "edl.json"
+    shutil.move(folder / "edl.json", moved)
+    (folder / "edl.json").symlink_to(moved)
+    result = check(
+        run_checks(folder, config=cfg, check_set=only("edl_matches_render")), "edl_matches_render"
+    )
+    assert result.ok is None and "not a file inside" in result.detail
+
+
+def test_an_edit_list_that_was_not_rendered_is_not_graded(
+    seams: list[str], cfg: Config, good: Path, work: Path
+) -> None:
+    """C5: a replaced edl.json made every check that needs the edit list grade an edit never rendered."""
+    folder = copy_render(good, work / "other_edit")
+    doc = json.loads((folder / "edl.json").read_text())
+    doc["captions"]["cues"] = doc["captions"]["cues"][:1]
+    (folder / "edl.json").write_text(json.dumps(doc))
+    report = run_checks(
+        folder, config=cfg, check_set=only("caption_coverage", "edl_matches_render")
+    )
+    coverage = check(report, "caption_coverage")
+    assert coverage.ok is None and "sha256 differs" in coverage.detail
+    matches = check(report, "edl_matches_render")
+    assert matches.ok is False and matches.hard is True and "sha256 differs" in matches.detail
+    assert report.ok is False
+
+
+def test_an_edited_receipt_grade_is_never_run(
+    seams: list[str],
+    cfg: Config,
+    good: Path,
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Receipt filter: look_filters edited to curves=plot=<file> wrote a file outside the output root."""
+    calls: list[int] = []
+    real = base.reference_frame
+
+    def spy(*args: Any, **kw: Any) -> Any:
+        calls.append(1)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(base, "reference_frame", spy)
+    victim = tmp_path / "injected.plt"
+    for name, transform in (
+        ("plot_filter", {"look": None, "look_filters": [f"curves=plot={victim}"]}),
+        ("plot_matrix", {"matrix": f"bt709:plot={victim}"}),
+    ):
+        folder = copy_render(good, work / name)
+        receipt = Receipt.from_json((folder / "receipt.json").read_bytes())
+        leaf = {
+            "kind": "clip",
+            "file": "clips/talk.mp4",
+            "size": [180, 320],
+            "crop": [0, 0, 180, 320],
+            "fps": "30/1",
+            "matrix": "bt709",
+            "range": "tv",
+        }
+        leaf.update(transform)
+        receipt.transforms = {"t0000000": leaf}
+        (folder / "receipt.json").write_text(receipt.to_json())
+        result = check(run_checks(folder, config=cfg, check_set=only("provenance")), "provenance")
+        assert result.ok is False and result.hard is True, result.detail
+        assert "cannot be trusted" in result.detail
+    assert not calls and not victim.exists()
+
+
+def test_a_report_written_through_a_link_is_refused(
+    seams: list[str], cfg: Config, good: Path, work: Path, tmp_path: Path
+) -> None:
+    """checks.json is never written through a link planted at its name; it goes under the output root."""
+    from cutscene.core.checks import report_path
+
+    folder = copy_render(good, work / "linked_report")
+    victim = tmp_path / "victim.json"
+    victim.write_text("keep")
+    (folder / "checks.json").unlink(missing_ok=True)
+    (folder / "checks.json").symlink_to(victim)
+    run_checks(folder, config=cfg, check_set=only("size"))
+    assert victim.read_text() == "keep"
+    assert (folder / "checks.json").is_symlink()
+    written = report_path(folder, cfg)
+    assert written.parent.parent.name == "checks" and written.is_file()
+
+
+def test_a_linked_report_md_is_not_read(
+    seams: list[str], cfg: Config, good: Path, work: Path, tmp_path: Path
+) -> None:
+    """REPORT.md is read only when it is a file inside the render's folder."""
+    folder = copy_render(good, work / "linked_report_md")
+    secret = tmp_path / "REPORT.md"
+    secret.write_text("words from outside the roots\n")
+    (folder / "REPORT.md").unlink(missing_ok=True)
+    (folder / "REPORT.md").symlink_to(secret)
+    spec = Spec(require_report=True)
+    result = check(run_checks(folder, config=cfg, spec=spec, check_set=only("report")), "report")
+    assert result.ok is False and result.measured is None
+
+
+def test_each_problem_in_the_tool_result_fits_its_budget() -> None:
+    """Section 2: each problem adds at most 80 tokens, however long the check's detail or value."""
+    from cutscene.core.checks import problems_of
+    from cutscene.schemas.checks import CheckReport, CheckResult
+    from cutscene.tokens import json_tokens
+
+    long = CheckResult(
+        name="provenance",
+        version=1,
+        layer="content",
+        ok=False,
+        hard=True,
+        rendition="master",
+        measured={"rows": list(range(400))},
+        wanted="x" * 2000,
+        detail="Provenance disagrees with the file: " + "a very long reason; " * 200,
+    )
+    skipped = long.model_copy(update={"ok": None, "skipped": "s" * 3000, "detail": "s" * 3000})
+    reason = "the stems could not be read because " * 80
+    names = [
+        "cuts_between_words",
+        "caption_coverage",
+        "caption_sync",
+        "caption_layout",
+        "cuts_on_beat",
+        "end_card",
+        "music_under_voice",
+        "joins_clean",
+    ]
+    folded = [
+        long.model_copy(
+            update={"name": n, "ok": None, "hard": False, "skipped": reason, "detail": reason}
+        )
+        for n in names
+    ]
+    report = CheckReport(
+        check_set="test@1",
+        check_set_sha256="0" * 64,
+        out_dir=".",
+        ok=False,
+        passed=0,
+        failed=1,
+        skipped=1 + len(folded),
+        total=2 + len(folded),
+        checks=[long, skipped, *folded],
+    )
+    problems = problems_of(report)
+    assert len(problems) == 3
+    for problem in problems:
+        assert json_tokens(problem.model_dump(mode="json", exclude_defaults=True)) <= 80
+    assert "whole in checks.json" in problems[0].detail
+    assert "more listed in checks.json" in problems[2].detail

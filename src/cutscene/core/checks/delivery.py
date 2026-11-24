@@ -9,9 +9,11 @@ stretches from one ffmpeg pass of ``blackdetect`` and ``freezedetect``.
 
 from __future__ import annotations
 
+import os
 from fractions import Fraction
 from pathlib import Path
 
+from cutscene.config import Config
 from cutscene.core.checks import base
 from cutscene.core.checks.base import (
     CheckContext,
@@ -180,15 +182,18 @@ def check_color_tags(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResul
     return out
 
 
-def top_level_boxes(path: Path, *, limit: int = 64) -> list[str]:
+def top_level_boxes(path: Path, *, limit: int = 64, config: Config | None = None) -> list[str]:
     """The types of the top-level boxes of an ISO base media file, in file order.
 
     Reads only box headers (8 or 16 bytes each), so it costs a few reads even
-    on a large file. Stops at the first header that does not parse.
+    on a large file. Stops at the first header that does not parse. With
+    ``config`` the file is opened through the read roots, never through a
+    link swapped in after the check.
     """
     boxes: list[str] = []
-    size_total = path.stat().st_size
-    with path.open("rb") as fh:
+    opened = config.open_read(path) if config is not None else path.open("rb")
+    with opened as fh:
+        size_total = os.fstat(fh.fileno()).st_size
         pos = 0
         while pos + 8 <= size_total and len(boxes) < limit:
             fh.seek(pos)
@@ -219,7 +224,7 @@ def check_faststart(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResult
     want = bool(threshold(ctx, entry, "faststart"))
     out = []
     for rid, path in ctx.files.items():
-        boxes = top_level_boxes(path)
+        boxes = top_level_boxes(path, config=ctx.config)
         moov = boxes.index("moov") if "moov" in boxes else None
         mdat = boxes.index("mdat") if "mdat" in boxes else None
         first = moov is not None and (mdat is None or moov < mdat)

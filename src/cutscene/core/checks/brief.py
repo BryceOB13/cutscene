@@ -231,19 +231,24 @@ def check_report(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResult]:
     folder = _report_folder(ctx)
     if folder is None:
         raise Skip("the files are in more than one folder, so there is no one folder to look in")
-    path = folder / "REPORT.md"
-    text = path.read_text(encoding="utf-8", errors="replace").strip() if path.is_file() else ""
+    path = base.find_inside(ctx.config, folder, "REPORT.md")
+    there = path is not None
+    text = (
+        ctx.config.read_bytes(path).decode("utf-8", errors="replace").strip()
+        if path is not None
+        else ""
+    )
     ok = bool(text)
     detail = (
         f"REPORT.md holds {len(text.split())} words."
         if ok
-        else ("REPORT.md is empty." if path.is_file() else "The folder has no REPORT.md.")
+        else ("REPORT.md is empty." if there else "The folder has no REPORT.md file of its own.")
     )
     return [
         outcome(
             entry,
             ok,
-            measured=len(text.split()) if path.is_file() else None,
+            measured=len(text.split()) if there else None,
             wanted="non-empty REPORT.md",
             detail=detail,
         )

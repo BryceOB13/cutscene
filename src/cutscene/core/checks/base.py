@@ -21,6 +21,7 @@ that names no set file).
 from __future__ import annotations
 
 import functools
+import hashlib
 import importlib
 import math
 import os
@@ -32,8 +33,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
+from cutscene import safefs
 from cutscene.config import Config
-from cutscene.errors import Unavailable
+from cutscene.errors import InvalidInput, NotFound, PathRefused, Unavailable
 from cutscene.schemas.checks import CHECK_NAMES, CheckResult
 from cutscene.schemas.task import CheckSetEntry, Spec
 
@@ -459,15 +461,25 @@ def beat_grid(track: Path, config: Config) -> BeatGrid:
     return cast("BeatGrid", _attr("cutscene.core.beats", "beat_grid")(track, config=config))
 
 
-def load_receipt(path: Path) -> Receipt:
-    """M5's ``load_receipt``; the shared model parses the file when the renderer is not in this build."""
-    try:
-        fn = _attr("cutscene.core.render", "load_receipt")
-    except SeamMissing:
-        from cutscene.schemas.render import Receipt
+def load_receipt(path: Path, config: Config) -> Receipt:
+    """Parse ``receipt.json`` read through the configured read roots, never through a link out of them.
 
-        return Receipt.from_json(path.read_bytes())
-    return cast("Receipt", fn(path))
+    The shared model parses it, as M5's ``load_receipt`` does, so the read goes
+    through :meth:`Config.read_bytes`. Raises :class:`InvalidInput` when the
+    file is not a ``receipt/1`` document.
+    """
+    from pydantic import ValidationError
+
+    from cutscene.schemas.render import Receipt
+
+    data = config.read_bytes(path)
+    try:
+        return Receipt.from_json(data)
+    except ValidationError as exc:
+        raise InvalidInput(
+            f"{path.name} is not a receipt/1 document: {exc.error_count()} problem(s)",
+            fix="render the edit again to write a fresh receipt",
+        ) from None
 
 
 def read_provenance(path: Path, *, rendition: str | None = None) -> list[ProvenanceRow]:
@@ -476,7 +488,7 @@ def read_provenance(path: Path, *, rendition: str | None = None) -> list[Provena
 
 
 def reference_frame(
-    receipt: Receipt, rendition: str, out_frame: int, *, config: Config, source_frame: int
+    receipt: Receipt, rendition: str, out_frame: int, *, config: Config, source_frame: int | None
 ) -> np.ndarray:
     """M5's ``reference_frame`` with the edit's grade applied, as an RGB ``uint8`` array.
 
@@ -484,6 +496,7 @@ def reference_frame(
     the grade cancels out of the comparison. Comparing a graded frame with
     ungraded references put every listed frame near 25 dB on a real lineup
     with a warm look, where adjacent source frames differ by about 1 dB.
+    ``source_frame`` None keeps the provenance row's own frames (cards, stills).
     """
     arr = _attr("cutscene.core.render", "reference_frame")(
         receipt, rendition, out_frame, config=config, source_frame=source_frame, look=True
@@ -520,6 +533,12 @@ def wrap_lines(text: str, max_chars: int, max_lines: int) -> list[str]:
 def resolve_style(ref: str | None, pack: PackBundle | None) -> PackCaptions:
     """M6's ``resolve_style``."""
     return cast("PackCaptions", _attr("cutscene.core.text", "resolve_style")(ref, pack))
+
+
+def look_filters(look: Any, config: Config, pack: PackBundle | None) -> list[str]:
+    """M6's ``look_filters``: the ffmpeg filter strings a look renders with."""
+    found = _attr("cutscene.core.looks", "look_filters")(look, config=config, pack=pack)
+    return [str(x) for x in found]
 
 
 def lab_patch(image: np.ndarray, box: tuple[int, int, int, int]) -> tuple[float, float, float]:
@@ -647,41 +666,87 @@ def decode_frames(
     return out
 
 
-def out_path(ctx: CheckContext, recorded: str) -> Path:
-    """Find a file the receipt names (an output or a stem) on disk.
+def find_inside(config: Config, folder: Path, relative: str | os.PathLike[str]) -> Path | None:
+    """The real path of the regular file ``folder/relative``, or None.
 
-    Receipts print paths relative to the project folder. The file is looked
-    for at that path, beside the receipt under the same relative name, and
-    under the base folder, in that order.
+    None when nothing is there, when ``relative`` is absolute, and when the
+    file (after its links are resolved) is outside ``folder`` or outside the
+    read roots. ``folder`` is a path :meth:`Config.resolve_read` returned. A
+    receipt, an edit list or a stem is only ever taken from the render's own
+    folder, so a link or a ``..`` that leads elsewhere finds nothing.
     """
+    rel = Path(relative)
+    if rel.is_absolute() or not rel.parts:
+        return None
+    try:
+        real = config.resolve_read(folder / rel, kind="file")
+    except (PathRefused, NotFound, InvalidInput, OSError):
+        return None
+    return real if safefs.inside(real, folder) else None
+
+
+def out_path(ctx: CheckContext, recorded: str) -> Path | None:
+    """Find a file the receipt names (an output, a stem, provenance.csv) inside the render's folder.
+
+    Receipts print paths relative to the project folder, such as
+    ``out/edit/stems/voice.wav``. The file is looked for beside the receipt
+    under each shorter tail of that path (``edit/stems/voice.wav``,
+    ``stems/voice.wav``, ``voice.wav``), never at an absolute path and never
+    outside the folder, so a receipt cannot point a check at another render's
+    file or at a file outside the read roots. Returns None when no tail is
+    there.
+    """
+    if ctx.out_dir is None:
+        return None
+    return find_output(ctx.config, ctx.out_dir, recorded)
+
+
+def find_output(config: Config, folder: Path, recorded: str) -> Path | None:
+    """:func:`out_path` for a folder: the first tail of ``recorded`` that is a file inside ``folder``."""
     p = Path(recorded)
-    candidates: list[Path] = []
-    if p.is_absolute():
-        candidates.append(p)
-    if ctx.out_dir is not None:
-        parts = p.parts
-        for i in range(len(parts)):
-            candidates.append(ctx.out_dir.joinpath(*parts[i:]))
-    candidates.append(ctx.config.base_dir / p)
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return candidates[0] if candidates else p
+    parts = [part for part in p.parts if part != p.anchor]
+    for i in range(len(parts)):
+        found = find_inside(config, folder, Path(*parts[i:]))
+        if found is not None:
+            return found
+    return None
 
 
 def stem_path(ctx: CheckContext, bus: str) -> Path | None:
-    """The receipt's stem for a bus (voice, ambience, music, sfx, mix) on disk, or None."""
+    """The receipt's stem for a bus (voice, ambience, music, sfx, mix) inside the render's folder, or None."""
     if ctx.receipt is None:
         return None
     for stem in ctx.receipt.stems:
         if stem.bus == bus:
-            found = out_path(ctx, stem.path)
-            return found if found.is_file() else None
+            return out_path(ctx, stem.path)
     if ctx.out_dir is not None:
-        guess = ctx.out_dir / "stems" / f"{bus}.wav"
-        if guess.is_file():
-            return guess
+        return find_inside(ctx.config, ctx.out_dir, Path("stems") / f"{bus}.wav")
     return None
+
+
+def file_sha256(path: Path, config: Config) -> tuple[str, int]:
+    """``(sha256, size_bytes)`` of a file read through the read roots, memoized by real path, size and time."""
+    key = _file_key(path)
+    hit = _SHA_MEMO.get(key)
+    if hit is not None:
+        return hit
+    digest = hashlib.sha256()
+    size = 0
+    with config.open_read(path) as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    found = (digest.hexdigest(), size)
+    if len(_SHA_MEMO) >= 32:
+        _SHA_MEMO.pop(next(iter(_SHA_MEMO)))
+    _SHA_MEMO[key] = found
+    return found
+
+
+_SHA_MEMO: dict[tuple[str, int, int], tuple[str, int]] = {}
 
 
 def clear_memos() -> None:
@@ -695,3 +760,4 @@ def clear_memos() -> None:
         _events_memo,
     ):
         memo.cache_clear()
+    _SHA_MEMO.clear()

@@ -10,7 +10,9 @@ The timing checks (``speech_at_start``, ``cuts_between_words``,
 
 from __future__ import annotations
 
+import io
 import math
+import os
 import re
 from collections.abc import Sequence
 from fractions import Fraction
@@ -29,6 +31,7 @@ from cutscene.core.checks.base import (
     register,
     threshold,
 )
+from cutscene.errors import CutsceneError
 from cutscene.schemas.checks import CheckResult
 from cutscene.schemas.task import CheckSetEntry
 
@@ -56,6 +59,24 @@ NEIGHBOR_MARGIN_DB = 1.0
 
 SAME_FRAME_DB = 50.0
 """Two reference pictures closer than this PSNR count as the same picture in the neighbor test."""
+
+PROVENANCE_MIN_DB = 18.0
+"""A sampled frame of a final render must reconstruct to at least this PSNR against its listed frame.
+
+The neighbor test alone is relative: on a static shot every neighbor is the
+same picture, nothing is compared, and a solid red file passed for a gray
+render. Measured Nov 24, 2026 on 320x240, 2 s renders made by ``render``
+(lowest sampled frame of each): static gray 100 dB, testsrc2 29.6 dB, the
+same with an eq grade 30.4 dB, cellauto 42.0 dB, mandelbrot 22.8 dB (the
+hardest picture to encode), a card 53.1 dB. Unrelated replacements with the
+receipt's hash edited to match measured 3.3 to 6.0 dB (gray to red, testsrc2
+to mandelbrot or cellauto, a card to testsrc2). The floor sits 4.8 dB under
+the lowest true render and 12 dB over the highest replacement.
+"""
+
+PROVENANCE_MIN_DB_DRAFT = 16.0
+"""The floor for a draft render, which encodes faster and smaller. Same measurement: lowest true
+draft frame 21.6 dB (testsrc2), replacements 3.4 to 6.1 dB."""
 
 LOGO_MATCH_MIN = 0.5
 """Lowest normalized cross-correlation of edge images that counts as the logo being there."""
@@ -194,12 +215,30 @@ def _resize(img: np.ndarray, width: int, height: int) -> np.ndarray:
 
 @register("provenance", needs=("receipt",), per_rendition=True)
 def check_provenance(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResult]:
-    """Rows equal decoded frames, run without gaps, name real source frames, and pass the neighbor test."""
+    """Rows equal decoded frames, run without gaps, name real source frames, and pass the neighbor test.
+
+    The receipt's transforms are checked first (:func:`transforms_problem`):
+    the reference pictures are rebuilt from them, so a transform that is not
+    one cutscene writes fails the check before anything is rebuilt.
+    """
     receipt = ctx.receipt
     assert receipt is not None
     prov = base.out_path(ctx, receipt.provenance)
-    if not prov.is_file():
-        raise Skip(f"provenance file {receipt.provenance} is missing")
+    if prov is None:
+        raise Skip(f"provenance file {Path(receipt.provenance).name} is not in the render's folder")
+    bad_transforms = transforms_problem(ctx)
+    if bad_transforms is not None:
+        return [
+            outcome(
+                entry,
+                False,
+                detail=f"The receipt cannot be trusted to rebuild the picture: {bad_transforms}.",
+                rendition=rid,
+                hard=True,
+            )
+            for rid in ctx.files
+        ]
+    ctx.config.recheck(prov)
     src_frames = {s.id: s.frames for s in receipt.sources}
     segment_ids = {s.id for s in receipt.plan.segments}
     trans_frames: set[int] = set()
@@ -229,18 +268,29 @@ def check_provenance(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResul
             problems.append(f"{bad} source frames that do not exist")
         if backwards:
             problems.append(f"{backwards} source frames that step backwards inside a segment")
-        neighbor = {"passed": 0, "sampled": 0}
+        neighbor: dict[str, Any] = {"passed": 0, "sampled": 0, "low_db": None}
         if not problems:
             neighbor = _neighbor_test(ctx, receipt, rid, path, rows, trans_frames)
+            if neighbor["sampled"] == 0:
+                neighbor = _segment_test(ctx, receipt, rid, path, rows)
+            if neighbor["sampled"] == 0:
+                raise Skip(
+                    "no output frame could be compared with its listed picture, "
+                    "so the file is not shown to be the render",
+                    hard=True,
+                )
             if neighbor["passed"] < neighbor["sampled"]:
+                floor = _floor_db(receipt)
                 problems.append(
                     f"{neighbor['sampled'] - neighbor['passed']} of {neighbor['sampled']} sampled frames "
-                    "match a neighbor better than their listed source frame"
+                    f"do not show their listed source frame (lowest {fmt(neighbor['low_db'], 1)} dB "
+                    f"against a {floor:.0f} dB floor, or a neighbor matches better)"
                 )
         measured = {
             "rows": len(rows),
             "frames": frames,
             "neighbor": f"{neighbor['passed']}/{neighbor['sampled']}",
+            "low_db": neighbor["low_db"],
         }
         detail = (
             f"{len(rows)} rows match {frames} frames and {neighbor['passed']} of "
@@ -253,7 +303,7 @@ def check_provenance(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResul
                 entry,
                 not problems,
                 measured=measured,
-                wanted="rows = frames, listed frame best by 1 dB",
+                wanted=f"rows = frames, listed frame >= {_floor_db(receipt):.0f} dB and best by 1 dB",
                 detail=detail,
                 rendition=rid,
             )
@@ -282,6 +332,27 @@ def _backward_steps(rows: Sequence[Any], receipt: Receipt) -> int:
     return steps
 
 
+def _floor_db(receipt: Receipt) -> float:
+    return PROVENANCE_MIN_DB_DRAFT if receipt.draft else PROVENANCE_MIN_DB
+
+
+def _mask_for(graphics: Sequence[PlacedGraphic], i: int, width: int, height: int) -> np.ndarray:
+    """Pixels the picture comparison uses: everything outside the graphics drawn on frame ``i``."""
+    mask = np.ones((height, width), dtype=bool)
+    for g in graphics:
+        if g.start_frame <= i < g.end_frame:
+            mask[max(g.y, 0) : max(g.y + g.h, 0), max(g.x, 0) : max(g.x + g.w, 0)] = False
+    return mask
+
+
+def _out_size(receipt: Receipt, rid: str, path: Path) -> tuple[int, int]:
+    out_info = next((o for o in receipt.outputs if o.rendition == rid), None)
+    video = base.probe_file(path).video
+    width = out_info.width if out_info else (video.width if video else 0)
+    height = out_info.height if out_info else (video.height if video else 0)
+    return width, height
+
+
 def _neighbor_test(
     ctx: CheckContext,
     receipt: Receipt,
@@ -289,16 +360,19 @@ def _neighbor_test(
     path: Path,
     rows: Sequence[Any],
     trans_frames: set[int],
-) -> dict[str, int]:
-    """PSNR of sampled delivered frames against the listed source frame and its neighbors."""
+) -> dict[str, Any]:
+    """PSNR of sampled delivered frames against the listed source frame and its neighbors.
+
+    A sample passes when it reconstructs to at least the floor
+    (:data:`PROVENANCE_MIN_DB`) against its listed frame and beats every
+    distinguishable neighbor by :data:`NEIGHBOR_MARGIN_DB`. ``low_db`` is the
+    lowest listed PSNR seen.
+    """
     from cutscene.core import ffmpeg as ff
 
-    out_info = next((o for o in receipt.outputs if o.rendition == rid), None)
-    video = base.probe_file(path).video
-    width = out_info.width if out_info else (video.width if video else 0)
-    height = out_info.height if out_info else (video.height if video else 0)
+    width, height = _out_size(receipt, rid, path)
     if width <= 0 or height <= 0:
-        return {"passed": 0, "sampled": 0}
+        return {"passed": 0, "sampled": 0, "low_db": None}
     known = {s.id for s in receipt.sources}
 
     def _single(i: int) -> str | None:
@@ -316,7 +390,7 @@ def _neighbor_test(
         i for i in range(1, len(rows)) if _single(i) is not None and _single(i - 1) == _single(i)
     }
     if not candidates:
-        return {"passed": 0, "sampled": 0}
+        return {"passed": 0, "sampled": 0, "low_db": None}
     sw = 64
     sh = max(2, int(round(height * sw / width / 2)) * 2)
     diffs: dict[int, float] = {}
@@ -332,16 +406,15 @@ def _neighbor_test(
     delivered = base.decode_frames(path, ranked, width, height)
     frame_counts = {s.id: s.frames for s in receipt.sources}
     graphics = _graphics_for(receipt, rid)
+    floor = _floor_db(receipt)
     passed = 0
+    low: float | None = None
     for i in ranked:
         img = delivered.get(i)
         if img is None:
             continue
         ref = rows[i].sources[0]
-        mask = np.ones((height, width), dtype=bool)
-        for g in graphics:
-            if g.start_frame <= i < g.end_frame:
-                mask[max(g.y, 0) : max(g.y + g.h, 0), max(g.x, 0) : max(g.x + g.w, 0)] = False
+        mask = _mask_for(graphics, i, width, height)
         last = (frame_counts.get(ref.source_id) or ref.frame + 3) - 1
         listed_ref = _resize(
             base.reference_frame(receipt, rid, i, config=ctx.config, source_frame=ref.frame),
@@ -349,6 +422,7 @@ def _neighbor_test(
             height,
         )
         listed_psnr = _psnr(img, listed_ref, mask)
+        low = listed_psnr if low is None else min(low, listed_psnr)
         best_other = -1.0
         for k in range(ref.frame - 2, ref.frame + 3):
             if k == ref.frame or k < 0 or k > last:
@@ -361,9 +435,138 @@ def _neighbor_test(
             if _psnr(other, listed_ref, mask) >= SAME_FRAME_DB:
                 continue
             best_other = max(best_other, _psnr(img, other, mask))
+        if listed_psnr < floor:
+            continue
         if best_other < 0 or listed_psnr >= best_other + NEIGHBOR_MARGIN_DB:
             passed += 1
-    return {"passed": passed, "sampled": len(ranked)}
+    return {"passed": passed, "sampled": len(ranked), "low_db": low}
+
+
+def _segment_test(
+    ctx: CheckContext, receipt: Receipt, rid: str, path: Path, rows: Sequence[Any]
+) -> dict[str, Any]:
+    """The first, middle and last frame of every segment against its rebuilt picture, on the floor alone.
+
+    For renders the neighbor test cannot sample: cards, stills, one-frame
+    shots and frames inside transitions. A frame passes when it reconstructs
+    to at least the floor against the picture its provenance row lists.
+    """
+    width, height = _out_size(receipt, rid, path)
+    if width <= 0 or height <= 0 or not rows:
+        return {"passed": 0, "sampled": 0, "low_db": None}
+    picks: list[int] = []
+    for seg in receipt.plan.segments:
+        end = min(seg.end_frame, len(rows))
+        if end <= seg.start_frame:
+            continue
+        for i in (seg.start_frame, (seg.start_frame + end - 1) // 2, end - 1):
+            if i not in picks:
+                picks.append(i)
+    if not picks:
+        picks = sorted({0, (len(rows) - 1) // 2, len(rows) - 1})
+    delivered = base.decode_frames(path, picks, width, height)
+    graphics = _graphics_for(receipt, rid)
+    floor = _floor_db(receipt)
+    passed = 0
+    low: float | None = None
+    for i in picks:
+        img = delivered.get(i)
+        if img is None:
+            continue
+        try:
+            listed = base.reference_frame(receipt, rid, i, config=ctx.config, source_frame=None)
+        except CutsceneError as exc:
+            raise Skip(
+                f"the picture of frame {i} could not be rebuilt: {exc.message[:160]}", hard=True
+            ) from None
+        value = _psnr(img, _resize(listed, width, height), _mask_for(graphics, i, width, height))
+        low = value if low is None else min(low, value)
+        if value >= floor:
+            passed += 1
+    return {"passed": passed, "sampled": len(picks), "low_db": low}
+
+
+# ---------------------------------------------------------------- the receipt's transforms
+
+_PLAIN_VALUE = re.compile(r"^[A-Za-z0-9_./+-]{1,64}$")
+"""Transform values that reach an ffmpeg filter as words (route, matrix, range, fps, scaler)."""
+
+LEAF_KINDS = frozenset({"clip", "still", "card"})
+"""The kinds of picture a transform without an op makes."""
+
+
+def _filter_key(text: str) -> tuple[str, tuple[str, ...]]:
+    """A filter string as its name and its sorted ``option=value`` parts.
+
+    The edl.json copy beside the receipt is canonical JSON, whose keys are
+    sorted, so a look's options come back in another order than the render
+    wrote them; the same options in any order are the same filter.
+    """
+    name, _, options = text.partition("=")
+    parts = re.split(r"(?<!\\):", options) if options else []
+    return name, tuple(sorted(parts))
+
+
+def transforms_problem(ctx: CheckContext) -> str | None:
+    """Why the receipt's transforms cannot be used to rebuild reference pictures, or None.
+
+    ``reference_frame`` (M5) rebuilds each picture from the receipt's
+    transform table, and parts of it reach ffmpeg filter graphs. A receipt is
+    a file in the output folder, and an edited one must not run filters
+    cutscene never wrote (a ``curves=plot=<file>`` writes a file). So every
+    word that reaches a filter must be a plain word, and every grade must be
+    exactly the filters ``looks.look_filters`` makes for that look of the
+    edit list. The edit list is used only when its sha256 is the receipt's
+    (otherwise ``ctx.edl`` is None and no grade can be confirmed). A card
+    picture that has to be drawn again must be inside the write roots, so
+    rebuilding it never writes into a footage folder.
+    """
+    receipt = ctx.receipt
+    assert receipt is not None
+    expected: dict[str, list[str] | None] = {}
+
+    def grade_of(look_id: object) -> list[str] | None:
+        if not isinstance(look_id, str) or ctx.edl is None:
+            return None
+        if look_id not in expected:
+            look = ctx.edl.looks.get(look_id)
+            try:
+                expected[look_id] = (
+                    base.look_filters(look, ctx.config, ctx.pack) if look is not None else None
+                )
+            except CutsceneError:
+                expected[look_id] = None
+        return expected[look_id]
+
+    for tid, t in receipt.transforms.items():
+        if t.get("op") is not None:
+            color = t.get("color")
+            if color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(color)):
+                return f"transform {tid} has a color that is not #RRGGBB"
+            continue
+        if t.get("kind") not in LEAF_KINDS:
+            return f"transform {tid} has an unknown kind"
+        for key in ("route", "matrix", "range", "fps", "scaler"):
+            value = t.get(key)
+            if value is not None and not (isinstance(value, str) and _PLAIN_VALUE.match(value)):
+                return f"transform {tid} has a {key} that is not a plain word"
+        filters = t.get("look_filters") or []
+        if filters:
+            want = grade_of(t.get("look"))
+            if want is None or sorted(_filter_key(str(f)) for f in filters) != sorted(
+                _filter_key(f) for f in want
+            ):
+                return (
+                    f"transform {tid} lists a grade that is not what the edit's look "
+                    f"{str(t.get('look'))[:40]!r} makes"
+                )
+        if t.get("kind") == "card":
+            card = str(t.get("file", ""))
+            if not ctx.config.can_read(card) or not (
+                os.path.exists(ctx.config.base_dir / card) or ctx.config.can_write(card)
+            ):
+                return f"transform {tid} names a card picture outside the output folder"
+    return None
 
 
 # ---------------------------------------------------------------- edit list against the render
@@ -1008,7 +1211,10 @@ def check_logo_persistent(ctx: CheckContext, entry: CheckSetEntry) -> list[Check
         raise Skip(f"pack {pack.label} has no logo")
     want = _number(ctx, entry, "logo_min_share", 0.99)
     tol = float(threshold(ctx, entry, "logo_tolerance_px"))
-    img = Image.open(pack.resolve(logo.file)).convert("RGBA")
+    with Image.open(
+        io.BytesIO(ctx.config.read_bytes(pack.resolve(logo.file), builtin_packs=True))
+    ) as opened:
+        img = opened.convert("RGBA")
     aspect = img.width / float(img.height)
     out = []
     for rid, path in ctx.files.items():

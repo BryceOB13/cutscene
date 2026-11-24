@@ -19,10 +19,10 @@ base check) and ``check_set_unknown`` (a set label with no file).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
-import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -48,11 +48,20 @@ from cutscene.core.checks.sets import (
     load_check_set,
     style_entries,
 )
-from cutscene.errors import Cancelled, CutsceneError, InvalidInput, NotFound, Unavailable
+from cutscene.errors import (
+    Cancelled,
+    CutsceneError,
+    InvalidInput,
+    NotFound,
+    PathRefused,
+    Unavailable,
+)
+from cutscene.safefs import short_path
 from cutscene.schemas.checks import CheckReport, CheckResult
 from cutscene.schemas.results import CheckOutcome
 from cutscene.schemas.task import CheckSet, CheckSetEntry, Spec, Task, check_set_sha256
 from cutscene.schemas.tools import LINE_LIMIT, CheckProblem, RunChecksInput, RunChecksOutput
+from cutscene.tokens import estimate_tokens, truncate_to_tokens
 from cutscene.tools.registry import ToolContext, ToolResult, tool
 
 if TYPE_CHECKING:
@@ -90,6 +99,42 @@ FOLD_NAMES = 6
 RUNS_ON_MIX = frozenset({"speech_at_start"})
 """Checks that measure the delivered mix, as soft results, when there is no receipt and no stems."""
 
+BOUND_TO_RECEIPT = frozenset({"provenance", "edl_matches_render"})
+"""Checks that grade a file as the one the receipt rendered. They fail, hard, for a file whose
+sha256 or size is not the receipt's, and ``edl_matches_render`` fails when edl.json is not the
+edit the receipt rendered."""
+
+NOT_RENDERED = "The file is not the one the receipt rendered ({what} differs)."
+"""The detail of a bound check on a file that was changed or replaced after the render."""
+
+EDL_NOT_RENDERED = "edl.json is not the edit the receipt rendered (its sha256 differs)"
+"""Why the edit list is not used when its hash is not the receipt's (the skip reason of the checks
+that need it, and with a full stop the detail of ``edl_matches_render``)."""
+
+PROBLEM_TOKENS = 72
+"""Most estimated tokens (``estimate_tokens`` of the compact JSON) one problem in the tool result takes.
+
+Section 2 allows 80 tokens per problem; the estimate runs up to 1.09 of the
+exact count, so 72 keeps the exact count under 80. A problem over it has its
+values cut to ``VALUE_TOKENS`` each, then its detail cut to what is left.
+checks.json keeps every sentence and value whole.
+"""
+
+VALUE_TOKENS = 12
+"""Most tokens of a measured or wanted value (as compact JSON) in a problem that had to be cut."""
+
+DETAIL_MIN_TOKENS = 12
+"""A cut detail keeps at least this many tokens."""
+
+FOLD_REASON_TOKENS = 16
+"""Most tokens of the shared reason in a folded skip problem (``NO_RECEIPT`` fits whole)."""
+
+CUT_TAIL = " (cut; whole in checks.json)"
+"""What a cut detail ends with."""
+
+PATH_CHARS = 120
+"""Longest path printed in a run_checks message or warning."""
+
 
 # ---------------------------------------------------------------- target
 
@@ -115,23 +160,64 @@ def _resolve_target(target: Path | Sequence[Path], config: Config) -> _Target:
     if isinstance(target, (str, os.PathLike)):
         path = config.resolve_read(target)
         if path.is_dir():
-            if (path / "receipt.json").is_file():
-                return _Target(path, {}, path / "receipt.json")
-            videos = sorted(
-                p for p in path.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
-            )
+            receipt = _receipt_in(path, config)
+            if receipt is not None:
+                return _Target(path, {}, receipt)
+            videos, left_out = _videos_in(path, config)
             if not videos:
+                shown = short_path(config.display_path(path), PATH_CHARS)
+                tail = (
+                    f"; {left_out} video name(s) lead outside the folder or the roots and were not read"
+                    if left_out
+                    else ""
+                )
                 raise NotFound(
-                    f"{config.display_path(path)} holds neither receipt.json nor a video file",
+                    f"{shown} holds neither receipt.json nor a video file{tail}",
                     fix="give the render's output folder (the one with receipt.json) or the video files",
-                    details={"path": config.display_path(path)},
+                    details={"path": shown, "left_out": left_out},
                 )
             return _Target(None, {f"file{i + 1}": p for i, p in enumerate(videos)}, None)
-        return _Target(None, {"file1": path}, None)
+        return _Target(None, {"file1": config.resolve_read(path, kind="file")}, None)
     paths = [config.resolve_read(p, kind="file") for p in target]
     if not paths:
         raise InvalidInput("no files to check", fix="give at least one video file")
     return _Target(None, {f"file{i + 1}": p for i, p in enumerate(paths)}, None)
+
+
+def _receipt_in(folder: Path, config: Config) -> Path | None:
+    """``folder/receipt.json`` when it is a file inside the folder; refused when it leads out of it."""
+    entry = folder / "receipt.json"
+    if not os.path.lexists(entry):
+        return None
+    found = base.find_inside(config, folder, "receipt.json")
+    if found is None:
+        shown = short_path(config.display_path(entry), PATH_CHARS)
+        raise PathRefused(
+            f"{shown} is not a file inside its folder: a link or a folder is in the way",
+            fix="replace receipt.json with the file the render wrote, or render again",
+            details={"path": shown},
+        )
+    return found
+
+
+def _videos_in(folder: Path, config: Config) -> tuple[list[Path], int]:
+    """The video files directly inside ``folder``, and how many video names led outside it."""
+    found: list[Path] = []
+    left_out = 0
+    with os.scandir(folder) as entries:
+        names = sorted(e.name for e in entries)
+    for name in names:
+        if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        real = base.find_inside(config, folder, name)
+        if real is None:
+            if os.path.lexists(folder / name) and not os.path.isdir(folder / name):
+                left_out += 1
+                log.warning("%s leads outside %s; not checked", name, folder)
+            continue
+        if real not in found:
+            found.append(real)
+    return found, left_out
 
 
 def report_path(target: Path | Sequence[Path], config: Config) -> Path:
@@ -159,6 +245,10 @@ def _report_file(resolved: _Target, config: Config) -> Path:
     return config.resolve_write(config.output_root / "checks" / key / "checks.json")
 
 
+def _short(config: Config, path: Path) -> str:
+    return short_path(config.display_path(path), PATH_CHARS)
+
+
 # ---------------------------------------------------------------- context
 
 
@@ -169,30 +259,45 @@ class _State:
         self.edl_error: str | None = None
         self.pack_error: str | None = None
         self.transcript_error: str | None = None
+        self.edl_mismatch = False
+        """edl.json is there and parses, and its sha256 is not the receipt's."""
+        self.not_rendered: dict[str, str] = {}
+        """Rendition id -> why its file is not the one the receipt rendered."""
 
 
-def _find_output(folder: Path, recorded: str, config: Config) -> Path | None:
-    p = Path(recorded)
-    candidates = [p] if p.is_absolute() else []
-    candidates += [folder.joinpath(*p.parts[i:]) for i in range(len(p.parts))]
-    candidates.append(config.base_dir / p)
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _load_edl(path: Path, state: _State) -> Any:
+def _load_edl(folder: Path, config: Config, state: _State) -> Any:
+    """``folder/edl.json`` read through the roots, when it is a file inside the folder."""
     from cutscene.core import edl as edlmod
 
-    if not path.is_file():
+    path = base.find_inside(config, folder, "edl.json")
+    if path is None:
+        if os.path.lexists(folder / "edl.json"):
+            state.edl_error = "edl.json is not a file inside the render's folder"
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(config.read_text(path))
         return edlmod.load_edl(data)
     except (ValueError, CutsceneError) as exc:
-        state.edl_error = f"{path.name} does not parse: {str(exc)[:160]}"
+        message = exc.message if isinstance(exc, CutsceneError) else str(exc)
+        state.edl_error = f"edl.json does not parse: {message[:160]}"
         return None
+
+
+def _bind_outputs(receipt: Any, folder: Path, config: Config, state: _State) -> dict[str, Path]:
+    """The receipt's outputs found inside its folder, each compared with the receipt's size and sha256."""
+    files: dict[str, Path] = {}
+    for out in receipt.outputs:
+        found = base.find_output(config, folder, out.path)
+        if found is None:
+            log.warning("output %s of rendition %s is missing", out.path, out.rendition)
+            continue
+        files[out.rendition] = found
+        digest, size = base.file_sha256(found, config)
+        if size != out.size_bytes:
+            state.not_rendered[out.rendition] = NOT_RENDERED.format(what="its size")
+        elif digest != out.sha256:
+            state.not_rendered[out.rendition] = NOT_RENDERED.format(what="its sha256")
+    return files
 
 
 def _voice_sources(edl: Any) -> list[str]:
@@ -282,6 +387,40 @@ def _run_one(ctx: CheckContext, entry: CheckSetEntry, state: _State) -> list[Che
     info = CHECKS.get(entry.name)
     if info is None:
         return [skipped_result(entry, f"check {entry.name} is not in this build of cutscene")]
+    for path in ctx.files.values():
+        ctx.config.recheck(path)
+    if ctx.receipt is None or entry.name not in BOUND_TO_RECEIPT:
+        return _run_info(info, ctx, entry, state)
+    rids = [r for r in _rendition_ids(info, ctx) if r is not None]
+    if entry.name == "edl_matches_render" and state.edl_mismatch:
+        bad = dict.fromkeys(rids, EDL_NOT_RENDERED + ".")
+    else:
+        bad = {r: state.not_rendered[r] for r in rids if r in state.not_rendered}
+    failures = [_not_rendered(info, entry, r, why) for r, why in bad.items()]
+    if not bad:
+        return _run_info(info, ctx, entry, state)
+    rest = {r: p for r, p in ctx.files.items() if r not in bad}
+    if not rest:
+        return failures
+    return failures + _run_info(info, dataclasses.replace(ctx, files=rest), entry, state)
+
+
+def _not_rendered(info: CheckInfo, entry: CheckSetEntry, rid: str, why: str) -> CheckResult:
+    """A hard failure of a bound check: the file or the edit is not what the receipt rendered."""
+    return CheckResult(
+        name=entry.name,
+        version=entry.version,
+        layer=info.layer,
+        ok=False,
+        hard=True,
+        rendition=rid,
+        detail=why,
+    )
+
+
+def _run_info(
+    info: CheckInfo, ctx: CheckContext, entry: CheckSetEntry, state: _State
+) -> list[CheckResult]:
     rids = _rendition_ids(info, ctx)
     if entry.version != info.version:
         reason = f"the set pins {entry.name} version {entry.version}; this build has version {info.version}"
@@ -345,21 +484,18 @@ def run_checks(
     resolved = _resolve_target(target, config)
     state = _State()
     the_spec = spec if spec is not None else (task.spec if task is not None else Spec())
-    receipt = base.load_receipt(resolved.receipt) if resolved.receipt is not None else None
+    receipt = base.load_receipt(resolved.receipt, config) if resolved.receipt is not None else None
     files = dict(resolved.files)
     if receipt is not None and resolved.folder is not None:
-        for out in receipt.outputs:
-            found = _find_output(resolved.folder, out.path, config)
-            if found is not None:
-                files[out.rendition] = found
-            else:
-                log.warning("output %s of rendition %s is missing", out.path, out.rendition)
+        files.update(_bind_outputs(receipt, resolved.folder, config, state))
         if not files:
             raise NotFound(
                 f"none of the {len(receipt.outputs)} files the receipt lists is in "
-                f"{config.display_path(resolved.folder)}",
+                f"{_short(config, resolved.folder)}",
                 fix="render again, or check the files that were moved",
             )
+    for path in files.values():
+        config.recheck(path)
     if receipt is None:
         for path in files.values():
             try:
@@ -367,7 +503,14 @@ def run_checks(
             except base.SeamMissing:
                 break
     home = resolved.home
-    edl = _load_edl(home / "edl.json", state) if home is not None else None
+    edl = _load_edl(home, config, state) if home is not None else None
+    if edl is not None and receipt is not None:
+        from cutscene.core import edl as edlmod
+
+        if edlmod.edl_sha256(edl) != receipt.edl_sha256:
+            edl = None
+            state.edl_mismatch = True
+            state.edl_error = EDL_NOT_RENDERED
     the_pack = pack
     if the_pack is None and edl is not None and edl.pack:
         try:
@@ -419,21 +562,8 @@ def run_checks(
         receipt=config.display_path(resolved.receipt) if resolved.receipt is not None else None,
     )
     if write:
-        _write(_report_file(resolved, config), report.to_json())
+        config.write_text(_report_file(resolved, config), report.to_json())
     return report
-
-
-def _write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".checks.", suffix=".json", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
 
 
 def to_outcomes(report: CheckReport) -> list[CheckOutcome]:
@@ -471,31 +601,93 @@ def problems_of(report: CheckReport) -> list[CheckProblem]:
             out.append(_problem(members[0]))
             continue
         names = list(dict.fromkeys(m.name for m in members))
-        shown = ", ".join(names[:FOLD_NAMES])
-        if len(names) > FOLD_NAMES:
-            shown += f" and {len(names) - FOLD_NAMES} more listed in checks.json"
-        out.append(
-            CheckProblem(
-                name=names[0],
-                detail=f"{reason}; {len(names)} checks skipped: {shown}",
-                skipped=True,
-                soft=True,
-            )
-        )
+        out.append(_folded(reason, names))
     out.extend(_problem(r) for r in soft)
     return out
 
 
+def _folded(reason: str, names: list[str]) -> CheckProblem:
+    """One problem for soft skips that share ``reason``: the reason, the count and up to FOLD_NAMES names.
+
+    Fewer names are listed when the problem would pass ``PROBLEM_TOKENS``
+    (long ``style_<target>`` names); the rest are counted and are in checks.json.
+    """
+    short = _capped_text(reason, FOLD_REASON_TOKENS, tail="...")
+    problem = CheckProblem(name=names[0], detail="", skipped=True, soft=True)
+    for listed in range(min(FOLD_NAMES, len(names)), 0, -1):
+        shown = ", ".join(names[:listed])
+        if len(names) > listed:
+            shown += f" and {len(names) - listed} more listed in checks.json"
+        problem = problem.model_copy(
+            update={"detail": f"{short}; {len(names)} checks skipped: {shown}"}
+        )
+        if _size(problem) <= PROBLEM_TOKENS:
+            break
+    return problem
+
+
 def _problem(r: CheckResult) -> CheckProblem:
-    return CheckProblem(
-        name=r.name,
-        rendition=r.rendition,
-        measured=r.measured,
-        wanted=r.wanted if r.ok is not None else None,
-        detail=r.skipped or r.detail,
-        skipped=r.ok is None,
-        soft=not r.hard,
+    return _fit(
+        CheckProblem(
+            name=r.name,
+            rendition=r.rendition,
+            measured=r.measured,
+            wanted=r.wanted if r.ok is not None else None,
+            detail=r.skipped or r.detail,
+            skipped=r.ok is None,
+            soft=not r.hard,
+        )
     )
+
+
+def _size(problem: CheckProblem) -> int:
+    """Estimated tokens of a problem in the form the envelope sends (no nulls, no defaults)."""
+    return estimate_tokens(
+        json.dumps(
+            problem.model_dump(mode="json", exclude_none=True, exclude_defaults=True),
+            separators=(",", ":"),
+            default=str,
+        )
+    )
+
+
+def _fit(problem: CheckProblem) -> CheckProblem:
+    """``problem`` within ``PROBLEM_TOKENS``: values cut first, then the detail."""
+    if _size(problem) <= PROBLEM_TOKENS:
+        return problem
+    problem = problem.model_copy(
+        update={
+            "measured": _capped_value(problem.measured),
+            "wanted": _capped_value(problem.wanted),
+        }
+    )
+    for _ in range(4):
+        over = _size(problem) - PROBLEM_TOKENS
+        if over <= 0:
+            break
+        budget = max(estimate_tokens(problem.detail) - over, DETAIL_MIN_TOKENS)
+        problem = problem.model_copy(update={"detail": _capped_text(problem.detail, budget)})
+        if budget == DETAIL_MIN_TOKENS:
+            break
+    return problem
+
+
+def _capped_text(text: str, budget: int, tail: str = CUT_TAIL) -> str:
+    """``text`` cut to ``budget`` estimated tokens, ending with ``tail`` when anything was cut."""
+    if estimate_tokens(text) <= budget:
+        return text
+    kept, _ = truncate_to_tokens(text.replace("\n", " "), budget - estimate_tokens(tail))
+    return kept.rstrip() + tail
+
+
+def _capped_value(value: Any) -> Any:
+    """A measured or wanted value, or its compact JSON cut to ``VALUE_TOKENS`` when it is longer."""
+    if value is None:
+        return None
+    text = json.dumps(value, separators=(",", ":"), default=str)
+    if estimate_tokens(text) <= VALUE_TOKENS:
+        return value
+    return _capped_text(text, VALUE_TOKENS, tail="...")
 
 
 # ---------------------------------------------------------------- tool
@@ -534,7 +726,7 @@ def run_checks_tool(args: RunChecksInput, ctx: ToolContext) -> ToolResult[RunChe
     warnings = []
     if len(problems) > LINE_LIMIT:
         warnings.append(
-            f"{len(problems) - LINE_LIMIT} more problems are listed in {config.display_path(path)}"
+            f"{len(problems) - LINE_LIMIT} more problems are listed in {_short(config, path)}"
         )
     return ToolResult(
         result=RunChecksOutput(

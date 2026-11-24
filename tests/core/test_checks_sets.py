@@ -419,5 +419,8 @@ def test_a_long_fold_lists_a_few_names_and_stays_within_80_tokens() -> None:
     )
     (folded,) = problems_of(report)
     assert f"{len(names)} checks skipped" in folded.detail
-    assert f"and {len(names) - FOLD_NAMES} more listed in checks.json" in folded.detail
+    listed = folded.detail.split("checks skipped: ", 1)[1].split(" and ")[0].split(", ")
+    assert 3 <= len(listed) <= FOLD_NAMES and listed == names[: len(listed)]
+    assert f"and {len(names) - len(listed)} more listed in checks.json" in folded.detail
+    assert checks_base.NO_RECEIPT in folded.detail
     assert json_tokens(folded.to_json_dict()) <= 80
