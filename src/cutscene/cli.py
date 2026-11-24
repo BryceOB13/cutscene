@@ -37,9 +37,9 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic.fields import FieldInfo
 
-from cutscene import __version__, safefs
+from cutscene import __version__
 from cutscene.config import Config, data_dir, load_config
-from cutscene.errors import CutsceneError, InvalidInput
+from cutscene.errors import CutsceneError
 from cutscene.tools.registry import (
     EXIT_CODES,
     Envelope,
@@ -57,8 +57,6 @@ from cutscene.tools.table import COMMAND_MODULES, TOOL_TABLE, slot
 __all__ = ["build_tool_parser", "main", "payload_from_args"]
 
 USAGE_ERROR = 2
-SUMMARY_LINES = 20
-"""The most issues, problems or warnings a stderr summary lists; it counts the rest."""
 
 _GROUP_HELP: dict[str, str] = {
     "mcp": "Serve the tools to an MCP client over stdio.",
@@ -116,35 +114,17 @@ class _AtFile(str):
     """An ``@FILE`` flag value, read once the configuration is known (through its read roots)."""
 
 
-AT_FILE_LIMIT = 32 * 1024 * 1024
-"""The largest ``@FILE`` the command line reads, in bytes. A tool's JSON input is far smaller."""
-
-
 def _read_at_file(path: str, config: Config | None) -> str:
-    """The text of an ``@FILE`` argument, read through the configuration's read roots.
-
-    The file is opened with no link followed at any step, so a file or folder
-    link that leads out of the roots is refused. Raises the typed error
-    (``path_outside_roots``, ``not_found``, ``invalid_input``) so the command
-    prints it as an envelope; the file's contents never appear in a message.
-    """
-    active = config if config is not None else load_config()
-    shown = safefs.short_path(path)
-    data = active.read_bytes(path, limit=AT_FILE_LIMIT + 1)
-    if len(data) > AT_FILE_LIMIT:
-        raise InvalidInput(
-            f"@{shown} is larger than {AT_FILE_LIMIT // (1024 * 1024)} MB",
-            fix="pass a JSON file of a tool's input, a few kilobytes, or the values as flags",
-            details={"path": shown},
-        )
+    """The text of an ``@FILE`` argument. The file must be inside the configuration's read roots."""
     try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise InvalidInput(
-            f"@{shown} is not UTF-8 text",
-            fix="save the file as UTF-8 JSON",
-            details={"path": shown},
+        active = config if config is not None else load_config()
+        return active.read_text(path)
+    except CutsceneError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{exc.message}" + (f"; fix: {exc.fix}" if exc.fix else "")
         ) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise argparse.ArgumentTypeError(f"cannot read {path}: {exc}") from None
 
 
 def _load_at(value: Any, config: Config | None) -> Any:
@@ -332,7 +312,10 @@ def _read_json_option(value: str, config: Config | None = None) -> dict[str, Any
     if value == "-":
         text = sys.stdin.read()
     elif value.startswith("@"):
-        text = _read_at_file(value[1:], config)
+        try:
+            text = _read_at_file(value[1:], config)
+        except argparse.ArgumentTypeError as exc:
+            raise ValueError(str(exc)) from None
     else:
         text = value
     data = json.loads(text)
@@ -350,10 +333,7 @@ def payload_from_args(
     """Build a tool's payload from parsed arguments: ``--json`` first, then positionals, then flags.
 
     An ``@FILE`` value is read through ``config`` (loaded when not given), so
-    the file must be inside its read roots. A file that cannot be read that
-    way raises its typed :class:`cutscene.errors.CutsceneError`
-    (``path_outside_roots`` for a path or link that leads out of the roots);
-    text that is not JSON is a command-line error.
+    the file must be inside its read roots.
     """
     payload: dict[str, Any] = {}
     if ns._json is not None:
@@ -431,7 +411,7 @@ def summarize(name: str, envelope: Envelope) -> str:
         lines.append(f"  {envelope.error.code}: {envelope.error.message}")
         if envelope.error.fix:
             lines.append(f"  fix: {envelope.error.fix}")
-        for issue in (envelope.error.details.get("issues") or [])[:SUMMARY_LINES]:
+        for issue in (envelope.error.details.get("issues") or [])[:20]:
             if isinstance(issue, dict):
                 lines.append(
                     f"  {issue.get('path') or '/'} {issue.get('rule')}: {issue.get('message')} Fix: {issue.get('fix')}"
@@ -439,29 +419,23 @@ def summarize(name: str, envelope: Envelope) -> str:
     result = envelope.result or {}
     for key, value in result.items():
         if key == "issues" and isinstance(value, list):
-            for issue in value[:SUMMARY_LINES]:
+            for issue in value[:20]:
                 if not isinstance(issue, dict):
                     continue
                 label = issue.get("severity", "error")
                 lines.append(
                     f"  {label} {issue.get('path') or '/'} {issue.get('rule')}: {issue.get('message')} Fix: {issue.get('fix')}"
                 )
-            if len(value) > SUMMARY_LINES:
-                lines.append(f"  and {len(value) - SUMMARY_LINES} more; see the JSON on stdout")
+            if len(value) > 20:
+                lines.append(f"  and {len(value) - 20} more; see the JSON on stdout")
         elif key == "problems" and isinstance(value, list):
-            for check in value[:SUMMARY_LINES]:
+            for check in value:
                 if isinstance(check, dict):
                     where = f" [{check['rendition']}]" if check.get("rendition") else ""
                     what = "skipped" if check.get("skipped") else "failed"
-                    lines.append(
-                        f"  {what} {check.get('name')}{where}: {_short(check.get('detail'), 200)}"
-                    )
-            if len(value) > SUMMARY_LINES:
-                lines.append(
-                    f"  and {len(value) - SUMMARY_LINES} more; see the JSON on stdout"
-                )
+                    lines.append(f"  {what} {check.get('name')}{where}: {check.get('detail')}")
         elif key in ("flags", "approximated", "dropped", "notes") and isinstance(value, list):
-            for item in value[:SUMMARY_LINES]:
+            for item in value[:20]:
                 lines.append(f"  {key}: {_short(item, 200)}")
         elif isinstance(value, bool):
             lines.append(f"  {key}: {'yes' if value else 'no'}")
@@ -473,7 +447,7 @@ def summarize(name: str, envelope: Envelope) -> str:
         lines.append("  verified: " + _short(envelope.verified, 160))
     if envelope.receipt:
         lines.append(f"  receipt: {envelope.receipt}")
-    for warning in envelope.warnings[:SUMMARY_LINES]:
+    for warning in envelope.warnings[:20]:
         lines.append(f"  warning: {_short(warning, 200)}")
     return "\n".join(lines)
 
@@ -535,14 +509,8 @@ def _run_tool(
     except CutsceneError as exc:
         envelope = envelope_for_exception(exc)
     else:
-        try:
-            payload = payload_from_args(spec, parser, ns, ctx.config)
-        except CutsceneError as exc:
-            # An @FILE outside the read roots answers like any refused path:
-            # an envelope on stdout and exit 3, never the file's contents.
-            envelope = envelope_for_exception(exc)
-        else:
-            envelope = call_tool(spec.name, payload, ctx)
+        payload = payload_from_args(spec, parser, ns, ctx.config)
+        envelope = call_tool(spec.name, payload, ctx)
     _print_envelope(envelope, compact=bool(ns._compact), full=bool(ns._full))
     if not quiet:
         sys.stderr.write(summarize(spec.cli_name, envelope) + "\n")
