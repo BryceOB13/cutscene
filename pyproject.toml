@@ -145,6 +145,8 @@ module = [
     "faster_whisper.*",
     "mlx_whisper",
     "mlx_whisper.*",
+    "huggingface_hub",
+    "huggingface_hub.*",
     "cv2",
     "cv2.*",
     "yt_dlp",
