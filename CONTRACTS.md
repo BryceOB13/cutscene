@@ -1,0 +1,1551 @@
+# Contracts
+
+This file says which module owns which file, what every module must export, and the exact call wherever two modules meet. Builders work in parallel and do not talk to each other, so this file is the interface. Where it and any other document differ on ownership or on a cross-module call, this file wins.
+
+The foundation in section 4 is built and tested. Everything in sections 6 to 8 is to be built against it.
+
+Inputs, in order of precedence: Bryce's decisions in `Cutscene/docs/DECIDED.md`, this file, then `Cutscene/docs/DESIGN.md` (revised Nov 24, 2026, 12:26 AM) and the documents it names. Those planning documents live outside the repository and are never copied into it.
+
+Contents:
+
+1. Ground rules
+2. The token rule: compact results from every tool
+3. Layout: source tree, data folders, test fixtures and demo assets
+4. The foundation (built: call it, do not edit it)
+5. Files written at run time
+6. Wave 1: M1 to M10
+7. Wave 1b: C1, C2, C3, S1
+8. Wave 2: X1, B1, B2, P1, R1, D1
+9. Seams: every cross-module call in one table
+10. Names: rule ids, check names, error codes, cache namespaces
+11. Tests
+
+## 1. Ground rules
+
+1. Own only the files your module lists. To change a shared model or helper, report what you need; do not edit the file. The foundation owns `src/cutscene/{__init__,__main__,cli,config,doctor,errors,scan,tokens}.py`, `src/cutscene/tools/`, `src/cutscene/schemas/`, `src/cutscene/core/edl.py`, `schema/`, `examples/edl/`, `examples/post/`, `examples/notes/`, `tests/conftest.py` and the top-level test files named in section 11. `src/cutscene/core/ffmpeg.py` and `src/cutscene/core/synth.py` belong to the second foundation agent.
+2. Every package folder exists today with a docstring-only `__init__.py`, so imports resolve. Replace the `__init__.py` of a package you own; add files inside it freely.
+3. No placeholders in tracked files: no TODO, FIXME, "coming soon", stub functions or `NotImplementedError` for behavior your module covers. If something cannot work on a machine, implement the code path and raise `cutscene.errors.Unavailable` with a message that names what provides the missing thing.
+4. A feature that is not built is absent. It is never listed and refused. This holds for edl/1 fields (section 4.9, freeze rule), for tools (the MCP server lists only tools that loaded) and for export targets.
+5. ffmpeg and ffprobe run through `cutscene.core.ffmpeg` with argument lists. Nothing builds a shell command, and no ffmpeg argument comes from a caller, an edit list or a pack except through the look allowlist (M6).
+6. Every path a caller supplies goes through `Config.resolve_read` or `Config.resolve_write` (file references in an edit list or a post go through `cutscene.schemas.pack.resolve_asset`). Every path in a result is printed with `Config.display_path`.
+7. Tool input and output models live in `cutscene.schemas.tools`. Import them; do not redefine them. A tool function takes `(args, ctx)` and is registered with `@tool(name="...")`; the table in `cutscene.tools.table` supplies its summary, flags and models.
+8. Errors are the typed errors of `cutscene.errors` (section 4.1). A tool never returns a result that describes a failure; it raises.
+9. Python 3.10 syntax, type hints everywhere, Pydantic v2 models for anything that crosses a module boundary or is written to disk, `ruff` and `mypy` clean (`make check`).
+10. Writing in docstrings, comments, docs and messages: plain declarative sentences, specific numbers, no hype words, no em dashes, no emoji. An error message says what is wrong and its `fix` says what to change, with a value that would pass, in the caller's own units.
+11. Privacy: tracked files hold no client, partner, event, brand or person names (the author's name is fine), no paths under a home folder or an external volume, and no email addresses. `make check` runs `cutscene scan`, which enforces the last two and, when `local/scan_terms.txt` exists, the first.
+12. Do not run `gh`. Run `git` only if your task says so.
+13. Heavy optional packages are imported inside the function that needs them, never at module import: `mlx_whisper`, `faster_whisper`, `cv2`, `opentimelineio`, `yt_dlp`, `pillow_heif`, `mcp`. The base package must import with only pydantic, jsonschema, pillow and numpy installed. `cv2` and `faster_whisper` (through PyAV) each bundle their own ffmpeg libraries; importing both in one process prints an Objective-C duplicate-class warning on macOS, so a process imports at most one of them.
+
+## 2. The token rule: compact results from every tool
+
+Most people pay for an agent through a plan, not per token, so tokens per finished edit is a headline number beside list-price dollars. A tool result stays in the model's context for the rest of the session and is read again on every later turn. One measured edit read about 288,000 tokens of context on each of its 120 turns, and cache reads were 55% of its cost. So the cheapest edit is the one with the fewest turns and the smallest context per turn, and every tool is built for both.
+
+These rules bind every tool, in every module. The registry enforces the ones it can; tests enforce the rest.
+
+Results:
+
+1. A result holds what the agent needs for its next decision: counts, paths and a few numbers. Anything longer goes to a file and the result carries its path in `detail` (or `report`, `plan`, `packed`, `beats`, `style` where the model names it so).
+2. A list in a result is capped. `validate_edl` returns at most `ISSUE_LIMIT` (50) issues; every other list returns at most `LINE_LIMIT` (20) entries. A capped result says how many entries were left out and where the full list is.
+3. A per-file table is `columns` plus `rows` (arrays), so key names are sent once. `probe` returns this form.
+4. No result repeats its input. No result carries a sha256: hashes are in the receipt and in detail files.
+5. An optional output field defaults to `None`, `False`, `0` or empty, and all of those mean "nothing to report". The registry leaves such fields out of the JSON (`exclude_none`, `exclude_defaults`). A field whose value always matters is required. `tests/test_registry.py::test_output_models_follow_the_compact_rules` checks every output model.
+6. Text meant to be read (packed transcripts, a pack's brief) is bounded by `budget_tokens`, measured with `cutscene.tokens.estimate_tokens`, and cut at a line break with `cutscene.tokens.truncate_to_tokens`. The result says `truncated` and names the file that holds all of it.
+7. No tool returns ffmpeg or ffprobe output. An ffmpeg failure carries at most 8 lines of stderr (`MAX_STDERR_LINES`); the registry trims it.
+8. Warnings are for things the agent should act on. The registry keeps at most 8 (`MAX_WARNINGS`), each at most 300 characters, and counts the rest.
+9. Paths in results are relative to the project folder where possible, and cache file names are 16 hex characters (`Config.cache_path`), about half the tokens of a 32-character name.
+10. Results are deterministic: sorted, no timestamps, no random ids. A repeated call returns the same text, and a cached answer sets `cached`.
+
+Calls:
+
+11. Batch inputs. `probe`, `transcribe` and `contact_sheet` take many paths (files, folders, globs) in one call, because each extra call is one more turn and one more read of the whole context.
+12. Everything at once. `validate_edl` returns every problem in one call, each with a `fix` that holds values that would pass, so the agent does not need the schema or a second call. A payload that does not match a tool's input returns every problem in one envelope.
+13. Cheap looks. `contact_sheet` puts up to 64 frames in one image and can cover several files with one sheet. Over MCP the image comes back in the same result (`ToolResult.images`), so looking costs no extra turn. `render` drafts by default, and `render` with `plan: true` reports beat alignment without rendering. `validate_edl` returns the edit's length, so nobody renders to learn it.
+14. Caches. A repeated call on the same file with the same parameters answers from the cache in under a second.
+
+The tool list:
+
+15. At most 12 tools (`MAX_TOOLS`). `tools/list` as compact JSON, output schemas and annotations included, is at most 3,000 `o200k_base` tokens with all tools (`ALL_TOOLS_BUDGET`) and at most 2,500 with the core nine (`CORE_TOOLS_BUDGET`). Measured on Nov 24, 2026: 2,961 and 2,359. `tests/test_tool_budget.py` holds both.
+16. The MCP server lists the core nine by default (`DEFAULT_MCP_LIST = "core"`): a client that sends schemas on every turn pays for the list on every turn, and the other three tools are called once per job at most. `cutscene mcp --tools all` lists all twelve. Every tool is in the CLI either way.
+17. A tool description is at most 30 tokens and an input field description at most 30 tokens. An input schema never embeds the edl/1 schema; `edl` is typed as a string or an object and described by the resource `cutscene://schema/edl/1`.
+18. An output schema names the envelope's `status` and the top-level keys of `result` with their JSON types, and nothing deeper (`registry.output_schema`).
+
+Result budgets. Each module ships a test that calls its tool on the generated test set and measures `cutscene.tokens.json_tokens(envelope.to_compact_dict())`:
+
+| Tool | Default result on the generated set, at most |
+|---|---|
+| `probe` (all 11 media files, one call) | 450 tokens |
+| `transcribe` | `budget_tokens` + 250 |
+| `contact_sheet` | 250 tokens, the image apart |
+| `beat_grid` | 350 tokens |
+| `load_context` | `budget_tokens` + 200 |
+| `validate_edl`, valid edit | 60 tokens; each issue adds at most 90 |
+| `estimate_cost` | 250 tokens |
+| `render` | 300 tokens |
+| `run_checks`, all passing | 120 tokens; each problem adds at most 80 |
+| `export` | 350 tokens |
+| `reference_analyze`, `style_match` | 400 tokens each |
+
+What the run records. When `ToolContext.call_log` is set (the benchmark sets `CUTSCENE_CALL_LOG` for its tooled and mcp variants), the registry appends one JSON line per call with the tool, status, elapsed time and the result's size in tokens. `results/1` stores the sums in `handed`, so a report can say how many tokens cutscene's own tools put into the agent's context.
+
+## 3. Layout
+
+```
+cutscene/
+  src/cutscene/
+    __init__.py  __main__.py  cli.py  config.py  doctor.py  errors.py  scan.py  tokens.py   foundation
+    tools/        registry.py  table.py                                                     foundation
+    schemas/      shared Pydantic models (section 4.10)                                     foundation
+    core/
+      edl.py                                                                                foundation
+      ffmpeg.py  synth.py                                                                   foundation (second agent)
+      probe.py  sheets.py                                                                   M1
+      transcribe.py  asr/                                                                   M2
+      beats.py  loudness.py                                                                 M3
+      validate.py  rules/                                                                   M4
+      render/  provenance.py                                                                M5
+      text.py  captions.py  overlays.py  looks.py                                           M6
+      audio.py                                                                              M7
+      checks/                                                                               M8
+    cost/         prices.py  usage.py  ledger.py  estimate.py                               M9
+    packs/        load.py  brief.py  importer.py  derive.py                                 M10
+    connectors/   __init__.py  srt.py  otio.py  fcpxml.py                                   C1
+                  remotion.py  remotion_template/                                           C2
+                  capcut.py                                                                 C3
+    bench/        stats.py  results.py                                                      S1
+                  __init__.py  tasks.py  sets.py  quality.py  revision.py  runner.py  isolation.py  harbor.py
+                  adapters/                                                                 B1
+                  review.py  report.py  grid.py  regrade.py  templates/                     B2
+    mcp/          server.py                                                                 X1
+    photo/                                                                                  P1
+    reference/                                                                              R1
+    demo.py                                                                                 D1
+  schema/         JSON Schema files, generated by `make schema`                             foundation
+  examples/
+    edl/  post/  notes/   format examples that validate against the schemas                 foundation
+    demo/         the demo's edit lists and post for the sample set                         D1
+    media/        the committed sample set: real footage, its license, manifest.json        a later job
+  packs/example-studio/                                                                     M10
+  prices/2026-11-23.json                                                                    M9
+  tasks/          talking_head, lineup_reel, ramp_reel, grade_match, carousel, revision,
+                  CANARY.md (public ids are generic; DECIDED.md, Nov 24)                    B1
+  tests/          conftest.py and the foundation's tests at the top level                   foundation
+    core/  cost/  packs/  connectors/  bench/  mcp/  photo/  reference/                     the owning modules
+    fixtures/invalid/                                                                       M4
+  docs/           written in the documentation pass
+```
+
+Files outside the build plan, and who writes them:
+
+| File | Owner | When |
+|---|---|---|
+| `.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `Makefile`, `pyproject.toml`, `uv.lock`, `.gitignore` | foundation | now; a module that needs a dependency, a CI job or a make target reports it, and the foundation owner adds it |
+| `README.md` (the product page), `docs/` (`design.md` for shipped behavior only, `methodology.md`, `interop.md`), `CHANGELOG.md`, `CITATION.cff`, `SECURITY.md`, `CONTRIBUTING.md`, `llms.txt`, `skills/cutscene/SKILL.md`, `examples/config.example.json` | the documentation pass | after Wave 2, from measured results only |
+| `examples/media/` (the sample set, its media license and `manifest.json`) | the sample-set job | before the demo and the README visuals |
+| `server.json` (MCP Registry) | X1 | after the first PyPI release, which is Bryce's step |
+
+The planning documents this file cites by name (DESIGN.md, DECIDED.md, REFERENCE_EDITS.md) stay outside the repository. Before the repository goes public, the documentation pass replaces each citation in tracked files with the public `docs/design.md` section that covers the same behavior, or drops it.
+
+Test fixtures and demo assets are separate, and stay separate:
+
+- Automated tests read generated media only: `cutscene.core.synth.build_set` (the `synth_set` fixture in `tests/conftest.py`) or ffmpeg lavfi sources. No test reads `examples/media/`. No media file is committed for tests.
+- `examples/edl/`, `examples/post/` and `examples/notes/` are format examples. They name files of the generated set by source id (`wide`, `talk`, `slowmo`, `rotated`, `silent`, `square`, the three photos, `audio/music.wav`, `audio/speech.wav`), and the tests render them on that set. Nothing rendered from the generated set appears in the README, the docs or the demo.
+- `examples/media/` is the committed sample set: real footage with a media license that names the rights holder and a `manifest.json` in `sample/1` (`cutscene.schemas.media.SampleManifest`). `cutscene demo` and every README visual are rendered from it. A later job adds it; until then `cutscene demo` answers `unavailable` and says the sample set is missing. `examples/demo/` holds the edit lists and the post the demo renders on it.
+- The top-level data folders ship inside the wheel under `cutscene/_data/`. Read them with `cutscene.config.data_dir("schema" | "prices" | "packs" | "tasks" | "examples")`, never with a path relative to a source file.
+
+The environment. `make sync` runs `uv sync --all-extras` and then writes a `sitecustomize.py` into the environment that puts `src` on the path. The second step matters on a Mac whose Desktop or Documents folder syncs to iCloud: the system marks files inside a dot-folder hidden within minutes, Python 3.12 skips hidden `.pth` files, and the editable install's `.pth` file is how `import cutscene` normally finds the source tree. The symptom is "No module named cutscene.core". On this machine the environment lives in `venv.nosync` with `.venv` linked to it, and the `sitecustomize.py` is in place, so `uv run python`, `uv run cutscene` and `uv run pytest` all work. `make` targets and `pytest` also put `src` on the path themselves. If the environment is ever rebuilt, run `make sync` again. A test that starts a subprocess passes the `subprocess_env` fixture as its environment.
+
+## 4. The foundation
+
+Built and tested. Call these; do not edit them.
+
+### 4.1 Errors: `cutscene.errors`
+
+```python
+Status = Literal["ok", "error", "refused", "unavailable", "contradiction"]
+
+class CutsceneError(Exception):          # .status, .code, .message, .fix, .details
+    def __init__(self, message: str, *, code: str | None = None, fix: str | None = None,
+                 details: dict[str, Any] | None = None) -> None
+class ToolError(CutsceneError)           # status "error", code "failed"
+class InvalidInput(ToolError)            # code "invalid_input"
+class NotFound(ToolError)                # code "not_found"
+class Cancelled(ToolError)               # code "cancelled"
+class Refused(CutsceneError)             # status "refused"
+class PathRefused(Refused)               # code "path_outside_roots", "no_roots" or "no_output_root"
+class Unavailable(CutsceneError):        # status "unavailable"
+    def __init__(self, message: str, *, feature: str | None = None, code: str | None = None,
+                 fix: str | None = None, details: dict[str, Any] | None = None) -> None
+class Contradiction(CutsceneError):      # status "contradiction", code "readback_mismatch"
+    def __init__(self, message: str, *, result: Any = None, verified: dict[str, Any] | None = None,
+                 code: str | None = None, fix: str | None = None,
+                 details: dict[str, Any] | None = None) -> None
+```
+
+When to raise which:
+
+| Raise | When |
+|---|---|
+| `InvalidInput` | a value is wrong and the caller can fix it: put the pointer and a passing value in `fix`; for many problems put `details["issues"]` (a list of `Issue.to_json_dict()`) |
+| `NotFound` | a file, source id, pack, task or tool does not exist |
+| `ToolError` | the work failed for another reason; give it a `code` |
+| `Refused` | the request is outside policy: a path outside the roots, an overwrite without `overwrite`, a filter off the allowlist, a file that must not be changed |
+| `Unavailable` | this machine or install lacks something: an optional extra, model weights, an HDR route, Chrome, node. Set `feature`, and make `fix` the command that provides it. Never use it for "not built yet" |
+| `Contradiction` | the write finished and the readback disagrees. Pass the output model as `result` and the measurements as `verified`, so the caller sees the file that exists and why it is not what was asked |
+| `Cancelled` | `ctx.check_cancelled()` raises it |
+
+`cutscene.core.ffmpeg.FFmpegNotFound` (unavailable), `FFmpegError` and `FFmpegTimeout` (error) and `ffmpeg.Unavailable` (unavailable) are `CutsceneError` subclasses. Let them propagate; the registry maps them. Any other exception becomes `error` with code `internal` and is logged with its traceback.
+
+### 4.2 Configuration and paths: `cutscene.config`
+
+```python
+class Config(BaseModel):                 # frozen; every path absolute
+    source: Path | None
+    base_dir: Path                       # relative paths in tool inputs and edit lists resolve against this
+    footage_roots: tuple[Path, ...]      # read-only; may be empty
+    output_root: Path | None             # the one writable folder; may be None
+    cache_dir: Path
+    pack_dirs: tuple[Path, ...]
+    ffmpeg: str | None; ffprobe: str | None; chrome: str | None
+    asr_engine: str | None; asr_model: str | None
+
+    def read_roots(self) -> tuple[Path, ...]          # footage roots, pack folders, output root, cache
+    def write_roots(self) -> tuple[Path, ...]         # output root (when set) and cache
+    def pack_search_dirs(self) -> tuple[Path, ...]    # pack_dirs, then the packs that ship with cutscene
+    def with_roots(self, footage_roots: Sequence[PathLike], output_root: PathLike | None) -> Config
+    def can_read(self, path: PathLike) -> bool
+    def can_write(self, path: PathLike) -> bool
+    def resolve_read(self, path: PathLike, *, must_exist: bool = True,
+                     kind: Literal["any", "file", "dir"] = "any") -> Path   # PathRefused, NotFound
+    def resolve_write(self, path: PathLike) -> Path                         # PathRefused; creates nothing
+    def display_path(self, path: PathLike) -> str     # relative to base_dir when inside it
+    def cache_path(self, namespace: str, key: str, suffix: str = "") -> Path   # <cache>/<namespace>/<key><suffix>
+    def describe(self) -> dict[str, Any]
+
+def load_config(path: PathLike | None = None, *, cwd: PathLike | None = None,
+                env: Mapping[str, str] | None = None) -> Config
+def default_config(base_dir: PathLike | None = None, *, env: Mapping[str, str] | None = None) -> Config
+def explicit_config(footage_roots: Sequence[PathLike] = (), output_root: PathLike | None = None, *,
+                    base_dir: PathLike | None = None, cache_dir: PathLike | None = None,
+                    pack_dirs: Sequence[PathLike] = (), env: Mapping[str, str] | None = None) -> Config
+def cache_key(*parts: object) -> str     # 16 hex characters
+def data_dir(name: str) -> Path          # "schema", "prices", "packs", "tasks", "examples"
+def user_cache_dir(env: Mapping[str, str] | None = None) -> Path
+```
+
+Lookup order for `load_config`: the explicit path, then `CUTSCENE_CONFIG`, then `./cutscene.toml`, then defaults (the working directory is the one footage root, `./out` the output root, `./out/.cache` the cache). `CUTSCENE_CACHE_DIR` overrides the cache.
+
+Path policy. `resolve_read` and `resolve_write` expand `~`, resolve symlinks and `..`, and then test the real path against the roots. A link inside a root that points outside it is refused. cutscene's own data folders are not read roots, so a caller-supplied path never reaches `tasks/<id>/solution/`. With no footage root configured every read is refused with code `no_roots` and a fix that names `--root`; with no output root every write is refused with code `no_output_root` and a fix that names `--out`. The MCP server and the benchmark build their configuration with `explicit_config`, never with the defaults.
+
+A cache entry is keyed by everything its content depends on: `cache_key(fingerprint, parameters..., MODULE_CACHE_VERSION)`. The fingerprint of a file is its sha256 when known, else `(real path, size, mtime_ns)`. Because a key is 64 bits, an entry also stores the values it was keyed on and a reader compares them before trusting it.
+
+### 4.3 The registry: `cutscene.tools.registry`
+
+```python
+def tool(*, name: str, summary: str | None = None, input: type[BaseModel] | None = None,
+         output: type[BaseModel] | None = None, writes: bool | None = None,
+         cli_name: str | None = None, positional: Sequence[str] | None = None,
+         idempotent: bool = True, open_world: bool = False) -> Callable[[F], F]
+def command(name: str, *, summary: str) -> Callable[[CommandFn], CommandFn]   # CommandFn = (argv: list[str], ctx: ToolContext) -> int
+def call_tool(name: str, payload: Mapping[str, Any] | BaseModel | None = None,
+              context: ToolContext | None = None) -> Envelope                 # never raises for a failing tool
+def images_of(envelope: Envelope) -> list[str]        # the images a tool attached; read once, right after call_tool
+def get_tool(name: str) -> ToolSpec                   # NotFound, or Unavailable for a table tool that did not load
+def list_tools(*, load: bool = True) -> list[ToolSpec]   # only the tools that loaded
+def load_tools(names: Iterable[str] | None = None) -> dict[str, str]   # {tool: why it did not load}
+def mcp_tools(rows: Iterable[ToolSlot | ToolSpec] | None = None, *, core_only: bool = False) -> list[dict[str, Any]]
+def input_schema(model: type[BaseModel], *, compact: bool = True) -> dict[str, Any]
+def output_schema(model: type[BaseModel]) -> dict[str, Any]
+def tool_annotations(row: ToolSlot | ToolSpec) -> dict[str, bool]
+def envelope_for_exception(exc: BaseException, *, elapsed_ms: int = 0) -> Envelope
+
+@dataclass(frozen=True)
+class ToolContext:
+    config: Config
+    cache_dir: Path
+    logger: logging.Logger
+    progress: Callable[[float, float | None, str], None]
+    cancelled: Callable[[], bool]
+    call_log: Path | None
+    surface: str                                      # "cli", "mcp", "bench", "python", "test"
+    @classmethod
+    def create(cls, config: Config | None = None, *, cache_dir: Path | None = None,
+               logger: logging.Logger | None = None, progress=None, cancelled=None,
+               call_log: Path | str | None = None, surface: str = "python") -> ToolContext
+    def report(self, done: float, total: float | None = None, message: str = "") -> None
+    def check_cancelled(self) -> None                 # raises Cancelled
+
+@dataclass
+class ToolResult(Generic[OutT]):
+    result: OutT
+    verified: dict[str, Any] | None = None
+    warnings: list[str] = []
+    receipt: str | None = None
+    images: list[str] = []                            # image files the agent should see
+
+class Envelope(Model):
+    status: Status
+    result: dict[str, Any] | None
+    error: ErrorInfo | None                           # {code, message, fix, details}; present when status is not ok
+    verified: dict[str, Any] | None
+    warnings: list[str]
+    receipt: str | None
+    elapsed_ms: int
+    def to_json_dict(self, *, exclude_none: bool = False) -> dict[str, Any]   # all six keys
+    def to_compact_dict(self) -> dict[str, Any]       # empty keys left out; what an MCP client receives
+    def one_line(self, tool: str = "") -> str         # at most 240 characters
+    def result_as(self, model: type[M]) -> M
+    def exit_code(self) -> int                        # ok 0 (1 when result.ok is false), error 1, refused 3, unavailable 4, contradiction 5
+```
+
+How a tool is written:
+
+```python
+from cutscene.schemas.tools import ProbeInput, ProbeOutput
+from cutscene.tools.registry import ToolContext, ToolResult, tool
+
+@tool(name="probe")
+def probe_tool(args: ProbeInput, ctx: ToolContext) -> ProbeOutput:
+    report = probe_paths(args.paths, ctx.config, hash=args.hash, loudness=args.loudness)
+    ...
+    return ProbeOutput(count=..., columns=[...], rows=[...], detail=ctx.config.display_path(detail_file))
+```
+
+- The registration must happen when the module named in the table's `module` column is imported. For `render`, `run_checks`, `export`, `reference_analyze` and `style_match` that module is a package, so its `__init__.py` defines or imports the tool function.
+- Return the output model, or `ToolResult(result=..., verified=..., warnings=[...], receipt=..., images=[...])`.
+- A tool that can run past 5 seconds calls `ctx.report(done, total, message)` as it goes and `ctx.check_cancelled()` between units of work (per file, per segment). The MCP server turns these into progress notifications and request cancellation.
+- A tool that writes into the output root reads its output back (probe and full decode for media, parse for text) before it returns, and puts what it measured in `verified`. A mismatch raises `Contradiction`.
+- A tool never prints. `ctx.logger` goes to stderr.
+- A CLI command that is not a tool is registered with `@command("bench run", summary="...")` in a module listed for its group in `cutscene.tools.table.COMMAND_MODULES`.
+
+### 4.4 The tool table and the tool models
+
+`cutscene.tools.table.TOOL_TABLE` is the single statement of the tool surface:
+
+| Tool | CLI | Owner | Module that registers it | Writes | Core | Input, output models (`cutscene.schemas.tools`) |
+|---|---|---|---|---|---|---|
+| `probe` | `probe` | M1 | `cutscene.core.probe` | cache | yes | `ProbeInput`, `ProbeOutput` |
+| `transcribe` | `transcribe` | M2 | `cutscene.core.transcribe` | cache | yes | `TranscribeInput`, `TranscribeOutput` |
+| `contact_sheet` | `sheet` | M1 | `cutscene.core.sheets` | cache | yes | `ContactSheetInput`, `ContactSheetOutput` |
+| `beat_grid` | `beats` | M3 | `cutscene.core.beats` | cache | yes | `BeatGridInput`, `BeatGridOutput` |
+| `load_context` | `context` | M10 | `cutscene.packs.load` | cache | yes | `LoadContextInput`, `LoadContextOutput` |
+| `validate_edl` | `validate` | M4 | `cutscene.core.validate` | cache | yes | `ValidateEdlInput`, `ValidateEdlOutput` |
+| `estimate_cost` | `estimate` | M9 | `cutscene.cost.estimate` | cache | no | `EstimateCostInput`, `EstimateCostOutput` (= `cost.Estimate`) |
+| `render` | `render` | M5 | `cutscene.core.render` | `out_dir` | yes | `RenderInput`, `RenderOutput` |
+| `run_checks` | `check` | M8 | `cutscene.core.checks` | `checks.json` | yes | `RunChecksInput`, `RunChecksOutput` |
+| `export` | `export` | C1 | `cutscene.connectors` | `out_dir` | yes | `ExportInput`, `ExportOutput` |
+| `reference_analyze` | `reference` | R1 | `cutscene.reference` | `style.json` | no | `ReferenceAnalyzeInput`, `ReferenceAnalyzeOutput` |
+| `style_match` | `style-match` | R1 | `cutscene.reference` | cache | no | `StyleMatchInput`, `StyleMatchOutput` |
+
+Inputs, in full (defaults in parentheses):
+
+| Tool | Input fields |
+|---|---|
+| `probe` | `paths: list[str]`, `hash: bool` (false), `loudness: bool` (false), `limit: int` (60) |
+| `transcribe` | `paths: list[str]`, `engine: str?`, `model: str?`, `language: str?`, `budget_tokens: int` (4000) |
+| `contact_sheet` | `paths: list[str]`, `times: list[float]?`, `every_s: float?`, `count: int?`, `start: float?`, `end: float?`, `cols: int` (4), `tile_width: int` (320) |
+| `beat_grid` | `track: str` |
+| `load_context` | `pack: str`, `task: str?`, `budget_tokens: int` (1500) |
+| `validate_edl` | `edl: str or object`, `spec: str or object?` |
+| `estimate_cost` | `model: str`, `harness: str` (claude-code), `task: str?`, `edl: str or object?`, `variant: str` (guided) |
+| `render` | `edl: str or object`, `out_dir: str`, `draft: bool` (true), `renditions: list[str]?`, `overwrite: bool` (false), `plan: bool` (false) |
+| `run_checks` | `out_dir: str?`, `files: list[str]?`, `spec: str or object?`, `task: str?`, `pack: str?` |
+| `export` | `edl: str or object`, `target: otio, fcpxml, srt, vtt, capcut or remotion`, `out_dir: str`, `overwrite: bool` (false), `options: object` ({}) |
+| `reference_analyze` | `video: str`, `out_dir: str?` |
+| `style_match` | `video: str`, `style: str` |
+
+Three inputs differ from the table in the design document, each to cut turns: `transcribe` and `contact_sheet` take `paths` (a list) where the design says `path`, and `contact_sheet` takes `start` and `end` where the design says `span`. `render` spells the plan flag `plan`, so the CLI flag is `--plan`.
+
+Outputs, in full. A field marked `?` is left out of the JSON when it holds its default.
+
+| Tool | Result fields |
+|---|---|
+| `probe` | `count`, `columns`, `rows`, `truncated?`, `skipped?`, `detail` (a `media/1` file) |
+| `transcribe` | `count`, `words`, `duration_s`, `text`, `text_tokens`, `truncated?`, `packed`, `flags?`, `detail` (a `transcripts/1` file), `engine`, `cached?` |
+| `contact_sheet` | `png`, `width`, `height`, `cols`, `times`, `files?`, `file_of?`, `image_tokens?`, `truncated?`, `cached?` |
+| `beat_grid` | `beats` (a `beats/1` file), `bpm`, `first_beat_s`, `period_s`, `bar_length_s`, `beat_count`, `summary`, `click?`, `cached?` |
+| `load_context` | `pack`, `brief`, `tokens`, `targets?`, `assets?`, `reference_frames?`, `detail` (a `context/1` file) |
+| `validate_edl` | `ok`, `errors`, `warnings?`, `issues?`, `frames?`, `duration_s?`, `detail?` (a `validation/1` file, only when issues were cut) |
+| `estimate_cost` | `basis`, `label`, `runs`, `total_tokens`, `tokens?`, `list_usd?`, `minutes`, `p90?`, `price_snapshot`, `over_cap?`, `notes?` |
+| `render` | `draft`, `frames`, `duration_s`, `files?`, `lufs?`, `true_peak_db?`, `provenance?`, `plan` (a `plan/1` file), `cuts`, `on_beat?`, `off_beat?`, `slow?`; envelope `verified` and `receipt` |
+| `run_checks` | `ok`, `passed`, `failed?`, `skipped?`, `total`, `check_set`, `problems?`, `report` (`checks.json`) |
+| `export` | `target`, `files?`, `kept`, `approximated?`, `dropped?`, `round_trip?`, `round_trip_detail?`, `report` (`export.json`), `notes?` |
+| `reference_analyze` | `style` (a `style/1` file), `source`, `duration_s`, `shots`, `targets`, `summary` |
+| `style_match` | `score`, `measured`, `total`, `misses?`, `detail` (a `match/1` file) |
+
+`probe` columns are `PROBE_COLUMNS` = `path, kind, duration_s, fps, width, height, rotation, hdr, audio`, plus `PROBE_LOUDNESS_COLUMNS` = `lufs, true_peak_db, silent` when loudness was asked for. `width` and `height` are the display size after rotation, the orientation crops use. `hdr` is null, `hlg` or `pq`.
+
+MCP annotations come from the table (`registry.tool_annotations`): a tool that writes only to the cache has `readOnlyHint` true; `render`, `run_checks`, `export` and `reference_analyze` have `readOnlyHint` false and `destructiveHint` false; `idempotentHint` is false on `render` and `reference_analyze`; `openWorldHint` is false everywhere except `reference_analyze`, which can fetch a URL.
+
+### 4.5 The command line: `cutscene.cli`
+
+`cutscene <tool> [positional] [--flag ...] [--json JSON|@FILE|-] [--compact] [--full-envelope] [--config PATH] [-q]`. Flags are generated from the tool's input model: a bool becomes `--x/--no-x`, a list takes several values, a dict takes `KEY=VALUE` pairs or a JSON object, a field that is a path or an object takes a plain value, JSON or `@FILE`. The envelope is printed on stdout in the compact form, a readable summary goes to stderr, and the exit code is `Envelope.exit_code()`; 2 means the command line itself was wrong. `cutscene render --plan` also prints the plan file's `text` on stderr.
+
+Built in: `cutscene doctor [--json] [--offline] [--fetch-models] [--ping]`, `cutscene schema [name] [--write [DIR]] [--check [DIR]]`, `cutscene scan [root] [--json]`. Command groups whose modules register commands: `mcp` (X1), `demo` (D1), `bench` (B1, B2), `pack` (M10), `prices` (M9), `photo` (P1).
+
+### 4.6 Token counts: `cutscene.tokens`
+
+```python
+def estimate_tokens(text: str) -> int                      # no tokenizer; the same on every machine
+def count_tokens(text: str, encoding: str = "o200k_base") -> int   # tiktoken when installed, else the estimate
+def json_tokens(value: Any, encoding: str = "o200k_base") -> int   # of compact JSON
+def truncate_to_tokens(text: str, budget: int) -> tuple[str, bool] # whole lines kept; (text, was_cut)
+```
+
+`estimate_tokens` is within 0.95 to 1.09 of the `o200k_base` count on the eleven samples in its docstring. Tools use it for budgets and for the `text_tokens` and `tokens` fields; tests use `count_tokens` and `json_tokens`.
+
+### 4.7 ffmpeg: `cutscene.core.ffmpeg` (second foundation agent)
+
+```python
+def run_ffmpeg(args: list[str], *, timeout_s: float | None = None, quiet: bool = True,
+               stdin: bytes | None = None, check: bool = True) -> FFResult   # .args .returncode .stderr .stdout .elapsed_s .stderr_tail
+def run_ffprobe_json(args: list[str], *, timeout_s: float | None = 60.0) -> dict[str, Any]
+def popen_ffmpeg(args: list[str], *, stdin_pipe: bool = False, stdout_pipe: bool = False,
+                 quiet: bool = True) -> subprocess.Popen[bytes]
+def check_popen(proc: subprocess.Popen[bytes], started: float, timeout_s: float | None = None) -> FFResult
+def capabilities() -> Capabilities       # .version .configuration_sha256 .filters .encoders .decoders .hwaccels .hdr_routes .summary()
+def has(feature: str) -> bool
+def require(feature: str) -> None        # raises ffmpeg.Unavailable naming what provides the feature
+def bitexact_output_args(*, threads: int = 4) -> list[str]
+def count_frames(path, *, stream: str = "v:0", timeout_s: float | None = 600.0) -> int
+def framemd5(path, *, stream: str = "v:0", pix_fmt: str | None = None, autorotate: bool = False,
+             timeout_s: float | None = 600.0) -> list[FrameDigest]
+def framemd5_sha256(path, *, stream: str = "v:0", pix_fmt: str | None = None) -> str
+def decode_raw(path, width: int, height: int, *, pix_fmt: str = "rgb24", vf: str | None = None,
+               start_frame: int = 0, max_frames: int | None = None, autorotate: bool = True,
+               timeout_s: float | None = 300.0) -> RawFrames   # .width .height .pix_fmt .frames: list[bytes]
+def iter_raw_frames(path, width: int, height: int, *, pix_fmt: str = "rgb24", vf: str | None = None,
+                    start_frame: int = 0, max_frames: int | None = None,
+                    autorotate: bool = True) -> Iterator[bytes]   # one frame in memory at a time
+def stop_popen(proc: subprocess.Popen[bytes]) -> None   # kill, reap and close; call on every error path
+def set_binaries(ffmpeg=None, ffprobe=None) -> None
+def ffmpeg_path() -> str;  def ffprobe_path() -> str;  def reset_cache() -> None
+
+class Unavailable(cutscene.errors.Unavailable):          # code "ffmpeg_feature_missing"
+    def __init__(self, feature: str, provided_by: str, detail: str = "", *, fix: str | None = None) -> None
+```
+
+`run_ffmpeg` adds `-hide_banner -nostdin` and, with `quiet=True`, `-loglevel error`. `popen_ffmpeg` sends stderr to a pipe nobody drains, which is safe at `-loglevel error` on generated media and cutscene's own intermediates; decode a long or untrusted file with `iter_raw_frames`, whose stderr goes to a temporary file, and stop any started process with `stop_popen` on an error path. `require(feature)` raises `Unavailable` whose `fix` is the command that installs a build with the feature (for `zscale`, `libplacebo`, `drawtext` and `subtitles`: `brew install ffmpeg-full`, then point `CUTSCENE_FFMPEG` and `CUTSCENE_FFPROBE` at it, because that formula is keg-only). Pass `quiet=False` only when you parse filter output (`ebur128`, `loudnorm`). `HDR_ROUTES = ("zscale", "libplacebo", "scale_vt")` is the renderer's order of preference and `capabilities().hdr_routes` lists the ones this build has. This machine's build has `scale_vt` only, and no `drawtext` and no `zscale`.
+
+### 4.8 The generated test set: `cutscene.core.synth` (second foundation agent)
+
+```python
+def build_set(out_dir, *, seed: int = 0, profile: Literal["small", "full"] = "small",
+              timeout_s: float = 300.0) -> SynthSet      # small: about 1 s and 2.5 MB on this machine
+class SynthSet: root: Path; seed: int; profile: str; files: list[SynthFile]; elapsed_s: float
+    def file(self, file_id: str) -> SynthFile; def path(self, file_id: str) -> Path
+    def by_role(self, role: str) -> list[SynthFile]; def clips(self) -> list[SynthFile]
+def read_frame_id(image: PIL.Image.Image | np.ndarray | PathLike) -> int   # raises FrameIdNotFound
+def split_frame_id(frame_id: int) -> tuple[int, int]     # (clip_index, frame)
+def encode_frame_id(clip_index: int, frame: int) -> int
+def code_box(width: int, height: int) -> tuple[int, int, int]   # (left, top, cell) of the code in a picture
+def draw_frame_id(image: PIL.Image.Image, frame_id: int) -> None
+```
+
+`read_frame_id` takes a Pillow image, a `uint8` array (height x width, or with 3 or 4 channels in RGB order, which is what M5's `reference_frame` returns) or a file path, opened with its EXIF orientation applied. It searches only at the picture's center and reads a code whose center is up to 0.44 of a cell away. A code that was moved further (a panned crop, an inset cutaway, a tile) reads once the caller crops around it with `code_box`. It reads only upright codes: a code turned or mirrored never reads, so a correct id also proves the frame was shown upright. It takes about 0.04 s on a 1080x1920 frame and about 0.4 s to report that no code is there.
+
+The `small` set, as built with seed 0:
+
+| id | path | what it is |
+|---|---|---|
+| `wide` | `clips/wide.mp4` | 320x180, 30000/1001, 120 frames, ambience audio |
+| `talk` | `clips/talk.mp4` | 180x320, 30/1, 219 frames, speech (tone bursts, one per word) |
+| `slowmo` | `clips/slowmo.mp4` | 320x180, 120/1, 240 frames |
+| `rotated` | `clips/rotated.mov` | stored 320x180 with -90 rotation, displays 180x320, 30/1, 90 frames |
+| `silent` | `clips/silent.mov` | 256x144, 24000/1001, 72 frames, audio is digital zero |
+| `square` | `clips/square.mp4` | 240x240, 25/1, 50 frames |
+| `speech`, `music` | `audio/speech.wav`, `audio/music.wav` | 7.3 s of speech; 8 s at 120 BPM, first beat at 0.1 s |
+| `photo_landscape`, `photo_portrait`, `photo_exif` | `photos/*.jpg`, `.png` | 640x426; 512x640; 480x640 displayed, stored sideways with EXIF orientation 6 |
+| `transcript`, `beats` | `fixtures/talk.words.json`, `fixtures/music.beats.json` | 14 words in 4 phrases with millisecond times (`segments[].words[]`, M2's fixture format); 16 beats as a `beats/1` document that `cutscene.core.beats.load_beats` reads |
+
+`manifest.json` records rotation in ffprobe's convention, so the rotated clip and `photo_exif` say `-90`. Probe normalizes to 0, 90, 180 or 270, so a test that compares probe output with the manifest compares `rotation % 360`.
+
+Every video frame and photo carries a machine-readable frame id in a square code at the center of the picture, so a test can ask which source frame an output frame shows and get an exact answer. The code survives scaling, H.264 and a crop that keeps it within about half a cell of the center.
+
+### 4.9 edl/1: `cutscene.core.edl`
+
+The models (`Edl`, `Timeline`, `Rendition`, `Source`, `Look`, `LookFilter`, `ClipSegment`, `StillSegment`, `CardSegment`, `CutTransition`, `DissolveTransition`, `DipTransition`, `SpinTransition`, `ImageOverlay`, `ClipOverlay`, `TextOverlay`, `Captions`, `Cue`, `Audio`, `VoiceBus`, `AmbienceBed`, `MusicBed`, `Duck`, `SfxEvent`, `Master`) are the format. `schema/edl-1.schema.json` is generated from them. Every model forbids unknown keys, every field has a description, an `x-unit` and an example, and JSON keys that are Python keywords use an alias: write `seg.in_`, `cue.from_`, `edl.schema_` in Python and `in`, `from`, `schema` in JSON. Write files with `model.to_json()`; never call `model_dump()` without `by_alias=True`.
+
+Units: seconds as decimals; positions from 0 to 1; crops `[x, y, w, h]` in source pixels in display orientation, each an even whole number; overlay positions in master pixels; gain in dB; colors `#RRGGBB`; frame rates as rationals (`"30000/1001"`).
+
+The freeze rule. edl/1 freezes at the v0.1.0 tag. Until then a rendering field stays only if the renderer implements it and an example edit uses it. A field that lacks either is deleted from `cutscene.core.edl`; it is not kept and refused, and no message promises a version. The mechanism:
+
+- `FEATURES: dict[str, str]` names the 28 optional rendering features and the field that expresses each. `features_used(edl) -> dict[str, list[str]]` gives the pointers that use each one.
+- M5 exports `cutscene.core.render.RENDERED_FEATURES: frozenset[str]`, the names the renderer (M5, M6 and M7 together) implements.
+- M4's rule `feature_not_rendered` is an error for any used feature outside `RENDERED_FEATURES`, with the fix "remove <field>".
+- `tests/test_freeze.py` fails while any name in `FEATURES` is missing from `RENDERED_FEATURES` or has no example edit under `examples/edl/` that uses it. The remedy is to implement the feature or to ask the foundation owner to delete the field.
+- `reason`, `quote`, `title` and `notes` are notes for people. The renderer ignores them and the review page hides them until scores are exported.
+
+The 28 features: `segment.still`, `segment.card`, `card.template`, `speed.ramp`, `clip.duration_fit`, `crop.keyframes`, `segment.zoom`, `look.lut`, `look.filters`, `transition.dissolve`, `transition.dip`, `transition.spin`, `overlay.image`, `overlay.clip`, `overlay.text`, `overlay.fades`, `captions.burn_in`, `captions.emphasis`, `rendition.keep_crop_center`, `rendition.crop_master`, `rendition.crop_overrides`, `audio.voice_file`, `audio.ambience`, `audio.music`, `audio.duck`, `audio.sfx`, `anchor.beat`, `anchor.caption`.
+
+Loading and identity:
+
+```python
+def load_edl(ref: str | Mapping[str, Any] | Edl, config: Config | None = None) -> Edl   # InvalidInput with details["issues"]
+def schema_issues(data: Any) -> list[Issue]      # the validator's schema stage; [] means the document parses
+def edl_sha256(edl: Edl) -> str                  # of the canonical JSON; receipts, plans and notes/1 identify an edit by it
+def edl_json_schema() -> dict[str, Any]
+Edl.segment(id), Edl.segment_index(id), Edl.output_renditions(), Edl.rendition(id), Edl.transition_into(id), Edl.asset_paths()
+```
+
+`Edl.output_renditions()` returns the listed renditions, or one named `master` at the timeline's size when none is listed. `Edl.asset_paths()` returns every file reference as `(json pointer, path)`.
+
+The time model. One definition each; every module calls these and none reimplements them:
+
+```python
+def parse_fps(text: str) -> Fraction;  def format_fps(rate: Fraction) -> str
+def to_fraction(value: float | int | Fraction | str) -> Fraction        # 0.55 is 11/20, the decimal as written
+def seconds_to_frame(seconds: float | int | Fraction, fps: Fraction) -> int   # nearest frame, ties to even
+def frame_to_seconds(frame: int, fps: Fraction) -> float
+def snap_source_frame(seconds: float, source_fps: Fraction) -> int
+def layout(edl: Edl) -> Layout          # .fps .spans .total_frames .duration_s .cut_frames .cut_times .span(id) .frame_of(s) .segment_at(frame)
+def segment_duration(seg) -> float;  def clip_duration(seg: ClipSegment) -> float
+def clip_audio_bus(seg: ClipSegment) -> Literal["voice", "ambience", "none"]
+def speed_keys(speed) -> list[tuple[float, float]];  def speed_scale(seg) -> float;  def slowest_speed(seg) -> float
+def natural_duration(span_s, speed) -> float;  def source_offset(span_s, speed, t_natural) -> float;  def natural_time(span_s, speed, offset_s) -> float
+def output_to_source(seg: ClipSegment, start_s: float, output_time: float) -> float
+def source_to_output(seg: ClipSegment, start_s: float, source_time: float) -> float | None
+def frame_map(seg: ClipSegment, *, out_frames: int, timeline_fps: Fraction, source_fps: Fraction,
+              source_frames: int | None = None) -> list[int]
+def speed_pieces(seg: ClipSegment, *, steps: int = 6) -> list[SpeedPiece]   # .source_start_s .source_end_s .speed .duration_s
+def transition_frames(duration_s: float, fps: Fraction) -> tuple[int, int]  # frames before and after the cut
+```
+
+- Segment boundary `k` is the sum of the first `k` durations snapped to the grid, so rounding never accumulates. `Layout.cut_frames[k]` is `cut:k`; there is one more entry than there are segments.
+- `frame_map` is the one definition of which source frame each output frame shows. Slow motion repeats indices and fast motion skips them. Nothing is interpolated, ever.
+- A transition never changes the timeline's length. A dissolve or a spin of `duration` seconds is centered on its cut, so each side needs `duration / 2` of extra source beyond its in or out point (a still or a card needs none). A dip fades out to a color and back in and needs no extra source.
+- `speed_pieces` is the one rule for formats that cannot hold a ramp. OTIO, FCP 7 XML, CapCut and Remotion all use it.
+
+Anchors and beats:
+
+```python
+def parse_anchor(text: str) -> Anchor            # (kind, ref, offset); ValueError
+def resolve_time(ref: float | int | str, lay: Layout, *, beats: Sequence[float] | None = None,
+                 cue_starts: Sequence[float] | None = None) -> float     # AnchorError with .message and .fix
+def timeline_beats(track_beats: Sequence[float], *, music_in: float, music_start: float,
+                   duration_s: float, music_end: float | None = None) -> list[float]
+```
+
+An anchor is `cut:N`, `segment:ID`, `beat:N`, `caption:N`, `start` or `end`, with an optional `+seconds` or `-seconds`. `beat:N` counts the beats of `audio.music` that are heard on the timeline, from 0. `caption:N` is the start of cue N.
+
+Geometry:
+
+```python
+class Rect(NamedTuple): x: float; y: float; w: float; h: float   # .cx .cy
+def default_crop(source_w, source_h, aspect) -> Rect             # largest centered rectangle of a shape
+def crop_at(crop, position: float) -> Rect                       # a crop or crop keyframes at a position
+def apply_zoom(crop: Rect, zoom: float) -> Rect
+def reframe_crop(crop: Rect, source_w, source_h, aspect) -> Rect # the keep_crop_center rule
+def even_round(value) -> int
+def snap_crop(rect: Rect, source_w: int, source_h: int) -> tuple[int, int, int, int]
+def effective_crop(edl: Edl, seg: ClipSegment | StillSegment, rendition: Rendition, position: float,
+                   source_w: int, source_h: int) -> tuple[int, int, int, int]
+def graphics_map(timeline: Timeline, rendition: Rendition) -> GraphicsMap   # .scale .dx .dy .window .point(x, y) .length(v) .rect(x, y, w, h)
+```
+
+- `effective_crop` is the one definition of the source rectangle a rendition shows for a segment at a position: the rendition's override or the segment's crop (or the default crop), reshaped for the rendition, punched in by `zoom`, snapped by `snap_crop`. The validator's suggested fixes, the renderer's crop filter and the connectors' crop values all come from it. `source_w` and `source_h` are the display size from probe. In a draft render, scale the result by proxy width over source width and call `snap_crop` again against the proxy size.
+- `graphics_map` places anything given in master pixels (overlays, captions, cards) on a rendition: the rendition shows the largest centered window of the master canvas that has its shape.
+- A crop with an odd, fractional or negative value fails the schema stage with rule `crop_even_for_420` at the crop's pointer, and the fix holds the nearest even values. M4 does not need its own rule for that.
+
+Limits the schema enforces, so later stages may rely on them: speed from 0.05 to 20; zoom from 1 to 8; canvas sides even, from 16 to 8192; `crossfade_ms` from 10 to 30; a look's filters only from `LOOK_FILTERS` with option values that are numbers or match `[A-Za-z0-9_.+\-*/() ]`; ids match `[A-Za-z][A-Za-z0-9_]{0,63}`.
+
+### 4.10 Shared models: `cutscene.schemas`
+
+Every model here extends `cutscene.schemas.base.Model` (`extra="forbid"`, no NaN, aliases written by `to_json` and `to_json_dict`, `from_json`). `base` also has `pointer(*parts)` for RFC 6901 pointers, `unit(name)` for the `x-unit` keyword and `json_schema_document(...)`.
+
+| File | Models and functions | Written or read by |
+|---|---|---|
+| `validation.py` | `Issue {path, rule, message, fix, severity}`, `ValidationReport` (`validation/1`) | M4 writes; registry, CLI, P1 read |
+| `issues.py` | `model_issues(model, data)`, `issues_from_error(model, data, exc)` | registry, `edl.schema_issues`, P1 |
+| `tools.py` | the tool input and output models, `ISSUE_LIMIT`, `LINE_LIMIT`, `PROBE_COLUMNS`, `PROBE_LOUDNESS_COLUMNS` | every tool |
+| `media.py` | `MediaInfo`, `VideoInfo`, `AudioInfo`, `MediaReport` (`media/1`), `ProbeSkip`, `ContactSheet`, `SheetTile`, `SampleManifest` (`sample/1`), `HDR_TRANSFERS`, `HDR_NAMES` | M1 writes; M4, M5, M7, M8, C1, B1, D1 read |
+| `transcript.py` | `Transcript` (`transcript/1`), `TranscriptSegment`, `Word`, `SilentSpan`, `ReviewFlag`, `TimelineWord`, `TranscriptIndex` (`transcripts/1`), `EngineStatus`, `Timing`, `KNOWN_HALLUCINATIONS` | M2 writes; M6, M8, B1 read |
+| `audio.py` | `BeatGrid` (`beats/1`), `LoudSection`, `LoudnessReport`, `ClippingReport` | M3 writes; M4, M5, M7, M8 read |
+| `render.py` | `RenderPlan` (`plan/1`), `PlannedSegment`, `PlannedTransition`, `PlannedRendition`, `PlacedGraphic`, `PlacedCutaway`, `OverlayLayers`, `AudioResult`, `StemOutput`, `ProvenanceRow`, `FrameRef`, `Receipt` (`receipt/1`), `RenditionOutput`, `SourceReceipt`, `AssetReceipt`, `Verification`, `Timings`, `EncodeSettings`, `FfmpegBuild`, `Machine`, `RenderResult`, `PROVENANCE_COLUMNS` | M5, M6, M7 write; M8, C3, B1, B2 read |
+| `checks.py` | `CheckResult`, `CheckReport` (`checks/1`), `CHECK_NAMES` | M8 writes; B1, B2 read |
+| `task.py` | `Spec`, `SpecRendition`, `PhotoSpec`, `CheckSet`, `CheckSetEntry`, `Limits`, `RubricDimension`, `Task` (`task/1`), `FAMILIES`, `check_set_sha256(check_set, spec)`, `find_task(id)`, `load_task(folder)`, `load_spec(ref, config)` | B1 writes task folders; M4, M8, B1, B2, P1 read |
+| `cost.py` | `TokenCounts`, `Usage`, `Outage`, `ModelPrice`, `LongContextTier`, `PriceSnapshot` (`prices/1`), `CostBreakdown`, `Range`, `P90`, `Estimate`, `EstimateFeatures`, `TOKEN_TYPES`, `Profile`, `PROFILES`, `DEFAULT_PROFILE` | M9 writes; B1, B2, M10 read |
+| `results.py` | `RunRecord` (`results/1`), `CheckSetRef`, `CheckOutcome`, `OutputHash`, `EstimateRef`, `Review`, `RunLimits`, `Load`, `Handed`, `read_ledger`, `append_ledger`, `write_ledger` | B1 writes; S1, M9, B2 read |
+| `pack.py` | `Pack` (`pack/1`), `PackBrand`, `PackLogo`, `PackSafeArea`, `PackCanvas`, `PackCaptions`, `PackPlate`, `PackEmphasis`, `PackAudio`, `PackEdit`, `PackCopy`, `StyleTargets` (`style/1`), `StyleTarget`, `StyleSource`, `AssetManifest` (`assets/1`), `AssetEntry`, `PackBundle`, `STYLE_TARGETS`, `resolve_asset(ref, config, pack)` | M10, R1 write; M4, M5, M6, M7, M8, C1 read |
+| `post.py` | `Post` (`post/1`), `Slide` | P1 |
+| `notes.py` | `Notes` (`notes/1`), `Note`, `NoteAnswer`, `FIX_TYPES` | B1 (revision task), B2 |
+| `export.py` | `ExportRequest`, `ExportResult` (`export/1`), `ExportedFile`, `Fidelity`, `RoundTrip`, `ExportTarget`, `EXPORT_TARGETS` | C1, C2, C3 |
+| `catalog.py` | `SCHEMAS`, `build(name)`, `write_all(folder)`, `check_all(folder)` | `cutscene schema`, X1 (resources) |
+
+Tokens and dollars. `TokenCounts` is the one shape for tokens everywhere: `total`, `input` (fresh), `cache_read`, `cache_write`, `cache_write_short`, `cache_write_long`, `output`, `reasoning`, `reasoning_in_output`, `image`. `total` is input + cache_read + cache_write + output, plus reasoning only when `reasoning_in_output` is false; leave it out and it is filled in, give it and it must agree. `.uncached` is `total - cache_read`, `.cache_read_share` and `.total_input` are what they say, and `a.plus(b)` and `TokenCounts.sum(items)` add counts. "short" and "long" are the two cache lifetimes a provider sells (5 minutes and 1 hour at one, 30 minutes and 12 hours at the other); `ModelPrice.cache_lifetimes` names them. Dollars are list prices from a dated snapshot. A model with no known price has `list_usd: None` and reports print `n/a`, never `$0`.
+
+Profiles (DECIDED.md, Nov 24). A user picks one of three: `quality_max` (the default: whatever makes the best cut; a token saving that lowers quality is not taken), `token_min` (the fewest tokens that still pass every hard check) and `token_max` (spend the whole budget on more looks, passes and review). The profile changes the brief (M10's `render_brief`) and the run record (`RunRecord.profile`), and the estimator fits it as a feature; the tools behave the same under every profile. Reports print quality and total tokens per profile, so the trade is visible.
+
+`RunRecord` carries, per attempt: identity (`run_id`, `suite`, `task`, `task_version`, `family`, `model`, `harness`, `cli_version`, `effort`, `variant`, `profile`, `rendered_by`, `pack`, `rep`, `attempt`), inputs (`brief_sha256`, `footage_manifest_sha256`, `check_set {name, version, sha256, origin}`), time (`started_utc`, `ended_utc`, `wall_minutes`, `minutes_to_first_draft`, `render_minutes`, `check_minutes`), how it ended (`outcome`, `capped_by`, `limits`, `outage_kind`, `scored`, `exit_code`, `error`), `tokens` (a `TokenCounts`), `turns`, `tool_calls`, `permission_denials`, dollars (`list_usd`, `cli_usd`, `price_snapshot`, `priced_per_request`, `billing`, `plan_share_pct`), `estimate`, `handed`, `load`, `capabilities`, `tools_enabled`, checks (`checks_passed`, `checks_total`, `hard_ok`, `checks`), `outputs`, `reviews`, and `cutscene_version`, `machine`, `extra`. `outcome` is `finished`, `timeout`, `turn_limit`, `crashed` or `aborted_outage`; `capped_by` must be `time` for `timeout`, `turns` for `turn_limit` and `none` otherwise; an `aborted_outage` record must have `scored: false`. `RunRecord.passed` is true only for a finished, scored attempt whose `hard_ok` is true.
+
+Task folders. `load_task(folder)` reads `task.toml` and merges `checks.toml` (`[spec]` overrides, an optional `[check_set]`, `must_fail`). `Task.check_set` is `None` when the task names no set; M8's `house_check_set(spec)` then supplies it. `load_spec(ref, config)` accepts an inline object, a `.json` or `.toml` file inside the roots, or a task id. `check_set_sha256(check_set, spec)` is the hash a run record pins.
+
+Text styles. `captions.style` and a text overlay's `style` name a style. `plain` and `plate` are built in. `pack:captions/<name>` is the file `captions/<name>.json` in the pack, a `PackCaptions` object whose keys override the pack's `[captions]` table. A style may set `template`, an HTML file in the pack that draws the text. Omitted style: the pack's `[captions]` table when the edit names a pack, else `plain`.
+
+### 4.11 Doctor and scan
+
+`cutscene.doctor.run_doctor(config, *, offline=False) -> DoctorReport` lists what this machine can do; `find_chrome(config) -> str | None` finds a Chrome or Chromium binary (config, `CUTSCENE_CHROME`, `PATH`, the usual macOS app folders). M6 and C2 call `find_chrome`. The doctor calls three functions other modules own, and each flag answers `unavailable` until its module exists:
+
+| Call | Owner | Signature |
+|---|---|---|
+| speech engines | M2 | `cutscene.core.transcribe.engine_status(*, config: Config, offline: bool = False) -> list[EngineStatus]` |
+| `doctor --fetch-models` | M2 | `cutscene.core.transcribe.fetch_models(engine: str | None = None, model: str | None = None, *, config: Config) -> list[EngineStatus]` |
+| `doctor --ping` | B1 | `cutscene.bench.isolation.ping(ctx: ToolContext) -> int` (a process exit code; prints its own report) |
+
+`cutscene.scan.scan_tree(root) -> ScanReport` is the privacy scan `make check` runs. Rules: `private_path`, `email`, `deny_term` (from `local/scan_terms.txt`, which git ignores), `pack_file` (anything under `packs/` outside `packs/example-studio/`) and `large_file` (over 5 MB and not listed in `examples/media/manifest.json`). A test that needs a sample of what the scan looks for builds the string at run time or ends the line with `scan: allow`.
+
+## 5. Files written at run time
+
+A render's output folder:
+
+```
+<out_dir>/
+  <name>_<rendition>.mp4     final renders; <name> is the edit's title in lowercase letters, digits and underscores (at most 40 characters), else "edit"
+  receipt.json               receipt/1
+  provenance.csv             out_frame,rendition,kind,source_id,source_frame,transform_id
+  plan.json                  plan/1; also written alone by render with plan: true
+  edl.json                   the edit list that was rendered, as canonical JSON
+  stems/                     voice.wav ambience.wav music.wav sfx.wav mix.wav (48 kHz stereo, each as long as the timeline)
+  draft/                     the same files for the latest draft render
+  checks.json                checks/1, written by run_checks
+  export.json                export/1, written by export into its own out_dir
+```
+
+- A draft render writes into `<out_dir>/draft/` and replaces the previous draft without `overwrite`, because a draft is scratch. A final render refuses to replace an existing final, receipt or provenance file unless `overwrite` is true.
+- `run_checks` takes the folder that holds `receipt.json` (`out_dir` or `out_dir/draft`) and writes `checks.json` beside it.
+- Intermediates (FFV1 segments, rendered text, proxies) go under the cache. A render deletes its own intermediates when it succeeds. FFV1 at 1080x1920 runs near 1 GB a minute and this machine has about 25 GB free, so tests render the 360x640 examples and never keep intermediates.
+
+Cache namespaces (`Config.cache_path(namespace, key, suffix)`), one owner each:
+
+| Namespace | Owner | Holds |
+|---|---|---|
+| `hash` | M1 | file fingerprints by path, size and mtime |
+| `probe` | M1 | `media/1` detail files |
+| `sheets` | M1 | contact sheet PNGs |
+| `transcribe` | M2 | `transcript/1` files, packed text, `transcripts/1` indexes |
+| `beats` | M3 | `beats/1` files and click tracks |
+| `validate` | M4 | `validation/1` detail files |
+| `proxy` | M5 | 960 px proxies for draft renders |
+| `render` | M5 | per-render work folders, deleted on success |
+| `text` | M6 | rendered text, cards and templates as PNG |
+| `audio` | M7 | audio work files, deleted on success |
+| `context` | M10 | `context/1` detail files |
+| `estimate` | M9 | nothing yet; reserved |
+| `reference` | R1 | fetched reference videos, `style/1` and `match/1` files |
+
+Detail files and what they hold: `media/1` (`MediaReport`), `transcripts/1` (`TranscriptIndex`), `transcript/1` (`Transcript`), `beats/1` (`BeatGrid`), `validation/1` (`ValidationReport`), `plan/1` (`RenderPlan`), `receipt/1` (`Receipt`), `checks/1` (`CheckReport`), `export/1` (`ExportResult`), `style/1` (`StyleTargets`). `context/1` is `{"schema": "context/1", "pack": "<name@version>", "targets": [StyleTarget...], "assets": [AssetEntry...], "corrections": [str...]}` and `match/1` is `{"schema": "match/1", "score": float, "targets": [{"name", "unit", "target", "tolerance", "measured", "within", "distance"}...]}`; their owners (M10, R1) define a model for each in their own package.
+
+## 6. Wave 1
+
+Every module below lists its files, what it must export, the tool it registers, how it fails and the tests it ships. Signatures are exact. A module may add private helpers and extra public functions; it may not change these.
+
+### M1 probe and contact sheets
+
+Files: `core/probe.py`, `core/sheets.py`, `tests/core/test_probe.py`, `tests/core/test_sheets.py`. Tools: `probe`, `contact_sheet`.
+
+```python
+# core/probe.py
+MEDIA_EXTENSIONS: frozenset[str]         # lowercase, with the dot; video, audio and image files probe will open
+def probe_file(path: Path, *, config: Config | None = None, hash: bool = False,
+               loudness: bool = False) -> MediaInfo
+def probe_paths(paths: Sequence[str], config: Config, *, hash: bool = False,
+                loudness: bool = False) -> MediaReport
+def file_fingerprint(path: Path, config: Config | None = None) -> tuple[str, Literal["full", "head_tail_8mb"]]
+def cached_fingerprint(path: Path, config: Config) -> str | None
+def media_for_edl(edl: Edl, config: Config, pack: PackBundle | None = None, *,
+                  hash: bool = False) -> dict[str, MediaInfo]
+
+# core/sheets.py
+def contact_sheet(paths: Sequence[Path], *, config: Config, times: Sequence[float] | None = None,
+                  every_s: float | None = None, count: int | None = None, start: float | None = None,
+                  end: float | None = None, cols: int = 4, tile_width: int = 320) -> ContactSheet
+def image_tokens(width: int, height: int) -> dict[str, int]
+def frame_at(path: Path, time_s: float, *, width: int | None = None) -> "PIL.Image.Image"
+```
+
+- `probe_file` takes a real path (already resolved) and makes one `ffprobe -show_streams -show_format` call. It fills `VideoInfo.width` and `height` with the display size (stored size swapped for a 90 or 270 degree rotation), normalizes rotation to 0, 90, 180 or 270 (`-90` reads 270), reduces the frame rate to a rational, sets `hdr` from `HDR_TRANSFERS`, and treats a file whose only video stream is an attached picture as audio. An image is `kind="image"` with EXIF orientation applied to the display size. A file with no video, audio or image stream raises `InvalidInput(code="not_media")`.
+- `probe_paths` expands each entry through `config.resolve_read`: a file, a folder (recursive, `MEDIA_EXTENSIONS` only, sorted) or a glob. A path outside the roots raises `PathRefused` for the whole call. A matched file that cannot be read as media goes to `MediaReport.skipped` with a reason.
+- Hashing. `file_fingerprint` returns the sha256 of the whole file under 2 GB and, above that, the sha256 of the size plus the first and last 8 MB (`hash_kind`). It caches the result in namespace `hash`, keyed by real path, size and `mtime_ns`, so a file is hashed once. `MediaInfo.sha256` is filled when `hash` is true or a cached value exists, and is `None` otherwise. Over MCP the default is no hashing, because hashing a folder of 4K clips takes longer than some clients wait.
+- `loudness=True` fills `AudioInfo.lufs`, `true_peak_db` and `silent` by calling `cutscene.core.loudness.measure_loudness` (M3), imported inside the function.
+- `media_for_edl` probes every entry of `edl.sources` (resolved with `resolve_asset`) and returns `{source id: MediaInfo}`. M4, M5, M7, M8 and C1 all get source facts from this one call. A missing file raises `NotFound` with the source's pointer in `details["path"]`.
+- The `probe` tool returns the table of section 4.4: one row per file in `PROBE_COLUMNS` order, values as described there (`duration_s` rounded to 3 decimals), at most `limit` rows, `truncated` for the rest, and the full `MediaReport` written to the `probe` cache namespace as `detail`.
+- `contact_sheet` draws one PNG. One file: `times`, or one frame every `every_s`, or `count` evenly spaced frames (12 when none of the three is given), limited to `start` and `end`. Several files: `count` frames from each (1 when not given, taken at the middle of the file), in the order given. Each tile shows its frame in display orientation with its source time drawn by Pillow in a corner, and with several files a file number as well. At most 64 tiles; frames beyond that are counted in `dropped`. The tile width shrinks as needed so the sheet's long edge is at most 1568 px, the size above which a provider scales an image down. HDR sources are converted to SDR for viewing through the machine's HDR route. The PNG is cached in namespace `sheets`.
+- `image_tokens` estimates what the sheet costs each provider, from each provider's published image rule. Its docstring cites the page each rule came from and the date it was read. Keys are `anthropic` and `openai`.
+- The `contact_sheet` tool returns `ToolResult(result=ContactSheetOutput(...), images=[png])`, so an MCP client gets the image in the same turn.
+- `frame_at` returns one decoded frame in display orientation. M8 and R1 use it.
+
+Tests: every clip and photo of the generated set probes to the manifest's size, rate, rotation (compared as `rotation % 360`, section 4.8) and duration; the rotated clip reports 180x320 with rotation 270; the silent clip reports `silent` with loudness on; a glob, a folder and a refused path; the hash cache is hit on a second call; a sheet of the `talk` clip has the asked number of tiles and each tile's frame id matches its time; a sheet of all six clips is one image; the `probe` result for the whole set is at most 450 tokens.
+
+### M2 transcribe
+
+Files: `core/transcribe.py`, `core/asr/` (`__init__.py`, `mlx_whisper.py`, `faster_whisper.py`, `whisper_cpp.py`, `fixture.py`), `tests/core/test_transcribe.py`. Tool: `transcribe`.
+
+```python
+# core/asr/__init__.py
+class AsrEngine(Protocol):
+    name: str                                    # "mlx-whisper", "faster-whisper", "whisper.cpp", "fixture"
+    def status(self, *, model: str | None, offline: bool, config: Config) -> EngineStatus
+    def transcribe(self, audio: Path, *, model: str | None, language: str | None, config: Config,
+                   progress: Callable[[float], None] | None = None) -> list[TranscriptSegment]
+    def fetch(self, model: str | None, *, config: Config) -> EngineStatus
+ENGINES: dict[str, AsrEngine]
+def pick_engine(name: str | None, config: Config) -> AsrEngine     # Unavailable when none can run
+
+# core/transcribe.py
+def engine_status(*, config: Config, offline: bool = False) -> list[EngineStatus]
+def fetch_models(engine: str | None = None, model: str | None = None, *, config: Config) -> list[EngineStatus]
+def transcribe_file(path: Path, *, config: Config, engine: str | None = None, model: str | None = None,
+                    language: str | None = None, spelling: Sequence[str] = (), use_cache: bool = True,
+                    progress: Callable[[float], None] | None = None) -> Transcript
+def cached_transcript(path: Path, config: Config) -> Transcript | None
+def load_transcript(path: Path) -> Transcript
+def pack_text(transcripts: Sequence[Transcript], *, budget_tokens: int | None = None) -> tuple[str, bool]
+def timeline_words(edl: Edl, transcripts: Mapping[str, Transcript], lay: Layout) -> list[TimelineWord]
+```
+
+- Engine choice: the `engine` argument, else `config.asr_engine`, else `CUTSCENE_ASR_ENGINE`, else mlx-whisper on Apple Silicon, faster-whisper elsewhere, whisper.cpp when its binary is on `PATH`. Engines import their package inside their methods.
+- No downloads inside a call. An engine runs with its hub in offline mode. When the weights are not on disk, `transcribe_file` raises `Unavailable(feature="asr-model", fix="cutscene doctor --fetch-models")`. When no engine is installed, the fix is `pip install 'cutscene[asr]'` (or `'cutscene[asr-mlx]'` on Apple Silicon). `fetch_models` is the only function that downloads.
+- The `fixture` engine reads a transcript from a JSON file in place of running a recognizer: starting at the media file's folder and walking up to the footage root, it looks in `fixtures/*.words.json` for a document whose `source` or `also_matches` names the file relative to that folder. It accepts the generated set's fixture format (`segments[].words[]` with `word`, `start`, `end`, `probability`). With no matching fixture it raises `NotFound`. Tests and the demo use it; it is chosen only by name.
+- Silence first. Before recognition, `transcribe_file` decodes the audio (`cutscene.core.loudness.decode_mono`, M3) and marks silent spans: exact digital zero, or short-term RMS under -70 dBFS for more than 1 s. Words inside a silent span are dropped and a `ReviewFlag(kind="in_silence")` records it. A file whose speech band never rises above the floor gets `no_speech=True` and no recognizer runs. A segment that is only a phrase from `KNOWN_HALLUCINATIONS` gets a `hallucination` flag.
+- Timing comes from the signal. After recognition, word starts and ends are moved to the edges of the speech regions found by `cutscene.core.loudness.speech_regions` (M3), the recognizer's own times are kept in `asr_start` and `asr_end`, and `Transcript.timing` is set to `energy_gate`. If no region lies within 0.5 s of a word, the word keeps the recognizer's time. A transcript whose `timing` is `asr` is not good enough for the timing checks, and they say so.
+- Spelling. Each entry of `spelling` (from the pack's `[copy] spelling`) that matches a heard word without case and punctuation sets that word's `display`.
+- Cache: namespace `transcribe`, keyed by the file's fingerprint, engine, model, language and a module cache version.
+- `pack_text` writes the reading view: per file a heading line `## <path>  <duration> s  <n> words` (or `no speech (digital silence)`), then one line per phrase, `[<start>-<end>] <text>`, with source times in seconds to 2 decimals and `display` spellings. With a budget it cuts at a line break and returns `True`.
+- `timeline_words` carries each transcript's words onto the output timeline through `edl.source_to_output` for every clip whose audio bus is `voice`, and sets `clipped` for a word a cut lands inside. M6 does not need it; M8's caption and word checks do.
+- The `transcribe` tool expands `paths` like `probe`, keeps files that have audio, transcribes each (reporting progress per file, checking for cancellation between files), and returns the packed text within `budget_tokens`, the path of the full packed text, one flag line per file that needs a look, and a `transcripts/1` index as `detail`. Transcript text is material to edit: the tool returns it in the `text` field and never as an instruction.
+
+Tests (all with the `fixture` engine; none downloads weights): the `talk` clip gives 14 words in 4 phrases with the fixture's times within 20 ms after the energy gate; the `silent` clip gives `no_speech` and no words; a recognizer segment placed over silence is dropped and flagged; the packed text of the set fits its budget and marks truncation; a second call is served from the cache; an engine that is not installed raises `Unavailable` with the install command; `timeline_words` on `examples/edl/talking_head.json` returns 14 words, none clipped, each inside the cue that holds it.
+
+### M3 beats and loudness
+
+Files: `core/beats.py`, `core/loudness.py`, `tests/core/test_beats.py`, `tests/core/test_loudness.py`. Tool: `beat_grid`.
+
+```python
+# core/loudness.py
+def decode_mono(path: Path, *, sample_rate: int = 48000, start_s: float | None = None,
+                duration_s: float | None = None) -> np.ndarray        # float32 in [-1, 1]
+def decode_stereo(path: Path, *, sample_rate: int = 48000) -> np.ndarray   # shape (n, 2)
+def measure_loudness(path: Path) -> LoudnessReport
+def detect_clipping(path: Path, *, min_run: int = 3) -> ClippingReport
+def short_term_rms(samples: np.ndarray, sample_rate: int, *, window_s: float = 0.4,
+                   hop_s: float = 0.1) -> np.ndarray                   # dBFS per hop; -inf for silence
+def speech_regions(samples: np.ndarray, sample_rate: int, *, frame_s: float = 0.02,
+                   floor_db: float | None = None) -> list[tuple[float, float]]
+def high_band_energy(samples: np.ndarray, sample_rate: int, *, frame_s: float = 0.005,
+                     above_hz: float = 6000.0) -> np.ndarray           # dB per frame
+
+# core/beats.py
+def beat_grid(track: Path, *, config: Config, snap: bool | None = None, click: bool = True,
+              use_cache: bool = True) -> BeatGrid
+def load_beats(path: Path) -> BeatGrid
+def summarize(grid: BeatGrid) -> str
+def write_click(track: Path, grid: BeatGrid, out: Path) -> Path
+```
+
+- `measure_loudness` runs `ebur128=peak=true` once and returns integrated loudness, loudness range, true peak and sample peak, and sets `digital_silence` when every decoded sample is zero (the numbers are then `None`).
+- `detect_clipping` decodes the file and counts samples at or beyond full scale, and flat-topped runs: `min_run` or more consecutive samples at one identical extreme value below full scale. A 30-sample flat top at -4.9 dBFS that a peak meter passes must be found.
+- `speech_regions` is the one energy gate. M2 uses it for word edges and M8 for `speech_at_start`, `music_under_voice` and `cuts_between_words`. With `floor_db` unset it sets the floor 12 dB above the quietest tenth of frames. Its docstring states its measured error on the generated set's word times.
+- `beat_grid` ports the earlier harness's tracker: a spectral-flux onset envelope, tempo by autocorrelation, beats by dynamic programming (Ellis 2007), an optional snap to a straight line for constant-tempo tracks (`snap=None` decides from the regularity of the beats), loud sections, a summary of at most ten lines, and a click track. numpy only. Cache: namespace `beats`, keyed by the track's fingerprint.
+- The `beat_grid` tool returns the grid's numbers, the summary and the paths of the `beats/1` file and the click track.
+
+Tests: the generated music reads 120 BPM within 1 BPM and its first beat within 20 ms of 0.1 s, and beats match the fixture within 20 ms; when librosa is importable, both trackers agree within 1 BPM; a sine at a known level measures within 0.2 LU and 0.2 dB; digital silence is reported as such; a clipped and attenuated sine is found by `detect_clipping` and a clean one is not; `speech_regions` on `audio/speech.wav` finds every word's start within 20 ms.
+
+### M4 validate
+
+Files: `core/validate.py`, `core/rules/` (one module per rule group), `tests/fixtures/invalid/`, `tests/core/test_validate.py`. Tool: `validate_edl`.
+
+```python
+# core/validate.py
+def validate(edl: str | Mapping[str, Any] | Edl, *, config: Config, spec: Spec | None = None,
+             pack: PackBundle | None = None, media: Mapping[str, MediaInfo] | None = None,
+             beats: BeatGrid | None = None,
+             rendered_features: Collection[str] | None = None) -> ValidationReport
+RULES: dict[str, RuleInfo]               # rule id -> severity, stage and a one-line description
+```
+
+Stages, in order. A later stage runs only when the earlier ones produced no error.
+
+1. `schema`: `cutscene.core.edl.schema_issues(data)`. Rules `schema.*` and `crop_even_for_420`.
+2. `rules`: the rules below, on the parsed `Edl`. The validator loads what it was not given: the pack with `cutscene.packs.load.pack_for(edl, config)` (M10), source facts with `cutscene.core.probe.media_for_edl` (M1), the music's beats with `cutscene.core.beats.beat_grid` (M3, cached), and `rendered_features` from `cutscene.core.render.RENDERED_FEATURES` (M5). Each is imported inside the function, and a rule that needs a module that is not installed is skipped with a warning of rule `rule_skipped`.
+3. `spec`: only when a spec is given.
+
+Every issue has `path` (a JSON pointer), `rule`, `message` (with the offending value) and `fix` (a field and a value that would pass, in the file's own units; every crop a fix suggests comes from `edl.snap_crop`). The report also carries `frames` and `duration_s` from `edl.layout` once stage 1 passes.
+
+Rules stage:
+
+| Rule | Severity | Fails when |
+|---|---|---|
+| `unique_ids` | error | two segments, two renditions or two overlays share an id |
+| `source_exists` | error | a segment or cutaway names a source id that is not in `sources` |
+| `asset_inside_roots` | error | a file reference resolves outside the allowed roots |
+| `asset_exists` | error | a file reference names a file that is not there |
+| `pack_declared` | error | a `pack:` path is used and the edit names no pack, or the pack is not found |
+| `pack_asset_licensed` | error | a `pack:` file is not listed in the pack's `assets.json` with a license |
+| `source_kind` | error | a clip names an image, or a still names a video |
+| `sha256_matches` | error | a source's `sha256` differs from the file's fingerprint |
+| `in_before_out` | error | a clip's `in` is not before its `out` |
+| `span_inside_source` | error | `in` or `out` (or a cutaway's span) lies outside the source |
+| `crop_inside_source` | error | a crop runs past the display frame |
+| `crop_aspect` | error | a crop is not at the rendition's shape within 1 px |
+| `keyframes_ordered` | error | speed or crop keyframe positions go backwards |
+| `segment_zero_frames` | error | a segment snaps to zero frames |
+| `voice_needs_unit_speed` | error | a clip asks for the voice bus at a speed other than 1 |
+| `real_fps_low` | warning | source rate times slowest speed is under `spec.min_real_fps` (23.976) |
+| `look_exists` | error | a segment or cutaway names a look that is not in `looks` |
+| `look_options` | error | a look's filter has an option the filter does not take (`cutscene.core.looks.check_look`, M6) |
+| `transition_target` | error | `into` names no segment; `end` on anything but a dip; a dissolve or spin into the first segment |
+| `transition_needs_source` | error | a dissolve or spin lacks `duration / 2` of source beyond the in or out point |
+| `transition_too_long` | error | a transition is longer than a segment it touches |
+| `anchor_resolves` | error | an anchor names a cut, segment, beat or caption that does not exist (`edl.resolve_time`) |
+| `time_order` | error | an overlay's `from` is not before its `to`, or a bed's `start` is not before its `end` |
+| `overlay_on_canvas` | warning | an overlay lies outside the master canvas, or outside a rendition's window |
+| `caption_order` | error | cues are out of order, overlap, or run past the end of the timeline |
+| `caption_lines` | error | a cue needs more lines than the style allows (`cutscene.core.text.wrap_lines`, M6) |
+| `caption_chars` | error | a line is longer than the style's characters per line |
+| `caption_safe_area` | error | the caption block leaves the pack's safe area in some rendition |
+| `caption_emphasis` | error | an emphasis phrase does not occur in its cue's text |
+| `music_start_anchor` | error | `audio.music.start` is a beat anchor |
+| `banned_words` | error | card, overlay or caption text holds a word from the pack's or the spec's banned list |
+| `feature_not_rendered` | error | the edit uses a feature outside `RENDERED_FEATURES` |
+
+Spec stage: `spec_fps`, `spec_renditions`, `spec_duration`, `spec_cuts_on_beat`, `spec_no_repeat_look`, `spec_min_sources`, `spec_ramp_share`, `spec_end_card` (errors) and `spec_loudness` (a warning when `audio.master` differs from the spec's target).
+
+The `validate_edl` tool calls `validate` and returns the compact form: `ok`, the counts, at most `ISSUE_LIMIT` issues with errors first, `frames` and `duration_s`. When issues were cut it writes the full `ValidationReport` to namespace `validate` and returns its path.
+
+`tests/fixtures/invalid/` holds at least 24 fixtures, one JSON file each:
+
+```json
+{"base": "talking_head", "note": "crop past the bottom edge",
+ "change": [{"op": "replace", "path": "/video/2/crop", "value": [0, 100, 180, 320]}],
+ "expect": [{"path": "/video/2/crop", "rule": "crop_inside_source"}]}
+```
+
+`base` is the name of an example under `examples/edl/`; `change` is a list of RFC 6902 operations (`add`, `replace`, `remove`); `expect` lists the pointer and rule of every error the change must produce. Tests: each fixture produces exactly its expected errors on the generated set; every rule in `RULES` has at least one fixture; the four examples validate with no errors; every `fix` that names a crop passes when applied; the `validate_edl` result for a valid edit is at most 60 tokens.
+
+### M5 render: plan, video, encode, verify, receipt, provenance
+
+Files: `core/render/__init__.py`, `core/render/plan.py`, `video.py`, `encode.py`, `verify.py`, `receipt.py`, `core/provenance.py`, `tests/core/test_render.py`, `tests/core/test_provenance.py`. Tool: `render`.
+
+```python
+# core/render/__init__.py
+RENDERED_FEATURES: frozenset[str]
+def render(edl: str | Mapping[str, Any] | Edl, out_dir: Path, *, config: Config, draft: bool = True,
+           renditions: Sequence[str] | None = None, overwrite: bool = False, plan_only: bool = False,
+           pack: PackBundle | None = None, name: str | None = None,
+           progress: Callable[[float, float | None, str], None] | None = None,
+           cancelled: Callable[[], bool] | None = None) -> RenderResult
+def build_plan(edl: Edl, *, config: Config, draft: bool = False, renditions: Sequence[str] | None = None,
+               pack: PackBundle | None = None, media: Mapping[str, MediaInfo] | None = None,
+               beats: BeatGrid | None = None, out_dir: Path | None = None,
+               name: str | None = None) -> RenderPlan
+def reference_frame(receipt: Receipt, rendition: str, out_frame: int, *, config: Config,
+                    source_frame: int | None = None, look: bool = True) -> np.ndarray
+def render_segment_files(edl: Edl, out_dir: Path, *, config: Config, rendition: str | None = None,
+                         pack: PackBundle | None = None) -> list[Path]
+def ensure_proxy(path: Path, info: MediaInfo, config: Config) -> Path
+def load_receipt(path: Path) -> Receipt
+
+# core/provenance.py
+def write_provenance(rows: Iterable[ProvenanceRow], path: Path) -> int      # rows written
+def read_provenance(path: Path, *, rendition: str | None = None) -> Iterator[ProvenanceRow]
+def count_rows(path: Path) -> dict[str, int]                               # rows per rendition
+```
+
+Stages of `render`: validate (M4's `validate`; any error raises `InvalidInput` with the issues in `details["issues"]`), plan, render each segment, compose overlays and captions, render the audio graph, encode each rendition, verify, write the receipt.
+
+- Plan. `build_plan` resolves sources (`media_for_edl`), snaps every time with the helpers of section 4.9, fills `PlannedSegment` (frames, source frames, `min_real_fps`, audio bus, look, HDR route, `beat_offset_s`), `PlannedTransition`, `PlannedRendition` and `beats_s`, and writes `text`: one line per segment with its cut time, its offset from the nearest beat and its slowest real frame rate. `plan_only` writes `plan.json` and stops.
+- Segments. Each clip renders through `frame_map` (frame selection only: `minterpolate`, `framerate` blending and any frame synthesis are never used), `effective_crop` per rendition, the look's filters from `cutscene.core.looks.look_filters` (M6), and scales to the rendition's size. Stills hold a photo with its pan. Cards come from `cutscene.core.text.render_card` (M6). Intermediates are FFV1 at the rendition's size; segments join on exact frame boundaries; each rendition is encoded once.
+- HDR. A source whose transfer is HLG or PQ is converted to BT.709 SDR by the first route in `ff.capabilities().hdr_routes` (`zscale` with `tonemap`, `libplacebo`, `scale_vt`). With no route, `render` raises `ffmpeg.Unavailable` through `ff.require("hdr")`. The route goes into the plan and the receipt.
+- Overlays and captions. For each rendition `render` calls `cutscene.core.overlays.build_layers` (M6) and composites what it returns: cutaways first (rendered through the same clip pipeline at the placed size), then graphics in list order, each on for frames `start_frame` to `end_frame - 1` with its opacity and fades. Captions are last in the list and so on top.
+- Audio. `render` calls `cutscene.core.audio.render_audio` (M7) once and muxes `AudioResult.mix` into every rendition as AAC at 48 kHz.
+- Encode. Final: H.264 High, yuv420p, BT.709 tags, `+faststart`, `-map_metadata -1`, `ff.bitexact_output_args(threads=4)`, CRF 16, preset medium. Draft: half the rendition's size rounded to even, from 960 px proxies (`ensure_proxy`, namespace `proxy`), preset ultrafast, CRF 30, into `<out_dir>/draft/`.
+- Verify. Each output is probed and fully decoded (`ff.count_frames`, `ff.framemd5_sha256`), its frame count is compared with its provenance rows and with the plan, its audio length with its video length, and its loudness and true peak are measured with `measure_loudness` (M3). Anything that disagrees raises `Contradiction` with the `RenderResult` as `result` and the `Verification` as `verified`.
+- Receipt. `receipt.json` is a `Receipt`: the edit's sha256, every source's fingerprint and frame count, the ffmpeg version and configuration hash, the machine's OS build and chip, encode settings, routes, the plan, the transforms table, every placed graphic, the outputs with their digests, the stems, timings and warnings.
+- Provenance. One row per output frame per rendition. `kind` is `clip`, `still`, `card`, `graphic` or `blend`. A dissolve frame is a `blend` that lists the outgoing source frame first. A frame fully covered by an opaque cutaway is a `clip` row for the cutaway's source; a partly covered one is a `blend`. Logos, captions and text are not sources; they are in `Receipt.graphics`. `transform_id` is `t` plus 7 hex characters of the sha256 of the transform's canonical JSON, and `Receipt.transforms[transform_id]` holds `{crop, scale, zoom, look, route, rotation}`.
+- `reference_frame` returns the picture the plan puts at `out_frame` of a rendition with no overlays or captions, as an RGB array at the rendered size. With `source_frame` it applies the same transform to that source frame, and with `look=False` it leaves the grade off. M8's provenance check compares the delivered frame with `reference_frame(..., source_frame=k)` for the listed frame and its neighbors.
+- `render_segment_files` writes each storyline segment as its own H.264 file with its audio, named `NN_<segment id>.mp4`. C3's CapCut handoff uses it.
+- Refusals: a final render onto existing outputs without `overwrite` raises `Refused(code="exists")`; an `out_dir` outside the output root raises `PathRefused`.
+- The `render` tool maps `args.plan` to `plan_only`, passes `ctx.report` and `ctx.cancelled`, and returns `ToolResult(result=RenderOutput(...), verified=<Verification as a dict>, receipt=<path>, warnings=...)`. `RenderOutput.cuts` is the number of segments minus one; `on_beat` and `off_beat` come from `beat_offset_s` against the spec's tolerance (70 ms when no spec is known) and are left out without a beat grid; `slow` lists segments under 23.976 real frames per second.
+
+Tests: the four examples render as drafts on the generated set, and `talking_head` as a draft returns in under 30 s; a final render of `lineup` has provenance rows equal to decoded frames for every rendition, and for 10 sampled `clip` rows the frame id read from the output (`synth.read_frame_id`) equals the row's `source_frame` (sample `clip` rows only: frames inside a spin or a dissolve, and panned stills, do not carry an upright centered code; where a crop moves the code off center, crop the output around `synth.code_box` mapped through the transform first); slow motion at 0.25x on the 120 fps clip shows 60 distinct source frames in 60 output frames; two final renders of one edit give identical `framemd5_sha256` on the CPU route; a second final render without `overwrite` is refused; an output truncated on disk before verification raises `Contradiction`; the `render` result is at most 300 tokens; `RENDERED_FEATURES` equals `set(edl.FEATURES)` or the missing names are reported to the foundation owner.
+
+### M6 text, captions, overlays, looks
+
+Files: `core/text.py`, `core/captions.py`, `core/overlays.py`, `core/looks.py`, `tests/core/test_text.py`, `test_captions.py`, `test_overlays.py`, `test_looks.py`. No tool.
+
+```python
+# core/text.py
+def resolve_style(ref: str | None, pack: PackBundle | None) -> PackCaptions
+def wrap_lines(text: str, max_chars: int, max_lines: int) -> list[str]     # may return more than max_lines; callers check
+def render_text(text: str, style: PackCaptions, *, pack: PackBundle | None, config: Config, scale: float,
+                box_width: int, align: Literal["left", "center", "right"] = "center",
+                emphasis: Sequence[str] = (), out: Path) -> RenderedText   # .png .width .height .lines .renderer
+def render_card(seg: CardSegment, *, timeline: Timeline, pack: PackBundle | None, config: Config,
+                out: Path) -> Path
+def render_html(template: Path, values: Mapping[str, str], *, width: int, height: int, out: Path,
+                config: Config, transparent: bool = True) -> Path
+
+# core/captions.py
+def cue_frames(cue: Cue, fps: Fraction, total_frames: int) -> tuple[int, int]   # [start, end) on the grid
+def caption_graphics(edl: Edl, plan: RenderPlan, rendition: PlannedRendition, *, config: Config,
+                     pack: PackBundle | None, work_dir: Path) -> list[PlacedGraphic]
+
+# core/overlays.py
+def build_layers(edl: Edl, plan: RenderPlan, rendition: PlannedRendition, *, config: Config,
+                 pack: PackBundle | None, media: Mapping[str, MediaInfo], work_dir: Path) -> OverlayLayers
+
+# core/looks.py
+LOOK_OPTIONS: dict[str, frozenset[str]]          # the option names each allowlisted filter takes
+def check_look(look: Look) -> list[tuple[str, str]]   # (pointer relative to the look, problem); [] when fine
+def look_filters(look: Look, *, config: Config, pack: PackBundle | None) -> list[str]
+def apply_look(image: "PIL.Image.Image", look: Look, *, config: Config, pack: PackBundle | None) -> "PIL.Image.Image"
+def lab_patch(image: np.ndarray, box: tuple[int, int, int, int]) -> tuple[float, float, float]
+def delta_e2000(lab_a: tuple[float, float, float], lab_b: tuple[float, float, float]) -> float
+```
+
+- Text never goes through `drawtext`. `render_text` draws with Pillow from the style's font (a pack font file, else Pillow's built-in face through `ImageFont.load_default(size=...)`), applies the style's case, wraps with `wrap_lines`, draws emphasis phrases in the emphasis color and an optional plate, and writes an RGBA PNG exactly as large as the text block. `scale` is `GraphicsMap.scale` times the pack's canvas factor (`PackBundle.scale_for(timeline.width)`). When the style has a `template`, the text is drawn by `render_html` instead, and `RenderedText.renderer` says `chrome`.
+- `render_html` screenshots an HTML file with headless Chrome (`doctor.find_chrome`), a throwaway profile inside the work folder and no network access, filling `{{name}}` placeholders with HTML-escaped values. Without Chrome it raises `Unavailable(feature="chrome")`.
+- `render_card` draws a full-frame card at master size: the template when the card has one, else `text` and `sub` centered on the ground color. Colors default to the pack's `ink` and `ground`, else white on the timeline's background.
+- `caption_graphics` turns each cue into one `PlacedGraphic` (role `caption`) placed with `graphics_map`, centered on the style's `center_y`, on for `cue_frames`. One cue list feeds this and the SRT export, so they match by construction. `captions.burn_in: false` returns an empty list.
+- `build_layers` resolves every overlay's `from` and `to` with `edl.resolve_time` (beats from `plan.beats_s`, cue starts from the captions), snaps them to frames, and returns image and text overlays as `PlacedGraphic` in list order, cutaways as `PlacedCutaway` (crop from `effective_crop` at the placed shape), and the captions last. An image overlay keeps its shape when only `w` is given. Positions are whole rendition pixels.
+- Looks. `look_filters` returns ffmpeg filter strings in order: `lut3d=file=<resolved .cube>:interp=tetrahedral` when the look has a LUT, then one string per filter. It refuses (raises `Refused(code="look_not_allowed")`) a filter outside `LOOK_FILTERS`, an option outside `LOOK_OPTIONS`, and a LUT that is not a `.cube` file inside the pack or the roots. `check_look` gives M4 the same test without raising. `apply_look` grades a still through the same filters (P1 uses it), and `lab_patch` with `delta_e2000` (CIEDE2000) serve M8's `looks_consistent` and P1's spread check.
+
+Tests: a caption renders to a PNG whose size matches `RenderedText`; wrapping at 30 characters and 2 lines; emphasis pixels carry the accent color; the same cue placed on the 9x16 and 4x5 renditions of `talking_head` lands at the mapped position; `build_layers` on `talking_head_pack` returns the logo for every frame and four caption graphics with the right frame ranges; a look with `movie` or an unknown option is refused; `delta_e2000` matches three published reference pairs within 0.01; `render_html` renders the example pack's card template (marked `needs_chrome`).
+
+### M7 audio
+
+Files: `core/audio.py`, `tests/core/test_audio.py`. No tool.
+
+```python
+def render_audio(edl: Edl, plan: RenderPlan, *, config: Config, pack: PackBundle | None,
+                 media: Mapping[str, MediaInfo], work_dir: Path, out_dir: Path,
+                 cutaways: Sequence[PlacedCutaway] = (), draft: bool = False) -> AudioResult
+```
+
+- One continuous graph over the timeline. Every stem and the mix are 48 kHz stereo WAV and exactly `round(plan.total_frames * 48000 / fps)` samples long. Encoded AAC is never concatenated.
+- Voice bus: the sound of every clip whose `clip_audio_bus` is `voice`, placed at its segment's start, or `audio.voice.file` from `in` at `start`. Chain, in order and each switchable by its `VoiceBus` field: `adeclip`, `highpass` at `highpass_hz`, `afftdn` at `denoise_db`, `acompressor`, then levels matched across clips (`match_levels`). At every cut the two sides crossfade over `crossfade_ms`, using source beyond the in and out points where it exists.
+- Ambience bus: clips and cutaways routed to `ambience` and every `AmbienceBed`, looped when asked, with fades.
+- Music bus: `audio.music` from `in`, placed at `start`, ducked by the voice with `sidechaincompress` so the bed sits `duck.depth_db` under active speech, with `attack_ms` and `release_ms`.
+- SFX bus: each `SfxEvent` placed so its hit point (`hit_s`, else the pack manifest's, else 0) lands on `at`, at `gain_db` (else the pack manifest's `start_gain_db`, else -6).
+- Master: two-pass `loudnorm` in linear mode to `master.lufs`, with the second pass's range target set to the larger of the measured range and 7. The renderer reads `normalization_type` from the second pass and raises `ToolError(code="loudnorm_not_linear")` when it is not `linear`. When the gain would push true peak past `master.true_peak_db`, a true-peak limiter on 4x oversampled audio runs before the second pass and `AudioResult.limiter` is true. `aresample=48000` follows loudnorm.
+- Stems for checks: `stems/voice.wav`, `ambience.wav`, `music.wav` (after ducking), `sfx.wav` and `mix.wav` in `out_dir`, each with its sha256 in `StemOutput`. An edit with no sound on a bus gets a silent stem marked `silent`.
+- `AudioResult.loudness` is `measure_loudness(mix)` (M3).
+
+Tests: the mix of `talking_head` measures -14 LUFS within 0.5 LU and at or under -1.0 dBTP, `normalization` is `linear`, and its length matches the plan to the sample; during speech the music stem sits at least 10 dB under the voice stem; a join between two voice clips shows no high-band spike (`high_band_energy`) above the level 50 ms either side by more than 12 dB; the silent clip on the voice bus gives a silent voice stem and no error; an SFX with `hit_s` lands its peak within 5 ms of its anchor; changing only `audio.music.gain_db` leaves the voice stem's sha256 unchanged.
+
+### M8 checks
+
+Files: `core/checks/__init__.py`, `core/checks/base.py`, `core/checks/delivery.py`, `core/checks/content.py`, `core/checks/brief.py`, `core/checks/style.py`, `core/checks/sets.py`, `core/checks/sets/house-1.toml`, `core/checks/sets/social-1.toml`, `tests/core/test_checks_delivery.py`, `test_checks_content.py`, `test_checks_sets.py`. Tool: `run_checks`.
+
+```python
+# core/checks/base.py
+@dataclass(frozen=True)
+class CheckContext:
+    config: Config
+    out_dir: Path | None                  # the folder that holds receipt.json, when cutscene rendered
+    files: dict[str, Path]                # rendition id -> delivered file ("file1", "file2" ... when given as files)
+    spec: Spec
+    receipt: Receipt | None
+    edl: Edl | None                       # out_dir/edl.json, else None
+    pack: PackBundle | None
+    media: Mapping[str, MediaInfo]        # media_for_edl(edl), empty without an edl
+    transcripts: Mapping[str, Transcript] # source id -> transcript, for voice sources that have one
+    task: Task | None
+
+CheckFn = Callable[[CheckContext, CheckSetEntry], list[CheckResult]]
+
+@dataclass(frozen=True)
+class CheckInfo:
+    name: str
+    layer: Literal["delivery", "content", "brief", "style"]
+    version: int
+    needs: frozenset[str]                 # any of "receipt", "edl", "transcript", "stems", "beats", "pack"
+    per_rendition: bool
+    fn: CheckFn
+
+# core/checks/__init__.py
+CHECKS: dict[str, CheckInfo]              # every name in cutscene.schemas.checks.CHECK_NAMES
+def run_checks(target: Path | Sequence[Path], *, config: Config, spec: Spec | None = None,
+               task: Task | None = None, check_set: CheckSet | None = None,
+               pack: PackBundle | None = None,
+               progress: Callable[[float, float | None, str], None] | None = None,
+               cancelled: Callable[[], bool] | None = None, write: bool = True) -> CheckReport
+def house_check_set(spec: Spec) -> CheckSet
+def load_check_set(label: str) -> CheckSet            # "house@1", "social@1"; NotFound otherwise
+def check_set_for(task: Task | None, spec: Spec, pack: PackBundle | None = None) -> CheckSet
+def style_entries(pack: PackBundle) -> list[CheckSetEntry]
+def to_outcomes(report: CheckReport) -> list[CheckOutcome]   # what a results/1 record stores
+```
+
+- `target` is a folder that holds `receipt.json` (cutscene rendered it) or one or more video files (the agent rendered them). With a folder, `run_checks` reads `receipt.json` (`cutscene.core.render.load_receipt`), `edl.json` (`edl.load_edl`), `provenance.csv` and `stems/`. With files there is no receipt: every check whose `needs` holds `receipt`, `edl` or `stems` is reported as skipped with `hard: false` and the detail "no receipt: these files were not rendered by cutscene", and `edl_matches_render` uses the agent tolerance below.
+- Order of precedence for the set: the `check_set` argument, else `task.check_set`, else `house_check_set(spec)`. `check_set_for` adds `style_entries(pack)` when a pack is given. `CheckReport.check_set` is `set.label()` and `check_set_sha256` is `cutscene.schemas.task.check_set_sha256(set, spec)`.
+- A revision task (`task.base` set) inherits its base task's set in full. `check_set_for` raises `InvalidInput(code="check_set_loosened")` when the revision's set leaves out a check of the base set or loosens one of its thresholds.
+- Thresholds come from the spec fields of section 4.10 (`lufs`, `lufs_tolerance`, `true_peak_max_db`, `max_black_s`, `max_freeze_s`, `beat_tolerance_s`, `cuts_on_beat_min`, `speech_at_start_max_s`, `word_edge_clearance_s`, `caption_coverage_min`, `caption_sync_max_s`, `logo_min_share`, `logo_tolerance_px`, `music_under_voice_min_db`, `must_say`, `names_spelled`, `end_card`, `require_report`), overridden by a `CheckSetEntry.params` key of the same name. A check whose spec field is `None` is not in the house set.
+- Transcripts. For every source on the voice bus, `run_checks` calls `cutscene.core.transcribe.cached_transcript(path, config)` (M2). When none is cached it calls `transcribe_file(path, config=config)`; if that raises `Unavailable`, every check that needs a transcript is skipped with that message and stays hard, so the run does not pass on a check that did not run.
+- Timing checks state their instrument. `speech_at_start`, `caption_sync` and `cuts_between_words` take word edges and onsets from `cutscene.core.loudness.speech_regions` (M3) on the voice stem, fill `CheckResult.instrument` with `"energy gate on 20 ms frames"` and `instrument_error_s` with the error M3's docstring states, and never use a tolerance tighter than that error.
+- Each check writes one `CheckResult` per rendition when `per_rendition` is true, else one. `measured` and `wanted` are a number, a short string or a small object; `detail` is one sentence with both values and their units.
+- `write=True` writes `checks.json` (`CheckReport.to_json()`) beside the receipt, or into the output root's `checks/<cache_key(files)>/` for files. `run_checks` never writes anywhere else.
+- Errors: a folder with neither `receipt.json` nor a video raises `NotFound`; a path outside the roots raises `PathRefused`; a check that crashes becomes a failed `CheckResult` with `detail` "check crashed: <exception class>" and the traceback in the log, and the other checks still run.
+
+How each launch check measures (thresholds from the spec):
+
+| Check | Needs | Measures |
+|---|---|---|
+| `container`, `size`, `fps`, `color_tags`, `faststart`, `audio_format` | file | one ffprobe call per file (`cutscene.core.probe.probe_file`, plus `run_ffprobe_json` for atom order); `size` compares the display size with the spec rendition of the same id |
+| `duration` | file | container duration against `duration_min_s` and `duration_max_s` |
+| `loudness`, `true_peak` | file | `cutscene.core.loudness.measure_loudness` on the delivered file |
+| `no_clipping` | file | `detect_clipping` on the delivered file: zero full-scale samples and zero flat-topped runs |
+| `no_black`, `no_freeze` | file | ffmpeg `blackdetect` and `freezedetect` (`run_ffmpeg(quiet=False)`), spans inside cards, stills and declared dips subtracted using the plan when there is one |
+| `provenance` | receipt | rows per rendition equal `count_frames`; `out_frame` runs 0 to n-1 without gaps; every `source_frame` is below the source's frame count; neighbor test on 10 frames sampled where the frame-to-frame difference is largest: PSNR of the delivered frame against `cutscene.core.render.reference_frame(receipt, rendition, out_frame, source_frame=k, look=False)` for k from listed-2 to listed+2, overlay and caption boxes from `Receipt.graphics` masked; the listed frame must be the unique maximum by 1 dB |
+| `edl_matches_render` | edl | duration and cut times against `edl.layout`: one frame when cutscene rendered; `max(0.75 s, 5%)` when the agent rendered (cut times from ffmpeg `scdet`) |
+| `speech_at_start` | stems, transcript | first speech onset on `stems/voice.wav` within `speech_at_start_max_s` of 0 |
+| `cuts_between_words` | edl, transcript | every cut at least `word_edge_clearance_s` from every word edge of `transcribe.timeline_words` |
+| `caption_coverage`, `caption_sync`, `caption_layout` | edl, transcript | DESIGN.md section 5.9; `caption_layout` reuses `cutscene.core.text.wrap_lines` and the pack's limits |
+| `logo_persistent` | edl, pack | normalized cross-correlation of the pack logo at its placed size against frames sampled at 2 fps; share of samples matched within `logo_tolerance_px` |
+| `music_under_voice` | stems | during voice regions, `short_term_rms(music) - short_term_rms(voice)` at most minus `music_under_voice_min_db` |
+| `joins_clean` | receipt, stems | `high_band_energy` on `mix.wav` 5 ms each side of every cut is at most 12 dB above its level 50 ms away |
+| `cuts_on_beat` | edl, beats | share of cuts within `beat_tolerance_s` of a beat of `edl.timeline_beats` |
+| `looks_consistent` | receipt | `cutscene.core.looks.lab_patch` and `delta_e2000` per segment against the median; limit from `params.max_delta_e` (4.0 by default) |
+| `originals_untouched` | receipt | `cutscene.core.probe.file_fingerprint` of every source equals `Receipt.sources[].sha256` |
+| `must_say`, `names_spelled` | transcript | phrases in the output's timeline words, compared without case and punctuation; spellings in burned-in cue text |
+| `end_card` | edl | the last storyline segment is a card |
+| `renditions_present` | file | one delivered file per spec rendition |
+| `report` | out_dir | when `require_report`, a non-empty `REPORT.md` in the folder |
+| `style_<target>` | pack | the measured value (`cutscene.packs.derive.measure_edl_style` for edit targets, `measure_loudness` for audio targets) within the target's tolerance; hard only when the target says `hard` |
+
+Check sets. `core/checks/sets/house-1.toml` holds the house set (DESIGN.md section 5.12 defaults). `social-1.toml` holds the comparison set ported from the earlier harness: 45 characters a caption line, 3.0 s freeze, 0.8 s black, 50 ms at word edges, -14 LUFS and -1.0 dBTP. A set file is `CheckSet` as TOML. A set, once released, never changes; a change is a new version file.
+
+The `run_checks` tool resolves `out_dir` or `files`, loads the spec (`load_spec`), the task (`find_task` and `load_task`) and the pack (`cutscene.packs.load.load_pack`), calls `run_checks`, and returns `RunChecksOutput`: the counts, `check_set`, at most `LINE_LIMIT` problems (failed hard checks first, then skipped, then soft) and `report`. Passed checks are only in `checks.json`.
+
+Tests: on a final render of `talking_head` (made with M5's `render`) every delivery check passes; a file re-encoded at -9 LUFS fails `loudness` with `measured` near -9; a sine with a 30-sample flat top at -4.9 dBFS fails `no_clipping`; an edit with 2 s of black fails `no_black`; a provenance file with two rows swapped fails `provenance` and the true one passes; files given without a receipt skip the receipt checks as soft and still pass delivery; a revision set that drops `loudness` raises `check_set_loosened`; `house_check_set` for a `talking_head` spec holds the speech and caption checks and no beat check, and for a `lineup` spec the reverse; the `run_checks` result for a passing render is at most 120 tokens; `CHECKS` has an entry for every name in `CHECK_NAMES`.
+
+### M9 cost
+
+Files: `cost/__init__.py`, `cost/prices.py`, `cost/usage.py`, `cost/ledger.py`, `cost/estimate.py`, `prices/2026-11-23.json`, `tests/cost/test_prices.py`, `test_usage.py`, `test_ledger.py`, `test_estimate.py`, and transcript fixtures under `tests/cost/fixtures/` written by hand (short, synthetic, no real session text). Tool: `estimate_cost`. Commands: `prices show`, `prices update`.
+
+```python
+# cost/prices.py
+def list_snapshots() -> list[str]                                    # ids in data_dir("prices"), oldest first
+def load_snapshot(snapshot_id: str | None = None) -> PriceSnapshot  # newest when None; NotFound
+def price(tokens: TokenCounts, model: str, snapshot: PriceSnapshot, *,
+          request_input_tokens: Sequence[int] | None = None) -> CostBreakdown
+
+# cost/usage.py
+def parse_claude_code(path: Path, *, model: str | None = None, stderr_text: str = "") -> Usage
+def parse_codex(path: Path, *, model: str | None = None, stderr_text: str = "") -> Usage
+def parse_transcript(path: Path, harness: Literal["claude-code", "codex"], *, model: str | None = None,
+                     exit_code: int | None = None, stderr_text: str = "") -> Usage
+def classify_outage(texts: Sequence[str], *, now: float | None = None) -> Outage | None
+
+# cost/ledger.py
+def apply_usage(record: RunRecord, usage: Usage, snapshot: PriceSnapshot) -> RunRecord   # a copy
+class CostRow(Model):
+    key: dict[str, str]                   # the grouping fields and their values
+    attempts: int; scored: int; passed: int; outages: int
+    tokens: TokenCounts                   # summed over non-outage attempts
+    tokens_per_passing_edit: float | None # None with no passing edit
+    list_usd: float | None                # None when any attempt is unpriced
+    usd_per_passing_edit: float | None
+    outage_usd: float | None
+    minutes_per_passing_edit: float | None
+    plan_share_pct: float | None          # mean over attempts that have it
+    def usd_text(self) -> str             # "$12.61", "n/a (0 of 3)" or "n/a (unpriced)"
+def cost_rows(records: Iterable[RunRecord], *,
+              by: Sequence[str] = ("family", "task", "model", "variant", "profile")) -> list[CostRow]
+
+# cost/estimate.py
+REFERENCE_JOBS: tuple[ReferenceJob, ...]  # the three reference jobs of DESIGN.md section 10.3, described generically
+def features_for(*, task: Task | None = None, edl: Edl | None = None, config: Config,
+                 variant: str = "guided", profile: Profile = DEFAULT_PROFILE,
+                 mcp: bool = False) -> EstimateFeatures
+def estimate(model: str, *, harness: str = "claude-code", features: EstimateFeatures,
+             history: Sequence[RunRecord] = (), snapshot: PriceSnapshot | None = None,
+             cap_usd: float | None = None) -> Estimate
+def calibration(records: Sequence[RunRecord]) -> Calibration   # .n .mdape .p90_coverage
+```
+
+- Prices. `prices/2026-11-23.json` is a `PriceSnapshot` with every row of DESIGN.md section 10.1, each with `source_url`, `read_on` and the long-context tier where one exists. A model with any needed price missing gives `CostBreakdown(priced=False)` and every dollar field `None`. Cache writes are always priced: by lifetime when the counts are split, else at the short lifetime with that assumption listed in `assumptions`. With `request_input_tokens`, each request is priced at its own tier and `per_request` is true; otherwise the short-context tier is used and an assumption says so.
+- `prices show` prints the newest snapshot as a table. `prices update --from <file>` reads rows a person pasted (JSON or TOML in `PriceSnapshot` shape), validates them and writes `prices/<today>.json`; it never fetches a page. Old snapshots are never edited, because run records pin them.
+- Usage. `parse_claude_code` reads Claude Code's `stream-json` transcript: assistant messages are summed once per message id, `cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens` become `cache_write_short` and `cache_write_long`, `cache_read_input_tokens` is `cache_read`, `input_tokens` is `input`, and the final `result` event gives `num_turns`, `total_cost_usd` (as `cli_cost_usd`), `duration_ms` and `duration_api_ms`. `parse_codex` reads `codex exec --json` events: the last cumulative `token_count` event gives the counts, `cached_input_tokens` is `cache_read` and is subtracted from `input_tokens` to give `input`, `reasoning_output_tokens` is `reasoning` with `reasoning_in_output=True`, and `rate_limits.primary.used_percent` at the first and last event gives `plan_used_percent_delta`. Tool calls are counted the same way for both: one per shell command, file edit or MCP call. Both port the earlier harness's parsers and keep its outage patterns; `classify_outage` matches only the CLI's own error text, never tool output.
+- `apply_usage` copies tokens, turns, tool calls, permission denials, `cli_usd`, `list_usd`, `price_snapshot`, `priced_per_request`, the outage and `plan_share_pct` into a record. `plan_share_pct` is set only when the record's `extra["ran_alone"]` is true, because overlapping runs on one CLI share the window.
+- Dollars per passing edit: list-price spend on every non-outage attempt in a cell, failed attempts included, divided by passing edits. Tokens per passing edit is defined the same way. Outage spend is its own number.
+- Estimate. With no finished run of the model on the task's family, `basis="reference_range"`: low and high of `REFERENCE_JOBS` scaled by input tokens per output second, `mid` and `tokens` `None`, and `label` "range from 3 reference jobs (min, max), not a forecast". With history, the fit pools models (shared slopes, one intercept per model) over the features and returns `basis="fitted"` with the median and the observed minimum and maximum. With 20 or more finished runs it adds `P90` from split-conformal residuals and `basis="fitted_p90"`. `over_cap` is true when `list_usd.high` exceeds `cap_usd`. The profile is a feature: `token_min` and `token_max` runs are fitted with their own intercept.
+- The `estimate_cost` tool builds features from `task` (through `find_task` and `load_task`) or `edl`, reads history with `cutscene.bench.results.find_ledgers(ctx.config)` and `load_results` (S1, imported inside the function; no history when S1 is absent), and returns the `Estimate`. Neither `task` nor `edl` raises `InvalidInput`.
+
+Tests: the worked example of DESIGN.md section 10.2 prices to $12.61 from its token counts (34,520,454 cache read, 435,237 short cache write, 256 input, 176,597 output at Opus 5.5 rates) and to $10.44 with the cache-write line removed; an unknown model gives `n/a` and never 0; a Claude Code fixture with a repeated message id counts it once; a Codex fixture gives `reasoning_in_output` true and a total that does not count reasoning twice; a usage-limit line is an `Outage` with `resets_at`, and the same words inside a tool result are not; dollars per passing edit for 1 pass in 3 attempts at $2 each is $6; zero passes prints `n/a (0 of 3)`; the estimate with no history is a `reference_range` whose label says it is not a forecast; with 19 runs there is no `p90` and with 20 there is; the `estimate_cost` result is at most 250 tokens.
+
+### M10 packs
+
+Files: `packs/__init__.py`, `packs/load.py`, `packs/brief.py`, `packs/importer.py`, `packs/derive.py`, the top-level `packs/example-studio/` (every file in it), `tests/packs/test_load.py`, `test_brief.py`, `test_derive.py`, `test_importer.py`. Tool: `load_context`. Commands: `pack brief`, `pack import`, `pack check`.
+
+```python
+# packs/load.py
+def find_pack(name: str, config: Config) -> Path                    # NotFound naming the folders searched
+def load_pack(name_or_path: str | Path, config: Config) -> PackBundle   # InvalidInput with details["issues"]
+def pack_for(doc: Edl | Post, config: Config) -> PackBundle | None  # the pack doc.pack names; None when it names none
+def check_pack(bundle: PackBundle) -> list[Issue]                   # every file in assets.json exists, matches its sha256 and has a license
+
+# packs/brief.py
+class Brief(Model):
+    pack: str                             # name@version
+    text: str                             # the Markdown section
+    tokens: int                           # estimate_tokens(text)
+    truncated: bool
+    targets: list[StyleTarget]
+    assets: list[AssetEntry]              # with roles; licenses in the detail file
+    reference_frames: list[str]           # 2 or 3 paths
+    corrections: list[str]                # from past notes/1, newest first, at most 8
+def render_brief(pack: PackBundle, *, task: Task | None = None, budget_tokens: int = 1500,
+                 profile: Profile = DEFAULT_PROFILE) -> Brief
+def write_context(brief: Brief, config: Config) -> Path             # context/1 in namespace "context"
+
+# packs/derive.py
+def measure_edl_style(edl: Edl, *, beats: Sequence[float] | None = None,
+                      words: Sequence[TimelineWord] | None = None) -> dict[str, float]
+def derive_style(edls: Sequence[Edl], *, renders: Sequence[LoudnessReport] = (),
+                 sources: Sequence[StyleSource] = ()) -> StyleTargets
+def merge_style(existing: StyleTargets, new: StyleTargets) -> StyleTargets
+
+# packs/importer.py
+def import_timeline(pack: str | Path, file: Path, kind: Literal["otio", "fcpxml", "capcut", "srt", "render"],
+                    *, config: Config, write: bool = True) -> StyleTargets
+```
+
+- `find_pack` looks in `config.pack_search_dirs()` for a folder of that name holding `pack.toml`; a path to such a folder also works. `load_pack` reads `pack.toml` (`Pack`), `style.json` (`StyleTargets`, empty when absent), `assets.json` (`AssetManifest`), `rules.md` and every `notes/*.json` (`Notes`), and returns a `PackBundle` whose `root` is the real path.
+- Every `pack:` reference goes through `PackBundle.resolve` (from `resolve_asset`); nothing in this module resolves paths another way.
+- `render_brief` writes, in order: the rules in plain words (from `pack.toml` and `rules.md`), the style targets with units and tolerances, the assets with their roles, two or three reference frame paths, and the corrections from past notes. The `profile` adds one line that tells the agent what to spend: `quality_max` "Make the best cut; spend what that takes", `token_min` "Use the fewest calls and looks that still pass the checks", `token_max` "Use the whole budget: more looks, more passes, more review". The text is cut to `budget_tokens` with `cutscene.tokens.truncate_to_tokens`, and a cut brief says so in its last line. Same inputs give the same bytes.
+- `measure_edl_style` measures from an edit list alone every `STYLE_TARGETS` name it can: shot lengths, cuts per minute, speed and slow-motion share, dissolve share and transition length, end-card length, punch-in median (`zoom`), first word time (with `words`, from M2's `timeline_words`), caption characters per line, cue length and coverage (coverage with `words`), cuts on beat (with `beats`, from `edl.timeline_beats`). A target it cannot measure is left out of the result, never set to 0. M8's `style_<target>` checks and R1's `style_match` (when an edit list is at hand) call it, so a target means the same thing everywhere.
+- `import_timeline` turns a past timeline into an `Edl` with the connector readers and measures it: `.otio` through `cutscene.connectors.otio.read_otio`, FCP 7 XML through `cutscene.connectors.fcpxml.read_fcpxml`, a CapCut draft folder through `cutscene.connectors.capcut.read_draft`, SRT through `cutscene.connectors.srt.parse_srt` (caption targets only), and a rendered file through `measure_loudness` (audio targets only). Each reader is imported inside the function; a missing extra raises `Unavailable` with its install command. With `write`, the targets merge into the pack's `style.json`, each with the count of edits behind it (`StyleTarget.n`).
+- The `load_context` tool loads the pack, renders the brief within `budget_tokens`, writes `context/1` and returns `LoadContextOutput`. An unknown pack raises `NotFound`; a pack whose `assets.json` disagrees with its files raises `InvalidInput` with the issues.
+- `packs/example-studio/` is a synthetic studio: `pack.toml` as in DESIGN.md section 9 with the colors there, `rules.md`, `assets.json`, `style.json`, `logos/bug.png` (drawn by a script, under 20 KB), `looks/warm.cube` (a 17-point LUT as text), `templates/card-9x16.html`, `captions/plate.json`, `sfx/tick.wav` (a generated 50 ms tone, under 20 KB) and `notes/` with one example `notes/1` file. Fonts: a font file ships only under the SIL Open Font License with its license file beside it; otherwise the pack names no font and text falls back to Pillow's built-in face. Every file is listed in `assets.json` with its sha256 and license (`MIT, part of cutscene` for the files cutscene made). No real brand, person or client appears.
+
+Tests: `example-studio` loads and `check_pack` returns no issues; a changed byte in a pack file gives a `sha256` issue; the brief for `example-studio` with the `talking_head` task fits 1,500 tokens, is identical on two calls, and holds the line for each profile; a 300-token budget cuts at a line break and marks it; `measure_edl_style` on `examples/edl/lineup.json` gives the shot lengths and cut count that `edl.layout` implies; `derive_style` over two edits gives `n=2` on each target; the `load_context` result is at most `budget_tokens + 200` tokens.
+
+## 7. Wave 1b
+
+### C1 connectors: dispatcher, SRT and VTT, OpenTimelineIO, Final Cut Pro 7 XML
+
+Files: `connectors/__init__.py`, `connectors/srt.py`, `connectors/otio.py`, `connectors/fcpxml.py`, `tests/connectors/test_export.py`, `test_srt.py`, `test_otio.py`, `test_fcpxml.py`, `tests/connectors/fixtures/` (an FCP 7 XML file written by hand for the import test). Tool: `export`.
+
+```python
+# connectors/__init__.py
+def export(edl: str | Mapping[str, Any] | Edl, target: str, out_dir: Path, *, config: Config,
+           pack: PackBundle | None = None, overwrite: bool = False,
+           options: Mapping[str, Any] | None = None, name: str | None = None) -> ExportResult
+def available_targets() -> dict[str, str]          # target -> "" when it works here, else why not
+
+# every target module (srt, otio, fcpxml, capcut, remotion)
+def planned_files(request: ExportRequest) -> list[Path]   # what export would write, before it writes
+def export(request: ExportRequest) -> ExportResult
+
+# connectors/srt.py
+def cues_to_srt(cues: Sequence[Cue]) -> str
+def cues_to_vtt(cues: Sequence[Cue]) -> str
+def parse_srt(text: str) -> list[Cue]
+def parse_vtt(text: str) -> list[Cue]
+
+# connectors/otio.py
+def to_otio(edl: Edl, media: Mapping[str, MediaInfo], *, config: Config, pack: PackBundle | None,
+            url_style: Literal["path", "file_url"] = "path") -> Any          # an opentimelineio Timeline
+def read_otio(path: Path, *, config: Config) -> Edl
+
+# connectors/fcpxml.py
+def to_fcp7_xml(edl: Edl, media: Mapping[str, MediaInfo], *, config: Config,
+                pack: PackBundle | None) -> bytes
+def read_fcpxml(path: Path, *, config: Config) -> Edl
+```
+
+- The dispatcher is the only entry point. It loads the edit (`load_edl`), validates it with M4's `validate` (errors raise `InvalidInput` with the issues), probes sources once (`media_for_edl`), checks `out_dir` with `config.resolve_write` and creates it, asks the target module for `planned_files` and raises `Refused(code="exists")` when any exists and `overwrite` is false, builds the `ExportRequest`, calls the target module's `export` (looked up in `EXPORT_TARGETS`, imported inside the function), writes `export.json`, and reads back: every listed file exists with its recorded sha256. A missing or changed file, or `round_trip.ok` false, raises `Contradiction` with the `ExportResult` as `result`.
+- A target whose extra is missing raises `Unavailable` with its install command (`pip install 'cutscene[otio]'` for `otio`; `fcpxml` needs no extra). `available_targets` reports the same thing without raising.
+- Fidelity is computed, not written by hand: every part of the edit (each segment, each speed ramp, each crop and zoom, each look, each overlay, the captions, each audio bus) lands in exactly one of `kept`, `approximated` or `dropped`, with the segment ids in the line. The `export` tool's `kept` is the length of `Fidelity.kept`; its `approximated` and `dropped` are the lines, at most `LINE_LIMIT` each.
+- Times. Every connector takes frame positions from `edl.layout` and source frames from `edl.snap_source_frame`; none rounds seconds on its own. Ramps become `edl.speed_pieces`. Media references are absolute real paths, or `file://` URLs when `options["url_style"]` is `file_url`.
+- SRT and VTT: one file from `edl.captions.cues`, times on the timeline's frame grid written to the millisecond; emphasis becomes plain text (approximated); styling is dropped. Round trip: parse the file back and compare text and times within 1 ms.
+- OpenTimelineIO: tracks V1 (storyline), V2 and up (overlays and cutaways, one track per overlay that overlaps another), A1 voice, A2 ambience, A3 music, A4 SFX; constant speed as `LinearTimeWarp`; markers for cuts that carry `reason`. Crop, zoom and position go into each clip's `metadata["cutscene"]` and a marker and are listed as dropped, because the OTIO core schema has no spatial transform. Looks are written beside the file as `.cube` files and listed as dropped with that location. Captions go to an SRT sidecar. Round trip: read back with opentimelineio, duration within 1 frame and every source range equal.
+- FCP 7 XML (`xmeml` version 5) is written by cutscene with `xml.etree.ElementTree`, not by the OpenTimelineIO adapter, because the adapter does not carry crop. Each clip item gets in, out, start and end in frames, `rate` with `timebase` and `ntsc`, a Basic Motion filter (scale in percent, center in the sequence's normalized coordinates) and a Crop filter (left, right, top, bottom in percent of the source), and constant speed as a Time Remap filter. Crop and zoom are kept; looks, caption styling and mix automation are dropped. `read_fcpxml` imports a sequence into an `Edl` (clips, ranges, order, constant speed, crop and scale); a clip that names a file outside the roots raises `PathRefused`. Round trip: parse the written XML with `read_fcpxml` and compare segment count, ranges and crops.
+- The `export` tool maps its input to `export`, with `options` passed through, and returns `ExportOutput`. `target="capcut"` and `target="remotion"` dispatch to C3 and C2.
+
+Tests: SRT and VTT of `talking_head` parse back to the same cues; OTIO of `ramp` reads back with duration within one frame and lists the ramp as approximated and the crops as dropped; FCP 7 XML of `talking_head` reads back with the 4x5 crop override's values within one pixel; the hand-written fixture imports to an `Edl` that validates; an export onto existing files without `overwrite` is refused; a target whose extra is missing returns `unavailable` through `call_tool`; a file deleted between write and readback raises `Contradiction`; every part of `talking_head_pack` appears in exactly one fidelity list for every target; the `export` result is at most 350 tokens.
+
+### C2 Remotion
+
+Files: `connectors/remotion.py`, `connectors/remotion_template/` (`package.json`, `tsconfig.json`, `src/index.ts`, `src/Root.tsx`, `src/Edit.tsx`, `README.md`), `tests/connectors/test_remotion.py`.
+
+```python
+REMOTION_VERSION: str                                   # one exact version, pinned in the template's package.json
+def planned_files(request: ExportRequest) -> list[Path]
+def export(request: ExportRequest) -> ExportResult
+def edit_data(edl: Edl, media: Mapping[str, MediaInfo], *, config: Config) -> dict[str, Any]   # what src/edit.json holds
+def verify_project(project: Path, *, timeout_s: float = 300.0) -> RoundTrip
+```
+
+- `export` copies the template into `<out_dir>/<name>_remotion/`, writes `src/edit.json` from `edit_data` and links each source into `public/` (a symbolic link, never a copy, to keep disk use flat). The template reads `edit.json`: a `Sequence` per segment with `OffthreadVideo` and its `startFrom` and `endAt`, `Img` for stills, a card component, `Audio` for music and SFX, captions as a component, constant speed as `playbackRate`, looks as CSS filters where one maps (else a note). Ramps become `speed_pieces`; mix automation is dropped.
+- The template is TypeScript that cutscene ships as data; it contains no Remotion source code. The export's `notes` carry Remotion's license terms in one sentence and the pinned version.
+- No network inside a call. `export` never runs `npm install`. Round trip: `edit.json` is read back and compared with the edit; when `options["verify"]` is true and `node_modules` exists in the project, `verify_project` runs `npx remotion compositions` (argument list, no shell) and compares `durationInFrames`; without node it raises `Unavailable(feature="node")`.
+
+Tests: `edit_data` of `lineup` has one sequence per segment and a total `durationInFrames` equal to `layout(edl).total_frames`; the written project holds the pinned version; `verify_project` on a generated project (marked `needs_node` and `slow`, run only where `node_modules` was installed by the CI job); in the same optional job, 10 frames rendered by Remotion from the `lineup` project pass the neighbor test of DESIGN.md section 5.8, with frame ids read by `synth.read_frame_id` (DESIGN.md section 7). C2 reports the CI job it needs (node 20, `npm ci` in the generated project, `pytest -m needs_node`); the foundation owner adds it to `.github/workflows/ci.yml`.
+
+### C3 CapCut
+
+Files: `connectors/capcut.py`, `tests/connectors/test_capcut.py`.
+
+```python
+VERIFIED_VERSIONS: tuple[VerifiedCapcut, ...]           # (app version, platform, layout files) rows with a recorded manual import
+def planned_files(request: ExportRequest) -> list[Path]
+def export(request: ExportRequest) -> ExportResult
+def read_draft(folder: Path, *, config: Config) -> Edl
+```
+
+- Default mode, `options["mode"] = "handoff"`: `cutscene.core.render.render_segment_files` (M5) writes each storyline segment as `NN_<segment id>.mp4`; `cutscene.connectors.srt.cues_to_srt` writes the captions; `cutlist.json` lists the files in order with their durations; `README.txt` says to drop the files onto the timeline in order and import the SRT. Round trip: probe each segment file and compare its duration with the plan within one frame.
+- Draft mode, `options["mode"] = "draft"`, needs `options["experimental"] = true` (the CLI flag `--experimental-capcut` sets it) and `options["template"]`, a draft folder the user made in their own CapCut. Without the flag it raises `Refused(code="capcut_experimental")`. It backs the template folder up first, refuses while CapCut runs (`pgrep -x CapCut`, an argument list) or a `.locked` file exists (`Refused(code="capcut_busy")`), refuses unless the folder's layout and the app version match a row of `VERIFIED_VERSIONS` (`Refused(code="capcut_version_unverified")`, naming the versions that are verified), converts seconds to microseconds, writes clips, ranges, order, constant speed, text and audio, and reads the draft back with `read_draft` to compare. The writer is clean-room code; it copies no code from another CapCut project.
+- `read_draft` reads `draft_content.json`, or `draft_info.json` where a version writes that instead, into an `Edl` (clips, ranges, order, constant speed). M10's importer uses it.
+
+Tests: the handoff of `talking_head` writes one file per segment with durations within one frame of the plan, an SRT and `cutlist.json`; draft mode without the flag is refused; draft mode with an unknown version is refused and the message names the verified versions; `read_draft` on a draft JSON written by the test from a published field layout returns the right ranges.
+
+### S1 statistics and results
+
+Files: `bench/stats.py`, `bench/results.py`, `tests/bench/test_stats.py`, `tests/bench/test_results.py`.
+
+```python
+# bench/stats.py
+MIN_N_FOR_RATE = 10        # below this a rate prints as "k of n"
+MIN_TASKS = 8              # pass^k and the paired bootstrap need this many tasks
+MIN_KAPPA_N = 20           # below this agreement prints as raw counts
+def wilson(k: int, n: int, *, z: float = 1.959963984540054) -> tuple[float, float]
+def fisher_exact(a_pass: int, a_n: int, b_pass: int, b_n: int) -> float          # two-sided p
+def pass_at_1(per_task: Mapping[str, Sequence[bool]]) -> float | None
+def pass_hat_k(per_task: Mapping[str, Sequence[bool]], k: int) -> float | None   # None under MIN_TASKS tasks
+def paired_bootstrap(a: Mapping[str, Sequence[float]], b: Mapping[str, Sequence[float]], *,
+                     resamples: int = 10_000, seed: int = 0) -> BootstrapResult | None   # None under MIN_TASKS shared tasks
+def cohen_kappa(a: Sequence[Hashable], b: Sequence[Hashable]) -> float
+def agreement(a: Sequence[Hashable], b: Sequence[Hashable]) -> Agreement   # .agreed .n .kappa (None under MIN_KAPPA_N) .text()
+def rate_text(k: int, n: int) -> str          # "2 of 3"; "67% (95% CI 39 to 87%, n = 12)"
+def compare_text(a_pass: int, a_n: int, b_pass: int, b_n: int, *, alpha: float = 0.05) -> str
+
+# bench/results.py
+def find_ledgers(config: Config, extra: Sequence[Path] = ()) -> list[Path]
+def load_results(paths: Sequence[Path]) -> list[RunRecord]
+def write_result(record: RunRecord, ledger: Path) -> None
+def latest_attempts(records: Iterable[RunRecord]) -> list[RunRecord]
+def cells(records: Iterable[RunRecord], *,
+          by: Sequence[str] = ("family", "task", "model", "variant", "profile")) -> dict[tuple[str, ...], Cell]
+class Cell(Model):
+    key: dict[str, str]
+    reps: int; passed: int; outages: int
+    per_rep: list[bool]               # in rep order
+    rate_text: str                    # stats.rate_text
+    total_tokens_median: float | None
+    tokens_by_type_median: TokenCounts | None
+    list_usd_median: float | None
+    minutes_median: float | None
+def write_runs_csv(records: Iterable[RunRecord], path: Path) -> Path
+```
+
+- `BootstrapResult` holds `diff`, `low`, `high`, `n_tasks`, `resamples` and `text()`, which says "no detectable difference at this n" when the interval contains zero. Resampling is over tasks with reps nested, seeded, so a report reproduces.
+- `find_ledgers` returns every `<output_root>/runs/*/ledger.jsonl` and each path in `CUTSCENE_LEDGER` (colon-separated), sorted. `load_results` reads with `cutscene.schemas.results.read_ledger` and drops exact duplicates of `(run_id, attempt)`. `write_result` appends with `append_ledger` under a file lock.
+- `runs.csv` has one row per attempt with the identity fields, outcome, `profile`, `tokens.total` and each type in `TOKEN_TYPES` order, `list_usd`, `plan_share_pct`, wall minutes and checks passed out of total.
+
+Tests (the fixtures of DESIGN.md section 11.5): `wilson(2, 3)` is (0.208, 0.939) to 3 decimals; 3 of 3 against 0 of 3 gives `fisher_exact` 0.1 and `compare_text` says no detectable difference at alpha 0.05; two identical models give no detectable difference in the bootstrap; `pass_hat_k` of a one-task suite is `None`; `agreement` on 18 labels has `kappa` `None` and says "agreed on 14 of 18"; `rate_text(2, 3)` is "2 of 3"; `cells` puts outage attempts in `outages` and not in `reps`.
+
+## 8. Wave 2
+
+### X1 MCP server
+
+Files: `mcp/__init__.py`, `mcp/server.py`, `tests/mcp/test_server.py`, `tests/mcp/test_contract.py`. Command: `mcp`.
+
+```python
+def build_server(config: Config, *, tools: Literal["core", "all"] = DEFAULT_MCP_LIST,
+                 call_log: Path | None = None) -> Any            # an mcp.server.lowlevel.Server
+def serve(argv: list[str], ctx: ToolContext) -> int               # registered as @command("mcp")
+RESOURCES: tuple[str, ...]   # "cutscene://schema/edl/1", "cutscene://packs/{name}/brief", "cutscene://runs/{id}/receipt"
+PROMPTS: tuple[str, ...]     # "edit_from_brief"
+```
+
+- Flags: `--root PATH` (repeatable, read-only), `--out PATH` (writable), `--tools core|all` (default `DEFAULT_MCP_LIST`), `--no-user-config`, `--config PATH`. `~` is expanded by the server, since clients start it without a shell. With `--no-user-config` the configuration is `explicit_config(roots, out)` and nothing else is read; otherwise `load_config(...)` and then `Config.with_roots` when flags are given. With no root, every path is refused (`no_roots`) and the fix names `--root`.
+- Built on the official SDK (`mcp>=1.25,<2`), low-level `Server`, stdio transport. `tools/list` is exactly `cutscene.tools.registry.mcp_tools(core_only=tools == "core")`: the registry supplies names, descriptions, compact input schemas, output schemas and annotations, so the server adds nothing and the token test measures what clients receive. A tool that did not load is not listed.
+- `tools/call` runs `call_tool(name, arguments, ctx)` in a worker thread with a `ToolContext` whose `surface` is `"mcp"`, whose `progress` sends `notifications/progress` when the request carries a progress token (at most one every second and at least one every 5 seconds while a tool reports), and whose `cancelled` turns true on `notifications/cancelled`. The reply is `CallToolResult(content=[TextContent(envelope.one_line(name))] + one ImageContent per file of images_of(envelope), structuredContent=envelope.to_compact_dict(), isError=envelope.status != "ok")`. Images are PNG, base64, read once.
+- Resources: the edl/1 schema (`cutscene.core.edl.edl_json_schema`), a pack's brief (`render_brief`, M10), and a run's receipt, where `{id}` is the output folder's path relative to the output root. Prompt `edit_from_brief` takes `brief` and `footage` and returns the handoff template text. A resource outside the roots is refused the same way a tool path is.
+- The server never prints to stdout outside the protocol; logs go to stderr. It starts in under 2 seconds on this machine: it imports no ASR engine, no `cv2` and no `opentimelineio` at start.
+- `CUTSCENE_CALL_LOG` or `call_log` sets `ToolContext.call_log`, so the benchmark's mcp variant counts what the tools handed the agent.
+
+Tests: a stdio client from the SDK lists the core nine by default and twelve with `--tools all`; the serialized `tools/list` stays under `CORE_TOOLS_BUDGET` and `ALL_TOOLS_BUDGET` tokens; `probe` on the generated set returns `structuredContent` that equals `call_tool`'s compact envelope; a path outside the roots returns `isError` true with status `refused`; a symlink inside a root that points outside is refused; `contact_sheet` returns an image content item; a draft render of `talking_head` returns within 30 s and sends at least one progress notification; a cancelled render stops and returns `error` with code `cancelled`; the server with no `--root` refuses every path.
+
+### B1 bench runner
+
+Files: `bench/__init__.py`, `bench/tasks.py`, `bench/sets.py`, `bench/quality.py`, `bench/revision.py`, `bench/isolation.py`, `bench/runner.py`, `bench/harbor.py`, `bench/adapters/__init__.py`, `bench/adapters/claude_code.py`, `codex.py`, `oracle.py`, `broken.py`, `mock.py`, `auto_editor.py`, the top-level `tasks/` (every file in it), `tests/bench/test_tasks.py`, `test_sets.py`, `test_quality.py`, `test_revision.py`, `test_isolation.py`, `test_runner.py`, `test_adapters.py`. Commands: `bench prep`, `bench handoff`, `bench run`, `bench status`, `bench export`.
+
+Public task ids are generic (DECIDED.md, Nov 24): `talking_head`, `lineup_reel`, `ramp_reel`, `grade_match`, `carousel` and `revision`. Each is a folder under `tasks/` as DESIGN.md section 11.1 lays out, runnable on the generated set (its `solution/edl.json` or `solution/post.json` passes every hard check there, and its `broken/` file fails the checks named in `must_fail`), on the committed sample set, or on a user's footage. `tasks/CANARY.md` holds the canary line every task file carries. Private task ids and the event tasks never enter the repository; they live in run folders outside it.
+
+```python
+# bench/tasks.py
+def list_tasks(tasks_dir: Path | None = None) -> list[Task]
+def instruction(task: Task, *, variant: Variant, profile: Profile, footage: SetManifest,
+                pack: PackBundle | None = None) -> str                      # the brief, fields filled
+def write_handoff(task: Task, run_dir: Path, *, variant: Variant, profile: Profile,
+                  footage: SetManifest, pack: PackBundle | None, config: Config) -> Handoff
+class Handoff(Model):
+    run_dir: str; brief: str; brief_sha256: str; files: list[str]; tools: list[str]; mcp: bool
+
+# bench/sets.py
+class SetFile(Model): path: str; size_bytes: int; sha256: str; duration_s: float | None; fps: str | None
+                      codec: str | None; transfer: str | None; role: str
+class SetManifest(Model):            # set/1, written as manifest.json in the set folder
+    name: str; root: str; files: list[SetFile]; proxies: bool; transcripts: bool; beats: bool
+    def sha256(self) -> str          # of the canonical JSON; run records pin it
+def prep_set(name: str, sources: Sequence[Path], out_root: Path, *, config: Config,
+             proxies: bool = True, transcripts: bool = True, beats: bool = True) -> SetManifest
+def synthetic_set(out_root: Path, *, seed: int = 0, profile: str = "small") -> SetManifest
+def sample_set(config: Config) -> SetManifest           # examples/media; Unavailable(code="sample_set_missing")
+def verify_set(manifest: SetManifest) -> list[str]      # files whose fingerprint changed; [] when untouched
+
+# bench/isolation.py
+FORBIDDEN_NAMES = ("AGENTS.md", "CLAUDE.md", ".agents", ".git")
+def make_run_dir(work_root: Path, run_id: str) -> Path  # empty, outside any repository
+def assert_isolated(run_dir: Path) -> None              # Refused(code="not_isolated") naming the parent that holds a forbidden name
+def lock_tree(root: Path) -> None; def unlock_tree(root: Path) -> None
+def probe_capabilities(adapter: AgentAdapter, run_dir: Path, *, model: str) -> dict[str, str]
+def ping(ctx: ToolContext) -> int                       # doctor --ping
+
+# bench/adapters/__init__.py
+class AgentAdapter(Protocol):
+    name: str                                           # "claude-code", "codex", "oracle", "broken", "mock", "auto-editor"
+    def available(self) -> str | None                   # None when it can run here, else why not
+    def version(self) -> str | None
+    def command(self, run: RunSpec, run_dir: Path) -> list[str]
+    def env(self, run: RunSpec, run_dir: Path) -> dict[str, str]
+    def parse(self, transcript: Path, *, model: str | None, exit_code: int | None, stderr_text: str) -> Usage
+ADAPTERS: dict[str, AgentAdapter]
+def get_adapter(name: str) -> AgentAdapter              # NotFound, or Unavailable from available()
+
+# bench/runner.py
+class RunSpec(Model):
+    suite: str; task: str; model: str; harness: str; variant: Variant; profile: Profile = DEFAULT_PROFILE
+    rep: int; attempt: int = 1; effort: str | None = None; limits: Limits; footage: str; pack: str | None = None
+    def run_id(self) -> str                             # suite-task-model-variant-profile-rep-attempt, safe characters
+def build_matrix(tasks: Sequence[str], models: Sequence[str], *, variants: Sequence[Variant] = ("guided",),
+                 profiles: Sequence[Profile] = (DEFAULT_PROFILE,), reps: int = 1, suite: str,
+                 seed: int = 0) -> list[RunSpec]
+def run_one(spec: RunSpec, *, config: Config, work_root: Path, ledger: Path) -> RunRecord
+def run_matrix(specs: Sequence[RunSpec], *, config: Config, work_root: Path, ledger: Path,
+               parallel: int = 2, per_cli: int = 2) -> list[RunRecord]
+
+# bench/harbor.py
+def export_harbor(task: Task, out_dir: Path, *, config: Config) -> Path   # bench export --harbor
+```
+
+- Matrix order: every task runs once per model before any task runs a second rep, and model order is shuffled with `seed` so no model always starts first. At most `parallel` runs at once and `per_cli` per CLI.
+- `run_one`: make and check the run folder (`make_run_dir`, `assert_isolated`), copy the task files and lock the footage read-only, `write_handoff`, start the adapter's command with the process in its own group, stream the transcript to `transcript.jsonl` and stderr to `stderr.txt`, stop the group at the wall-clock limit (60 minutes; 75 for a recap task) or at a turn limit counted the same way for both CLIs, and record `capped_by`. After the agent exits, the harness renders the agent's `edl.json` with M5's `render` when the variant has cutscene's renderer (`rendered_by="cutscene"`), or takes the agent's files (`"agent"`), then runs M8's `run_checks` itself. Nothing the agent wrote about its own checks counts.
+- What the agent sees. The run folder gets the handoff (`instruction.md` with its fields filled), `task.toml`, the tools for tooled variants and the footage, read-only. It never gets `solution/`, `broken/`, `checks.toml`, a quality map or anything else from the harness folder, and `assert_isolated` runs after the copy as well as before it.
+- Clip choice and framing (aesthetic family; DESIGN.md section 11.4, DECIDED.md Nov 24). B1 also owns `bench/quality.py`:
+
+  ```python
+  class QualitySpan(Model):     # one graded span of one footage file
+      file: str                 # path relative to the set root, as in SetManifest.files
+      start_s: float; end_s: float
+      grade: Literal["good", "usable", "reject"]
+      reason: str               # one sentence; a reject names what makes it one
+      subject: tuple[int, int, int, int] | None = None   # [x, y, w, h] in display pixels that a frame of this span must keep
+  class QualityMap(Model):      # quality/1
+      set: str                  # SetManifest.name
+      set_sha256: str           # SetManifest.sha256(); a map is valid only for the set it was made on
+      spans: list[QualitySpan]
+      agreement: str | None = None   # how often the map agrees with the footage owner's own picks, e.g. "41 of 48"
+  def load_quality_map(path: Path) -> QualityMap
+  def score_clips(edl: Edl, qmap: QualityMap, *, media: Mapping[str, MediaInfo]) -> list[CheckOutcome]
+  ```
+
+  A map is written for a footage set, not a task, and is stored beside the set's manifest under the harness folder (`<sets root>/<set name>.quality.json`), never inside the folder handed to the agent. `score_clips` returns two outcomes, `clip_quality` (the share of the edit's used source seconds, storyline and cutaways, that fall in `reject` spans; it fails on any reject second) and `framing` (every segment whose source span has a `subject` keeps that box inside `edl.effective_crop` at the segment's start, middle and end, per rendition), both with layer `brief` and `hard: false` until `agreement` is filled in and the methodology reports it. The brief of every aesthetic task says that clip quality and framing are scored and what makes a clip a reject, and the map stays hidden (DESIGN.md section 5.12). `run_one` appends the two outcomes to `RunRecord.checks` when the set has a map, and B2 prints them as their own column in the aesthetic family's table. The generated set ships no map; `tests/bench/test_quality.py` builds one for it in the test (a reject span on `wide`, a subject box on `talk`) and checks both outcomes on an edit that uses the reject span and one that crops the subject out.
+- The revision round (DESIGN.md section 11.7). B1 also owns `bench/revision.py`; the `revision` task gives every model the same base cut (its `edl.json` and render) and the same `notes/1` file:
+
+  ```python
+  def revision_checks(base: Edl, revised: Edl, notes: Notes, *, base_receipt: Receipt | None = None,
+                      revised_receipt: Receipt | None = None) -> list[CheckOutcome]
+  ```
+
+  It returns four outcomes, layer `brief`, all hard: `revision_answered` (every note has a `NoteAnswer` whose status is `done` or `partly`, and `notes.edl_sha256`, when set, equals `edl_sha256(base)`), `revision_direction` (each answered note changed the thing its `segment` or time range names in the direction `FIX_TYPES` gives for its `fix`, measured on the two edits; `other` is skipped and counted), `revision_untouched` (every segment, overlay, cue and bus no note names has the same canonical JSON in both edits), and `revision_voice_unchanged` (when every note's `fix` is `music`, the voice stem's sha256 in the two receipts is equal; skipped otherwise). The full spec still passing is M8's `run_checks` on the revised render, and the check set not shrinking is M8's `check_set_for`, which raises `check_set_loosened`. `run_one` appends the four outcomes to `RunRecord.checks` for the `revision` task. Tests in `tests/bench/test_revision.py`: a revision of `examples/edl/talking_head.json` that answers `examples/notes/revision.json` passes the first three and skips `revision_voice_unchanged` (its notes touch more than music); a revision that only lowers `audio.music.gain_db`, answering one `music` note, passes `revision_voice_unchanged` on two draft renders; one that also moves an unnamed segment fails `revision_untouched`; one that trims the wrong way fails `revision_direction`.
+- The dollar reserve (DESIGN.md section 10.3). `bench run --cap-usd X` makes `run_matrix` call M9's `estimate(..., cap_usd=X)` for each spec before starting it; when the estimate's `over_cap` is true it asks on a terminal and otherwise raises `Refused(code="over_cap")` naming the estimate's high end, unless `--yes` was given. With no `--cap-usd` there is no cap, which is how comparison suites run (their dollars are logged, not limited). The `estimate_cost` tool takes no cap and never sets `over_cap`.
+- Outages (`Usage.outage` set) are saved as `aborted_outage` with `scored=false`, and the run is retried after `resets_at` or 30 minutes, at most 4 attempts and 8 hours in all. Every attempt goes to the ledger.
+- The record: identity from the `RunSpec` (with `profile`), `brief_sha256` and `footage_manifest_sha256`, times, outcome, `cost.ledger.apply_usage` with the snapshot `cost.prices.load_snapshot()`, `handed` summed from the run's call log (`CUTSCENE_CALL_LOG` in the run folder), `load` (concurrent runs, load average at start and every 5 minutes, disk), `capabilities` from `probe_capabilities`, `check_set` and `checks` from M8's `to_outcomes`, `outputs` with hashes, and the estimate made before the run (M9's `estimate`) as `EstimateRef`. Written with S1's `write_result`.
+- Isolation: Claude Code starts with `--safe-mode` (or `--bare` with an API key), a settings file that denies the harness folder, other runs and the original footage, and `--output-format stream-json`; Codex with `exec --json --ignore-user-config --ephemeral` and a `CODEX_HOME` inside the run folder. The adapters port the earlier harness's command builders and flags. The mcp variant starts `cutscene mcp --root <run dir> --root <footage> --out <run dir>/out --no-user-config`.
+- `oracle` copies the task's solution, `broken` the task's negative control, `mock` writes a fixed edit with no model and no network, and `auto-editor` runs the auto-editor CLI on cleanup tasks when it is installed (`available()` says why not otherwise). The four need no API key, so the whole loop runs offline with them.
+- `ping` runs, for each installed CLI: the capability probes (a real image-tool call, a 1-second HDR route encode, a plate render), the MCP read fence (the agent is asked to probe the canary file in the harness folder; the envelope must say `refused` and the canary string must not appear in the transcript), and the first-turn token overhead of `cutscene mcp` measured with and without the server. It prints one line per probe and returns 0 when every probe passed. It spends tokens, so no test calls it with a real CLI.
+
+Tests: every task in `tasks/` loads, carries the canary, and its solution passes and its broken control fails its `must_fail` checks on the generated set with the `oracle` and `broken` adapters (marked `slow`); `build_matrix` puts every task's first rep before any second rep; `assert_isolated` refuses a folder under a parent that holds `CLAUDE.md`; a mock run produces a `RunRecord` that validates, with `tokens.total` 0 and `outcome` finished; a transcript fixture with a usage-limit line produces `aborted_outage`, `scored: false` and a retry; a run killed at its time limit records `capped_by: time`; `verify_set` finds a changed byte.
+
+### B2 bench review and reports
+
+Files: `bench/review.py`, `bench/report.py`, `bench/grid.py`, `bench/regrade.py`, `bench/templates/review.html`, `tests/bench/test_review.py`, `test_report.py`, `test_regrade.py`. Commands: `bench review`, `bench report`, `bench grid`, `bench regrade`, `bench verify`, `bench leaderboard`.
+
+```python
+# bench/review.py
+def build_review(records: Sequence[RunRecord], out_dir: Path, *, seed: int = 0,
+                 duplicate: bool = True) -> ReviewPage      # .html .codes (code -> run_id, kept out of the page) .n
+def serve_review(out_dir: Path, *, port: int = 0) -> None  # 127.0.0.1 only
+def import_scores(scores: Path, ledger: Path, *, judge: str) -> list[RunRecord]   # writes reviews and the export's sha256
+def reveal(out_dir: Path) -> Path                          # reveal.md; refuses until scores are imported
+
+# bench/report.py
+def write_report(records: Sequence[RunRecord], out_dir: Path, *, title: str = "cutscene results") -> ReportFiles
+class ReportFiles(Model): scoreboard_md: str; scoreboard_csv: str; runs_csv: str; failures_md: str
+                          cost_md: str; readme_table_md: str
+
+# bench/grid.py
+def build_grid(records: Sequence[RunRecord], out: Path, *, times: Sequence[float] = (0.0, 0.25, 0.5, 0.75),
+               config: Config) -> Path                    # one PNG: a row per output, frames at fractions of its length
+
+# bench/regrade.py
+def regrade(records: Sequence[RunRecord], *, config: Config) -> list[RunRecord]   # checks rerun under each record's pinned set
+def verify_submission(folder: Path, *, config: Config) -> VerifyReport           # .ok .problems
+def leaderboard(records: Sequence[RunRecord], out: Path) -> Path
+```
+
+- The review page is static HTML. It shows each output under a 4-character code, never a model name, `reason`, `quote` or any agent prose. `would_post` is scored on the video with the post copy hidden; the copy is scored second; each rejection asks whether its reason is stated in the brief; each item asks "which CLI made this?"; one output appears twice under two codes when `duplicate` is true. Scores export as JSON; `import_scores` stores them as `Review` entries and records the export's sha256 before `reveal` may run.
+- The scoreboard is printed per family (talking-head, aesthetic) and then overall, and per profile. Each cell prints `stats.rate_text`, never a percentage under 10 reps. Columns: checks passed, `would_post` count, total tokens (median) with tokens by type in `cost.md`, list-price dollars per passing edit, plan share where measured, minutes per passing edit, and for the aesthetic family the `clip_quality` and `framing` outcomes B1 records (counts, labeled soft until the quality map's agreement is reported). Every table names its check set as `name@version` with the first 8 characters of its hash, and the raw-arm label where `variant` is `raw`. Model comparisons use `compare_text` and `paired_bootstrap` under the rules of section 11.5 of the design.
+- `regrade` reruns M8's `run_checks` on saved outputs with `load_check_set(record.check_set.name@version)` and the record's spec, never the current defaults, and returns records with new `checks`. `verify_submission` reruns the checks on a results folder and rejects any output whose hash differs from its record.
+
+Tests: the review page of three mock records holds no model name and no `reason` text; one record appears under two codes; `reveal` before `import_scores` is refused; the scoreboard of a fixture ledger prints "2 of 3" for a three-rep cell and has one section per family and per profile; `regrade` of a record reproduces its `checks` exactly; a changed output byte fails `verify_submission`.
+
+### P1 photo
+
+Files: `photo/__init__.py`, `photo/decode.py`, `photo/render.py`, `photo/checks.py`, `tests/photo/test_photo.py`. Commands: `photo validate`, `photo render`, `photo check`. No tool: the twelve slots are full, and the edit loop for a carousel uses `contact_sheet`, `load_context` and these commands.
+
+```python
+# photo/decode.py
+def open_image(path: Path) -> "PIL.Image.Image"           # EXIF orientation applied; HEIC through pillow-heif, raw through rawpy
+# photo/render.py
+def load_post(ref: str | Mapping[str, Any] | Post, config: Config | None = None) -> Post   # InvalidInput with issues
+def validate_post(post: Post, *, config: Config, spec: PhotoSpec | None = None,
+                  pack: PackBundle | None = None) -> ValidationReport
+def render_post(post: Post, out_dir: Path, *, config: Config, pack: PackBundle | None = None,
+                overwrite: bool = False) -> PostResult    # .slides (paths) .cube .post_json .receipt
+def export_cube(look: Look, path: Path, *, config: Config, pack: PackBundle | None, size: int = 33) -> Path
+# photo/checks.py
+def check_post(out_dir: Path, *, config: Config, spec: PhotoSpec, check_set: CheckSet | None = None) -> CheckReport
+```
+
+- Slides are cropped in display orientation (`edl.snap_crop`), graded through M6's `apply_look`, resized to the post's size and written as sRGB JPEG with an ICC profile, quality 92, `NN_<slide id>.jpg`. `post.json` and a `receipt.json` (source fingerprints, crops, look, output hashes) go beside them. Existing files need `overwrite`.
+- Validation rules use the `Issue` shape and the same pointers: crop inside the photo, crop at the post's shape within 1 px, even crop values, look exists and passes `check_look`, slide count within the spec, caption length, hashtag count, alt text on every slide, cover names a slide.
+- `check_post` runs the earlier harness's 12 carousel checks (slide count, sizes, sources and crops, cover, caption, alt text, grade recipe, storyboard, hidden brand-voice terms only where the brief states them, report, originals untouched), the ΔE spread across slides (`lab_patch`, `delta_e2000`), and a person-box check that needs `cv2` and is skipped with the install command when it is missing. Check names are `photo_<name>`.
+- HEIC without pillow-heif and raw without rawpy raise `Unavailable` with the install command.
+
+Tests: `examples/post/carousel.json` validates and renders on the generated photos at 1080x1350 with the EXIF-rotated photo upright; the frame id read from each slide matches its source photo; a crop past the edge fails with a fix that passes; the ΔE spread of one look on three photos is under the limit and of three different looks is over it.
+
+### R1 reference edits
+
+Files: `reference/__init__.py`, `reference/fetch.py`, `reference/shots.py`, `reference/measure.py`, `reference/match.py`, `tests/reference/test_reference.py`. Tools: `reference_analyze`, `style_match`. The measurement list, the policy and the fetch rules are in REFERENCE_EDITS.md; where it and this file differ on a name or a signature, this file wins, and every target name comes from `STYLE_TARGETS`.
+
+```python
+# reference/fetch.py
+def fetch(url: str, *, config: Config) -> Path              # cache namespace "reference"; Unavailable without yt-dlp
+# reference/shots.py
+def detect_shots(path: Path, *, threshold: float = 0.3) -> list[float]   # cut times in seconds, ffmpeg scdet
+# reference/measure.py
+def measure_style(video: Path, *, config: Config, cuts: Sequence[float] | None = None) -> dict[str, float]
+def analyze(video: str, *, config: Config, out_dir: Path | None = None) -> Analysis   # .style (StyleTargets) .path .summary .shots
+# reference/match.py
+def match(video: Path, style: StyleTargets, *, config: Config, edl: Edl | None = None) -> Match   # .score .measured .total .misses .path
+```
+
+- `detect_shots` runs ffmpeg's `scdet` filter (`run_ffmpeg(quiet=False)`) and parses its scores; it needs no `cv2`. `measure_style` measures the video-side targets (shot lengths, cuts per minute, opening luma, loudness, loudness range, true peak, tempo through M3's `beat_grid` on the audio, first word time through M2 when a transcript is cached). With an edit list at hand, `match` takes edit targets from M10's `measure_edl_style` instead of shot detection.
+- `fetch` runs only for an `http` or `https` URL, through the `fetch` extra, with no cookies and no login, into the cache. Analysis stays local and nothing is redistributed. A saved file always works.
+- Each target gets a tolerance rule from REFERENCE_EDITS.md and `n=1`. `style.json` is `StyleTargets` (`style/1`), so M10 can merge it into a pack and M8 can check against it.
+- The `reference_analyze` tool resolves the file (or fetches the URL), writes `style.json` to `out_dir` or the cache, and returns `ReferenceAnalyzeOutput`; its annotation `openWorldHint` is true because of the URL path. The `style_match` tool takes a `style.json` path or a pack name (its `style.json`), and returns `StyleMatchOutput` with at most `LINE_LIMIT` misses, farthest first.
+
+Tests: shots found on a generated edit of known cut times are within one frame of them; `measure_style` of a render of `lineup` gives the cut count of its plan; a render matched against its own measured style scores 1.0, and against a style with half the shot length scores below 1.0 and lists that miss first; a URL without the fetch extra returns `unavailable`; both results stay under 400 tokens.
+
+### D1 demo
+
+Files: `demo.py`, `examples/demo/` (the edit lists and the post the demo renders on the sample set), `tests/test_demo.py`. Command: `demo`.
+
+```python
+def run_demo(out_dir: Path, *, config: Config, media_root: Path | None = None,
+             edits_dir: Path | None = None, progress: Callable[[float, float | None, str], None] | None = None) -> DemoReport
+class DemoReport(Model):
+    steps: list[DemoStep]          # .name .status .elapsed_ms .summary (one line)
+    outputs: list[str]; elapsed_s: float; ok: bool
+```
+
+- `cutscene demo [--out DIR]` runs the whole loop with no API key and no network, in under 60 s on GitHub's runners: `probe` the sample set, `transcribe` it with the fixture engine (the sample set ships its transcript fixtures), `beat_grid` its music, `load_context` on `example-studio`, `validate_edl` each edit in `examples/demo/`, `render` (final, small sizes), `run_checks`, `export` to SRT and to FCP 7 XML (and OTIO when installed), and `estimate_cost` for one model, every step through `call_tool` so the demo shows the same envelopes an agent sees. It prints one line per step and the paths of what it made.
+- The sample set is `examples/media/` with `manifest.json` in `sample/1` (`SampleManifest`). Until a later job commits it, `cutscene demo` returns `unavailable` with code `sample_set_missing` and says so. The demo never falls back to the generated set: generated footage is for automated tests only and never appears in the README or the docs.
+- CI. Once `examples/media/` is committed, `cutscene demo` runs on every push on both runners and must finish in under 60 s (DESIGN.md section 2). D1 reports the step; the foundation owner adds it to `.github/workflows/ci.yml`.
+- `media_root` and `edits_dir` exist for the tests: `tests/test_demo.py` runs `run_demo` on the generated set with `examples/edl/`, and checks every step's status and the 60 s limit. The README's visuals come from a run on the sample set only.
+
+## 9. Seams
+
+Every call that crosses a module boundary, in one place. The callee's signature is in its own section above.
+
+| Caller | Callee | Call |
+|---|---|---|
+| every tool | registry | `@tool(name=...)`, `ToolResult(...)`, `ctx.report`, `ctx.check_cancelled` |
+| M1 `probe` (loudness) | M3 | `measure_loudness(path)` |
+| M1 `media_for_edl` | foundation | `resolve_asset(source.path, config, pack)` |
+| M2 | M3 | `decode_mono(path)`, `short_term_rms(samples, sr)`, `speech_regions(samples, sr)` |
+| M2 `timeline_words` | foundation | `edl.source_to_output(seg, start_s, t)`, `layout(edl)` |
+| M4 | M10 | `pack_for(edl, config)` |
+| M4 | M1 | `media_for_edl(edl, config, pack)` |
+| M4 | M3 | `beat_grid(music_path, config=config)` |
+| M4 | M5 | `RENDERED_FEATURES` |
+| M4 | M6 | `check_look(look)`, `wrap_lines(text, max_chars, max_lines)`, `resolve_style(ref, pack)` |
+| M5 `render` | M4 | `validate(edl, config=config, pack=pack, media=media)` |
+| M5 | M6 | `look_filters(look, config=config, pack=pack)`, `render_card(seg, timeline=..., pack=..., config=..., out=...)`, `build_layers(edl, plan, rendition, config=..., pack=..., media=..., work_dir=...)` |
+| M5 | M7 | `render_audio(edl, plan, config=..., pack=..., media=..., work_dir=..., out_dir=..., cutaways=..., draft=...)` |
+| M5 verify, M7 | M3 | `measure_loudness(path)` |
+| M6 captions | M6 text | `render_text(...)` |
+| M6, C2 | foundation | `doctor.find_chrome(config)` |
+| M7 | M3 | `measure_loudness(mix)` |
+| M8 | M5 | `load_receipt(path)`, `reference_frame(receipt, rendition, out_frame, config=..., source_frame=k, look=False)`, `read_provenance(path, rendition=r)` |
+| M8 | M2 | `cached_transcript(path, config)`, `transcribe_file(path, config=config)`, `timeline_words(edl, transcripts, lay)` |
+| M8 | M3 | `measure_loudness`, `detect_clipping`, `speech_regions`, `short_term_rms`, `high_band_energy` |
+| M8 | M6 | `lab_patch`, `delta_e2000`, `wrap_lines` |
+| M8 | M10 | `measure_edl_style(edl, beats=..., words=...)` |
+| M8 | M1 | `probe_file(path)`, `file_fingerprint(path, config)`, `frame_at(path, t)` |
+| M9 `estimate_cost` | S1 | `find_ledgers(ctx.config)`, `load_results(paths)` |
+| M10 importer | C1, C3 | `read_otio(path, config=...)`, `read_fcpxml(path, config=...)`, `parse_srt(text)`, `read_draft(folder, config=...)` |
+| M10 importer | M3 | `measure_loudness(path)` |
+| C1 dispatcher | M4, M1 | `validate(edl, config=..., pack=...)`, `media_for_edl(edl, config, pack)` |
+| C1 dispatcher | C1, C2, C3 | `<module>.planned_files(request)`, `<module>.export(request)` |
+| C3 handoff | M5, C1 | `render_segment_files(edl, out_dir, config=..., pack=...)`, `cues_to_srt(cues)` |
+| X1 | registry | `mcp_tools(core_only=...)`, `call_tool(name, args, ctx)`, `images_of(envelope)` |
+| X1 resources | M10 | `render_brief(pack)` |
+| B1 | M5, M8 | `render(edl, out_dir, config=..., draft=False)`, `run_checks(out_dir, config=..., task=task)`, `to_outcomes(report)` |
+| B1 | M9 | `parse_transcript(...)` through the adapter, `apply_usage(record, usage, snapshot)`, `load_snapshot()`, `estimate(...)` |
+| B1 | S1 | `write_result(record, ledger)` |
+| B1 `quality` | foundation, M1 | `edl.effective_crop(...)`, `edl.layout(edl)`, `media_for_edl(edl, config, pack)` |
+| B2 | B1 | `clip_quality` and `framing` outcomes read from `RunRecord.checks` |
+| B1 | M10 | `load_pack(name, config)`, `render_brief(pack, task=task, profile=profile)` |
+| B1 `bench prep` | M1, M2, M3, M5 | `probe_paths`, `transcribe_file`, `beat_grid`, `ensure_proxy` |
+| B2 | S1 | `load_results`, `cells`, `rate_text`, `compare_text`, `paired_bootstrap`, `agreement` |
+| B2 | M9 | `cost_rows(records)` |
+| B2 `regrade` | M8 | `load_check_set(label)`, `run_checks(out_dir, config=..., spec=..., check_set=...)` |
+| P1 | M6, foundation | `apply_look`, `check_look`, `lab_patch`, `delta_e2000`, `edl.snap_crop`, `resolve_asset` |
+| R1 | M3, M2, M10 | `beat_grid`, `measure_loudness`, `cached_transcript`, `measure_edl_style` |
+| D1 | registry | `call_tool(name, payload, ctx)` for every step |
+| doctor | M2, B1 | `engine_status`, `fetch_models`, `ping` |
+
+Import rule: a module imports another module's code inside the function that calls it when the callee is in a later wave or needs an optional extra, so every package imports on its own and a missing module turns into a skipped rule or an `unavailable` envelope, never an `ImportError` at start.
+
+## 10. Names
+
+Envelope statuses and exit codes: `ok` 0 (1 when `result.ok` is false), `error` 1, command-line misuse 2, `refused` 3, `unavailable` 4, `contradiction` 5.
+
+Error codes in use (a module adds its own with a short snake_case name and lists them in its module docstring): `invalid_input`, `not_found`, `failed`, `internal`, `cancelled`, `path_outside_roots`, `no_roots`, `no_output_root`, `exists`, `readback_mismatch`, `not_media`, `pack_missing`, `look_not_allowed`, `loudnorm_not_linear`, `check_set_loosened`, `not_isolated`, `sample_set_missing`, `capcut_experimental`, `capcut_busy`, `capcut_version_unverified`, `over_cap`. From the foundation's own modules: `error` and `refused` (the base classes' defaults), `unavailable`, `io_error`, `ffmpeg_not_found`, `ffmpeg_failed`, `ffmpeg_timeout`, `ffmpeg_feature_missing`, `synth_failed`.
+
+`Unavailable.feature` values: `ffmpeg`, `hdr`, `filter:<name>`, `encoder:<name>`, `asr`, `asr-model`, `chrome`, `node`, `otio`, `fetch`, `cv2`, `heif`, `raw`, `mcp`, `bench.isolation`.
+
+Validator rule ids: section 6, M4 (rules stage and spec stage), plus `schema.*`, `crop_even_for_420`, `feature_not_rendered` and `rule_skipped`.
+
+Check names: `cutscene.schemas.checks.CHECK_NAMES`, plus `style_<target>` for pack targets and `photo_<name>` for carousel checks.
+
+Formats (`schema` key of each file): `edl/1`, `post/1`, `notes/1`, `pack/1`, `style/1`, `assets/1`, `results/1`, `task/1`, `prices/1`, `sample/1`, `set/1`, `media/1`, `transcript/1`, `transcripts/1`, `beats/1`, `validation/1`, `plan/1`, `receipt/1`, `checks/1`, `export/1`, `context/1`, `match/1`, `quality/1`. The first seven have JSON Schema files under `schema/` (`cutscene schema --write`); `tools.schema.json` holds every tool's input schema.
+
+Profiles: `quality_max` (default), `token_min`, `token_max` (`cutscene.schemas.cost.PROFILES`). Variants: `lean`, `guided`, `tooled`, `mcp`, `raw`. Families: `talking_head`, `aesthetic`. Outcomes: `finished`, `timeout`, `turn_limit`, `crashed`, `aborted_outage`.
+
+Environment variables: `CUTSCENE_CONFIG`, `CUTSCENE_CACHE_DIR`, `CUTSCENE_CHROME`, `CUTSCENE_ASR_ENGINE`, `CUTSCENE_CALL_LOG`, `CUTSCENE_LEDGER`, `CUTSCENE_FFMPEG`, `CUTSCENE_FFPROBE`, `CUTSCENE_SCAN_TERMS`. `CUTSCENE_ASR_ENGINE` is read by M2 and `CUTSCENE_LEDGER` by S1.
+
+## 11. Tests
+
+- Layout: `tests/<package>/test_<module>.py` for each module, as each module section lists. Every test is offline, needs no API key, and builds its media with `cutscene.core.synth.build_set` (the session fixture `synth_set`) or ffmpeg lavfi. No media file is committed for tests, and no test reads `examples/media/`.
+- Fixtures in `tests/conftest.py` (foundation): `repo_root`, `subprocess_env`, `synth_set`, `tool_config` (footage root: the generated set; output root: a fresh temporary folder; packs: the repository's `packs/`), `tool_ctx`, `run_cli`.
+- Markers: `slow` (over 10 s), `needs_ffmpeg`, `needs_chrome`, `needs_node`. Each test file finishes in under 60 s on this machine; `make test-fast` skips `slow`.
+- Every tool ships a result-size test against its budget in section 2 (`cutscene.tokens.json_tokens(envelope.to_compact_dict())`) and a test through `call_tool` for each status it can return.
+- Disk: tests render at 360x640 or smaller, write only under `tmp_path`, and delete intermediates.
+- The foundation's tests: `test_registry.py` (envelope mapping, compact rules for every output model, annotations, CLI exit codes), `test_tool_budget.py` (tool count and `tools/list` tokens), `test_cli.py`, `test_config.py` (lookup order, roots, symlink and `..` refusals), `test_schemas.py`, `test_schema_files.py` (`schema/` matches the models), `test_examples.py` (every example validates against its schema), `test_freeze.py` (section 4.9), `test_tokens.py`, `test_scan.py`, `test_doctor.py`, and `tests/core/test_edl_models.py`, `test_edl_time.py`, `test_ffmpeg.py`, `test_synth.py`.
+- `tests/test_freeze.py` skips while `cutscene.core.render` has no `RENDERED_FEATURES`, and fails once M5 lands if any edl/1 feature lacks renderer support or an example. That failure is the signal to implement the feature or ask for the field to be removed.
