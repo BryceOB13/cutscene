@@ -123,7 +123,7 @@ class ClippingReport(Model):
     )
     flat_tops: int = Field(
         ge=0,
-        description="Runs of 3 or more consecutive samples at one identical extreme value: the shape a clipped peak leaves, even after the level was lowered.",
+        description="Crests cut off below full scale: runs of 3 or more samples at one identical extreme, or within 3% of the local extreme with flanks pointing at least 0.5 dB higher (cutscene.core.loudness.detect_clipping). The shape a clipped peak leaves, even after the level was lowered or a lossy codec rippled it.",
     )
     longest_flat_top: int = Field(
         ge=0, description="Length of the longest such run.", json_schema_extra=unit("samples")

@@ -166,6 +166,21 @@ def _help_for(info: FieldInfo, kind: str) -> str:
     return text.replace("%", "%%")
 
 
+# Flags that set one key of a dict field, for options people type often.
+# Tool name -> (flag, field, key, value, help).
+_SHORTHANDS: dict[str, tuple[tuple[str, str, str, Any, str], ...]] = {
+    "export": (
+        (
+            "--experimental-capcut",
+            "options",
+            "experimental",
+            True,
+            "Allow CapCut draft mode (same as --options experimental=true).",
+        ),
+    ),
+}
+
+
 def build_tool_parser(spec: ToolSpec) -> argparse.ArgumentParser:
     """An argument parser for one tool, with one flag per field of its input model."""
     parser = argparse.ArgumentParser(
@@ -258,6 +273,10 @@ def build_tool_parser(spec: ToolSpec) -> argparse.ArgumentParser:
                 metavar=key.upper(),
                 help=help_text + " A plain value, JSON, or @FILE.",
             )
+    for flag, field, key, _value, help_text in _SHORTHANDS.get(spec.name, ()):
+        parser.add_argument(
+            flag, dest=f"s_{field}_{key}", action="store_true", default=False, help=help_text
+        )
     if spec.positional:
         names = " ".join(n.upper() for n in spec.positional)
         parser.add_argument(
@@ -330,6 +349,12 @@ def payload_from_args(
         elif kind == "tuple":
             value = list(value)
         payload[_field_key(name, info)] = value
+    for _flag, field, key, value, _help in _SHORTHANDS.get(spec.name, ()):
+        if getattr(ns, f"s_{field}_{key}", False):
+            target = payload.get(field)
+            merged = dict(target) if isinstance(target, dict) else {}
+            merged[key] = value
+            payload[field] = merged
     return payload
 
 

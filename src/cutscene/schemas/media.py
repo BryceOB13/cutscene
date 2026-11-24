@@ -66,7 +66,7 @@ class VideoInfo(Model):
     )
     fps: RationalStr | None = Field(
         default=None,
-        description="Average frame rate as a reduced rational. None for a still image.",
+        description="Frame rate as a reduced rational: the nominal rate when the average is within 0.05% of it, else the average. None for a still image.",
         examples=["120/1"],
         json_schema_extra=unit("frames per second"),
     )

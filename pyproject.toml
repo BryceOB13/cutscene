@@ -56,6 +56,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "tiktoken>=0.8",
+    "librosa>=0.10.2",
 ]
 
 [project.scripts]

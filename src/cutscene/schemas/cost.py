@@ -308,7 +308,8 @@ class Usage(Model):
     )
     final_text: str = Field(default="", description="The agent's last message.")
     by_model: JsonObject = Field(
-        default_factory=dict, description="The CLI's per-model usage table, when it prints one."
+        default_factory=dict,
+        description="Token counts per model id, summed from the transcript's messages; fast mode is keyed '<model> (fast)'.",
     )
 
 

@@ -284,6 +284,9 @@ class LoadContextOutput(Model):
     tokens: int = Field(
         ge=0, description="Estimated size of brief.", json_schema_extra=unit("tokens")
     )
+    truncated: bool = Field(
+        default=False, description="True: brief was cut at budget_tokens; detail holds all of it."
+    )
     targets: int = Field(default=0, ge=0, description="Numeric style targets in the pack.")
     assets: int = Field(default=0, ge=0, description="Licensed files the agent may use.")
     reference_frames: list[str] = Field(
@@ -477,7 +480,10 @@ class ExportInput(Model):
 
 class ExportOutput(Model):
     target: str = Field(description="The format written.")
-    files: list[str] = Field(default_factory=list, description="Paths of the files written.")
+    files: list[str] = Field(
+        default_factory=list,
+        description="Files written, relative to out_dir; a folder of many files is one line.",
+    )
     kept: int = Field(ge=0, description="Parts of the edit the target holds exactly.")
     approximated: list[str] = Field(
         default_factory=list,

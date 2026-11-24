@@ -16,7 +16,7 @@ jobs:
   test:
     name: check and test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -55,3 +55,44 @@ jobs:
 
       - name: make test
         run: make test
+
+  # Renders the Remotion project C2 writes with Remotion itself. The template's
+  # packages are installed from its package-lock.json outside the source tree.
+  remotion:
+    name: remotion export (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_FROZEN: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install the locked environment
+        run: uv sync --extra dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install the template's packages and Chrome Headless Shell
+        run: |
+          mkdir -p "$RUNNER_TEMP/remotion"
+          cp src/cutscene/connectors/remotion_template/package.json src/cutscene/connectors/remotion_template/package-lock.json "$RUNNER_TEMP/remotion/"
+          cd "$RUNNER_TEMP/remotion"
+          npm ci --no-audit --no-fund
+          npx remotion browser ensure
+          echo "CUTSCENE_REMOTION_NODE_MODULES=$RUNNER_TEMP/remotion/node_modules" >> "$GITHUB_ENV"
+
+      - name: Remotion tests
+        run: uv run pytest -m needs_node tests/connectors/test_remotion.py

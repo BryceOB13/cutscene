@@ -383,6 +383,9 @@
               "tokens": {
                 "type": "integer"
               },
+              "truncated": {
+                "type": "boolean"
+              },
               "targets": {
                 "type": "integer"
               },

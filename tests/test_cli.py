@@ -320,3 +320,17 @@ def test_scan_command(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> Non
     assert [(f["path"], f["rule"], f["line"]) for f in out["findings"]] == [
         ("b.txt", "private_path", 1)
     ]
+
+
+def test_experimental_capcut_flag_sets_the_export_option() -> None:
+    spec = reg.get_tool("export")
+    parser = cli.build_tool_parser(spec)
+    ns = parser.parse_args(
+        ["--edl", "e.json", "--target", "capcut", "--out-dir", "o", "--experimental-capcut"]
+    )
+    payload = cli.payload_from_args(spec, parser, ns)
+    assert payload["options"] == {"experimental": True}
+    ns = parser.parse_args(
+        ["--edl", "e.json", "--target", "capcut", "--out-dir", "o", "--options", "mode=draft"]
+    )
+    assert "experimental" not in cli.payload_from_args(spec, parser, ns)["options"]

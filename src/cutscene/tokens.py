@@ -37,7 +37,9 @@ def estimate_tokens(text: str) -> int:
     The text is split into runs of letters, digits, whitespace and everything
     else. A run of letters counts 1, plus a quarter for each letter past the
     seventh. A run of digits counts one per three digits. A run of punctuation
-    counts one per three characters, at least 1. Whitespace counts 1 when it
+    counts one per three characters, at least 1, and each character outside
+    ASCII in it counts 1 (CJK text runs near one token per character, and an
+    accented letter is often a token of its own). Whitespace counts 1 when it
     holds a line break and nothing otherwise.
 
     Against tiktoken's ``o200k_base`` this lands between 0.95 and 1.09 of the
@@ -59,7 +61,8 @@ def estimate_tokens(text: str) -> int:
         elif first.isspace():
             total += 1.0 if "\n" in run else 0.0
         else:
-            total += max(1.0, len(run) / 3.0)
+            wide = sum(1 for char in run if not char.isascii())
+            total += max(1.0, wide + (len(run) - wide) / 3.0)
     return max(math.ceil(total), 1)
 
 

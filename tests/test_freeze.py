@@ -13,8 +13,6 @@ import importlib
 import json
 from pathlib import Path
 
-import pytest
-
 from cutscene.core import edl as e
 
 
@@ -48,11 +46,10 @@ def test_features_used_reports_only_table_names(repo_root: Path) -> None:
 
 
 def test_renderer_implements_every_feature() -> None:
-    """Active once the renderer lands: a feature it does not render must leave the schema."""
+    """A feature the renderer does not render must leave the schema."""
     render = importlib.import_module("cutscene.core.render")
     rendered = getattr(render, "RENDERED_FEATURES", None)
-    if rendered is None:
-        pytest.skip("cutscene.core.render does not export RENDERED_FEATURES yet")
+    assert rendered is not None, "cutscene.core.render must export RENDERED_FEATURES"
     unknown = sorted(set(rendered) - set(e.FEATURES))
     assert not unknown, f"RENDERED_FEATURES names features edl/1 does not have: {unknown}"
     missing = [name for name in e.FEATURES if name not in rendered]

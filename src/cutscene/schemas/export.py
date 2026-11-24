@@ -86,7 +86,7 @@ class ExportedFile(Model):
     sha256: Sha256 = Field(description="sha256 of the file.")
     size_bytes: int = Field(ge=0, description="File size.", json_schema_extra=unit("bytes"))
     role: str = Field(
-        description="What the file is: timeline, captions, lut, project, readme or media_link.",
+        description="What the file is: timeline, captions, lut, project, readme, media, backup or media_link.",
         examples=["timeline"],
     )
 
