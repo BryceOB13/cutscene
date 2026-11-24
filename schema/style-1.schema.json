@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/style/1",
+  "title": "style/1",
+  "description": "A pack's style.json: numeric targets derived from past edits or a reference video, each with a tolerance.",
+  "$defs": {
+    "StyleSource": {
+      "additionalProperties": false,
+      "description": "One file style targets were derived from.",
+      "properties": {
+        "file": {
+          "description": "The file, relative to the pack folder, or a label for a file kept elsewhere.",
+          "examples": [
+            "references/episode_12.otio"
+          ],
+          "type": "string",
+          "x-unit": "path"
+        },
+        "kind": {
+          "description": "What kind of file it is.",
+          "enum": [
+            "otio",
+            "fcpxml",
+            "capcut",
+            "srt",
+            "render",
+            "edl"
+          ],
+          "examples": [
+            "otio"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of the file.",
+          "examples": [
+            "3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b"
+          ],
+          "x-unit": "sha256 hex"
+        }
+      },
+      "required": [
+        "file",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "StyleTarget": {
+      "additionalProperties": false,
+      "description": "One number a past edit shows, with how far a new edit may sit from it.",
+      "properties": {
+        "name": {
+          "description": "What is measured. Names in STYLE_TARGETS are checked; others are reported.",
+          "examples": [
+            "shot_length_median_s"
+          ],
+          "pattern": "^[a-z][a-z0-9_]{1,59}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "value": {
+          "description": "The target.",
+          "examples": [
+            2.4
+          ],
+          "type": "number",
+          "x-unit": "see unit"
+        },
+        "tolerance": {
+          "description": "How far a new edit may be from the target, either way, and still pass.",
+          "examples": [
+            0.8
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "see unit"
+        },
+        "unit": {
+          "description": "Unit of value and tolerance.",
+          "examples": [
+            "seconds"
+          ],
+          "type": "string",
+          "x-unit": "text"
+        },
+        "n": {
+          "default": 1,
+          "description": "How many edits the target was derived from.",
+          "examples": [
+            3
+          ],
+          "minimum": 1,
+          "type": "integer",
+          "x-unit": "count"
+        },
+        "hard": {
+          "default": false,
+          "description": "True makes the compiled check a hard check.",
+          "examples": [
+            false
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "value",
+        "tolerance",
+        "unit"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "style/1",
+      "default": "style/1",
+      "description": "Format name and major version.",
+      "examples": [
+        "style/1"
+      ],
+      "type": "string",
+      "x-unit": "enum"
+    },
+    "targets": {
+      "description": "The targets.",
+      "examples": [
+        [
+          {
+            "n": 3,
+            "name": "shot_length_median_s",
+            "tolerance": 0.8,
+            "unit": "seconds",
+            "value": 2.4
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/StyleTarget"
+      },
+      "type": "array",
+      "x-unit": "none"
+    },
+    "sources": {
+      "description": "The files the targets came from.",
+      "examples": [
+        [
+          {
+            "file": "references/episode_12.otio",
+            "kind": "otio"
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/StyleSource"
+      },
+      "type": "array",
+      "x-unit": "none"
+    }
+  },
+  "type": "object"
+}

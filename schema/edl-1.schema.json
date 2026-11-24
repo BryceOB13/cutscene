@@ -1,0 +1,3018 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/edl/1",
+  "title": "edl/1",
+  "description": "An edit decision list for cutscene. Times are seconds, positions run from 0 to 1, crops are [x, y, w, h] in source pixels in display orientation, gain is dB, colors are #RRGGBB and frame rates are rationals such as 30000/1001. The x-unit keyword gives each field's unit.",
+  "$defs": {
+    "AmbienceBed": {
+      "additionalProperties": false,
+      "description": "Room tone or atmosphere under the edit.",
+      "properties": {
+        "file": {
+          "description": "The sound file.",
+          "examples": [
+            "pack:sfx/room_tone.wav"
+          ],
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "path"
+        },
+        "in": {
+          "default": 0.0,
+          "description": "Where playback starts, in seconds into the file.",
+          "examples": [
+            0.0
+          ],
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": 0.0,
+          "description": "When it starts on the output timeline.",
+          "examples": [
+            0.0
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": "end",
+          "description": "When it stops on the output timeline.",
+          "examples": [
+            "end"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "gain_db": {
+          "default": -24.0,
+          "description": "Gain on this bed.",
+          "examples": [
+            -24.0
+          ],
+          "maximum": 24.0,
+          "minimum": -60.0,
+          "type": "number",
+          "x-unit": "dB"
+        },
+        "loop": {
+          "default": true,
+          "description": "Repeat the file when it is shorter than the span it covers.",
+          "examples": [
+            true
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "fade_in": {
+          "default": 0.25,
+          "description": "Fade-in length in seconds.",
+          "examples": [
+            0.25
+          ],
+          "maximum": 30.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "fade_out": {
+          "default": 0.25,
+          "description": "Fade-out length in seconds.",
+          "examples": [
+            0.25
+          ],
+          "maximum": 30.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Audio": {
+      "additionalProperties": false,
+      "description": "The audio buses. Everything is mixed as one continuous graph over the timeline.",
+      "properties": {
+        "voice": {
+          "$ref": "#/$defs/VoiceBus",
+          "description": "The voice bus and its chain.",
+          "examples": [
+            {
+              "denoise_db": 12,
+              "highpass_hz": 80
+            }
+          ],
+          "x-unit": "none"
+        },
+        "ambience": {
+          "description": "Room tone and atmosphere beds.",
+          "examples": [
+            [
+              {
+                "file": "pack:sfx/room_tone.wav",
+                "gain_db": -24
+              }
+            ]
+          ],
+          "items": {
+            "$ref": "#/$defs/AmbienceBed"
+          },
+          "type": "array",
+          "x-unit": "none"
+        },
+        "music": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MusicBed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The music track.",
+          "examples": [
+            {
+              "duck": {
+                "depth_db": 12,
+                "under": "voice"
+              },
+              "file": "pack:music/bed_02.wav",
+              "gain_db": -12,
+              "in": 12.0
+            }
+          ],
+          "x-unit": "none"
+        },
+        "sfx": {
+          "description": "Sound effects, each tied to a time or an event.",
+          "examples": [
+            [
+              {
+                "at": "cut:2",
+                "file": "pack:sfx/whoosh_01_air.wav",
+                "gain_db": -7
+              }
+            ]
+          ],
+          "items": {
+            "$ref": "#/$defs/SfxEvent"
+          },
+          "type": "array",
+          "x-unit": "none"
+        },
+        "master": {
+          "$ref": "#/$defs/Master",
+          "description": "Loudness target and true-peak ceiling of the final mix.",
+          "examples": [
+            {
+              "lufs": -14,
+              "true_peak_db": -1.0
+            }
+          ],
+          "x-unit": "none"
+        }
+      },
+      "type": "object"
+    },
+    "Captions": {
+      "additionalProperties": false,
+      "description": "Captions for the edit. One cue list feeds the burn-in and the SRT, so they match.",
+      "properties": {
+        "style": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The caption style: a built-in name (plain, plate) or pack:captions/<name>, a style file in the pack. Omitted: the pack's caption style, else plain.",
+          "examples": [
+            "pack:captions/plate"
+          ],
+          "x-unit": "path"
+        },
+        "burn_in": {
+          "default": true,
+          "description": "Draw the cues into the picture. False keeps them for SRT and VTT export only.",
+          "examples": [
+            true
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "cues": {
+          "description": "The cues in time order. caption:N anchors count them from 0.",
+          "examples": [
+            [
+              {
+                "from": 0.0,
+                "text": "We started this in a garage.",
+                "to": 1.9
+              }
+            ]
+          ],
+          "items": {
+            "$ref": "#/$defs/Cue"
+          },
+          "type": "array",
+          "x-unit": "none"
+        }
+      },
+      "type": "object"
+    },
+    "CardSegment": {
+      "additionalProperties": false,
+      "description": "A title card: text on a flat ground, or an HTML template from a pack.",
+      "properties": {
+        "id": {
+          "description": "Unique id of this segment. Anchors, rendition crop overrides and review notes refer to it.",
+          "examples": [
+            "v1"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this segment is in the cut. The renderer ignores it; the review page shows it.",
+          "examples": [
+            "Opens on his first word."
+          ],
+          "x-unit": "text"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The words spoken in this segment, copied from the transcript. The renderer ignores it.",
+          "examples": [
+            "We started this in a garage."
+          ],
+          "x-unit": "text"
+        },
+        "kind": {
+          "const": "card",
+          "description": "Segment kind.",
+          "examples": [
+            "card"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "duration": {
+          "description": "Time on screen in seconds.",
+          "examples": [
+            1.8
+          ],
+          "exclusiveMinimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The card's main line. Omitted with no template: a plain card in the ground color.",
+          "examples": [
+            "Founder interviews all week."
+          ],
+          "x-unit": "text"
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A smaller second line under the main line.",
+          "examples": [
+            "New episodes daily"
+          ],
+          "x-unit": "text"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An HTML template from the pack that draws the card. text and sub fill its {{text}} and {{sub}} placeholders. Needs Chrome.",
+          "examples": [
+            "pack:templates/card-9x16.html"
+          ],
+          "x-unit": "path"
+        },
+        "ink": {
+          "anyOf": [
+            {
+              "pattern": "^#[0-9A-Fa-f]{6}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Text color. Omitted: the pack's ink color, else white.",
+          "examples": [
+            "#FFFFFF"
+          ],
+          "x-unit": "hex color"
+        },
+        "ground": {
+          "anyOf": [
+            {
+              "pattern": "^#[0-9A-Fa-f]{6}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ground color. Omitted: the pack's ground color, else the timeline background.",
+          "examples": [
+            "#000000"
+          ],
+          "x-unit": "hex color"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "duration"
+      ],
+      "type": "object"
+    },
+    "ClipOverlay": {
+      "additionalProperties": false,
+      "description": "A cutaway: a video source shown over the storyline while the storyline's sound continues.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional id, so review notes can name this overlay.",
+          "examples": [
+            "logo"
+          ],
+          "x-unit": "id"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": 0.0,
+          "description": "When it appears: seconds on the output timeline, or an anchor such as cut:3 or segment:v4+0.5.",
+          "examples": [
+            "segment:v4+0.5"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": "end",
+          "description": "When it disappears: seconds on the output timeline, or an anchor. end is the end of the timeline.",
+          "examples": [
+            "end"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "x": {
+          "default": 0.0,
+          "description": "Left edge in master pixels.",
+          "examples": [
+            60
+          ],
+          "maximum": 8192.0,
+          "minimum": -8192.0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "y": {
+          "default": 0.0,
+          "description": "Top edge in master pixels.",
+          "examples": [
+            350
+          ],
+          "maximum": 8192.0,
+          "minimum": -8192.0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "w": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 8192.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Width in master pixels. Omitted: the image's own width, the master width for a clip, or the width left of the right edge for text.",
+          "examples": [
+            180
+          ],
+          "x-unit": "pixels"
+        },
+        "h": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 8192.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Height in master pixels. Omitted: follows from the width and the content's shape.",
+          "examples": [
+            64
+          ],
+          "x-unit": "pixels"
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "Opacity from 0 (invisible) to 1 (solid).",
+          "examples": [
+            1.0
+          ],
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "fraction"
+        },
+        "fade_in": {
+          "default": 0.0,
+          "description": "Fade-in length in seconds, starting at from.",
+          "examples": [
+            0.2
+          ],
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "fade_out": {
+          "default": 0.0,
+          "description": "Fade-out length in seconds, ending at to.",
+          "examples": [
+            0.2
+          ],
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this overlay is here. The renderer ignores it.",
+          "examples": [
+            "House logo, on screen throughout."
+          ],
+          "x-unit": "text"
+        },
+        "kind": {
+          "const": "clip",
+          "description": "Overlay kind.",
+          "examples": [
+            "clip"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "source": {
+          "description": "Id of a video entry in sources.",
+          "examples": [
+            "room"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "in": {
+          "default": 0.0,
+          "description": "Where the cutaway starts in its source, in seconds. It runs for the overlay's time on screen times speed.",
+          "examples": [
+            2.0
+          ],
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "speed": {
+          "default": 1.0,
+          "description": "Constant playback rate of the cutaway.",
+          "examples": [
+            1.0
+          ],
+          "maximum": 20.0,
+          "minimum": 0.05,
+          "type": "number",
+          "x-unit": "ratio"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The part of the source to show, in source pixels in display orientation. Omitted: the largest centered rectangle of the overlay's shape.",
+          "examples": [
+            [
+              0,
+              0,
+              2160,
+              3840
+            ]
+          ],
+          "x-unit": "pixels"
+        },
+        "look": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of an entry in looks.",
+          "examples": [
+            "room_warm"
+          ],
+          "x-unit": "id"
+        },
+        "audio": {
+          "default": "none",
+          "description": "Where the cutaway's own sound goes. none drops it.",
+          "enum": [
+            "none",
+            "ambience"
+          ],
+          "examples": [
+            "none"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "gain_db": {
+          "default": 0.0,
+          "description": "Gain on the cutaway's own sound when audio is ambience.",
+          "examples": [
+            -18.0
+          ],
+          "maximum": 24.0,
+          "minimum": -60.0,
+          "type": "number",
+          "x-unit": "dB"
+        }
+      },
+      "required": [
+        "kind",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ClipSegment": {
+      "additionalProperties": false,
+      "description": "A span of a video source.",
+      "properties": {
+        "id": {
+          "description": "Unique id of this segment. Anchors, rendition crop overrides and review notes refer to it.",
+          "examples": [
+            "v1"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this segment is in the cut. The renderer ignores it; the review page shows it.",
+          "examples": [
+            "Opens on his first word."
+          ],
+          "x-unit": "text"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The words spoken in this segment, copied from the transcript. The renderer ignores it.",
+          "examples": [
+            "We started this in a garage."
+          ],
+          "x-unit": "text"
+        },
+        "kind": {
+          "const": "clip",
+          "description": "Segment kind.",
+          "examples": [
+            "clip"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "source": {
+          "description": "Id of an entry in sources.",
+          "examples": [
+            "intro"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "in": {
+          "description": "Where the span starts in the source, in seconds from the source's first frame. Snapped to the nearest source frame.",
+          "examples": [
+            3.412
+          ],
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "out": {
+          "description": "Where the span ends in the source, in seconds. Exclusive, and snapped to the nearest source frame.",
+          "examples": [
+            7.98
+          ],
+          "exclusiveMinimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "maximum": 20.0,
+              "minimum": 0.05,
+              "type": "number"
+            },
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  {
+                    "maximum": 20.0,
+                    "minimum": 0.05,
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            }
+          ],
+          "default": 1.0,
+          "description": "Playback rate from 0.05 to 20: one number, or [position, speed] keyframes where position runs from 0 at in to 1 at out. 0.5 is half speed. Linear between keyframes, held outside them. Frames are repeated or dropped, never interpolated.",
+          "examples": [
+            [
+              [
+                0.0,
+                1.0
+              ],
+              [
+                0.4,
+                1.0
+              ],
+              [
+                0.6,
+                0.25
+              ],
+              [
+                1.0,
+                0.25
+              ]
+            ]
+          ],
+          "x-unit": "ratio, or [fraction, ratio] pairs"
+        },
+        "duration": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact length on the timeline in seconds. When set, the whole speed curve is scaled by one factor so the segment lasts this long, which is how a cut lands on a beat.",
+          "examples": [
+            1.111
+          ],
+          "x-unit": "seconds"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  {
+                    "maxItems": 4,
+                    "minItems": 4,
+                    "prefixItems": [
+                      {
+                        "maximum": 16384,
+                        "minimum": 0,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "maximum": 16384,
+                        "minimum": 0,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "maximum": 16384,
+                        "minimum": 2,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "maximum": 16384,
+                        "minimum": 2,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The part of the source to show: [x, y, w, h] in source pixels in display orientation, each an even whole number, or [position, [x, y, w, h]] keyframes for a crop that moves. Omitted: the largest centered rectangle of the master's shape.",
+          "examples": [
+            [
+              0,
+              0,
+              2160,
+              3840
+            ]
+          ],
+          "x-unit": "pixels"
+        },
+        "zoom": {
+          "default": 1.0,
+          "description": "Punch-in factor about the crop's center. 1.1 shows the middle 1/1.1 of the crop.",
+          "examples": [
+            1.1
+          ],
+          "maximum": 8.0,
+          "minimum": 1.0,
+          "type": "number",
+          "x-unit": "ratio"
+        },
+        "look": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of an entry in looks.",
+          "examples": [
+            "room_warm"
+          ],
+          "x-unit": "id"
+        },
+        "audio": {
+          "anyOf": [
+            {
+              "enum": [
+                "voice",
+                "ambience",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where this clip's own sound goes. Omitted: voice when speed is exactly 1, none otherwise. A clip with any other speed must not ask for voice.",
+          "examples": [
+            "voice"
+          ],
+          "x-unit": "enum"
+        },
+        "gain_db": {
+          "default": 0.0,
+          "description": "Gain on this clip's own sound, before the bus chain.",
+          "examples": [
+            -3.0
+          ],
+          "maximum": 24.0,
+          "minimum": -60.0,
+          "type": "number",
+          "x-unit": "dB"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "source",
+        "in",
+        "out"
+      ],
+      "type": "object"
+    },
+    "Cue": {
+      "additionalProperties": false,
+      "description": "One caption: its words and when they are on screen.",
+      "properties": {
+        "from": {
+          "description": "When the cue appears, in seconds on the output timeline.",
+          "examples": [
+            0.0
+          ],
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "to": {
+          "description": "When the cue disappears, in seconds on the output timeline.",
+          "examples": [
+            1.9
+          ],
+          "exclusiveMinimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "text": {
+          "description": "The words on screen. A line break may be written as \\n; otherwise lines are wrapped to the style's limit.",
+          "examples": [
+            "We started this in a garage."
+          ],
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "emphasis": {
+          "description": "Words or phrases of text to draw in the accent color. Each must occur in text. SRT export writes them as plain text.",
+          "examples": [
+            [
+              "garage"
+            ]
+          ],
+          "items": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array",
+          "x-unit": "text"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "text"
+      ],
+      "type": "object"
+    },
+    "CutTransition": {
+      "additionalProperties": false,
+      "description": "A plain cut. Cuts are the default, so this entry is only ever a note to the reader.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "const": "end",
+              "type": "string"
+            }
+          ],
+          "description": "The segment this transition leads into: it happens at that segment's start. \"end\" puts it at the end of the timeline (dip only).",
+          "examples": [
+            "v3"
+          ],
+          "x-unit": "id"
+        },
+        "kind": {
+          "const": "cut",
+          "description": "Transition kind.",
+          "examples": [
+            "cut"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        }
+      },
+      "required": [
+        "into",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "DipTransition": {
+      "additionalProperties": false,
+      "description": "A dip to a color: out to the color before the cut, up from it after. At the first segment or at end it is a fade in or a fade out.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "const": "end",
+              "type": "string"
+            }
+          ],
+          "description": "The segment this transition leads into: it happens at that segment's start. \"end\" puts it at the end of the timeline (dip only).",
+          "examples": [
+            "v3"
+          ],
+          "x-unit": "id"
+        },
+        "kind": {
+          "const": "dip",
+          "description": "Transition kind.",
+          "examples": [
+            "dip"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "duration": {
+          "description": "Total length in seconds, half before the cut and half after. At the first segment or at end the whole length is one fade.",
+          "examples": [
+            0.5
+          ],
+          "exclusiveMinimum": 0.0,
+          "maximum": 10.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "pattern": "^#[0-9A-Fa-f]{6}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The color to dip to. Omitted: the timeline background.",
+          "examples": [
+            "#000000"
+          ],
+          "x-unit": "hex color"
+        }
+      },
+      "required": [
+        "into",
+        "kind",
+        "duration"
+      ],
+      "type": "object"
+    },
+    "DissolveTransition": {
+      "additionalProperties": false,
+      "description": "A cross dissolve centered on the cut. Both sides need duration/2 of extra source.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "const": "end",
+              "type": "string"
+            }
+          ],
+          "description": "The segment this transition leads into: it happens at that segment's start. \"end\" puts it at the end of the timeline (dip only).",
+          "examples": [
+            "v3"
+          ],
+          "x-unit": "id"
+        },
+        "kind": {
+          "const": "dissolve",
+          "description": "Transition kind.",
+          "examples": [
+            "dissolve"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "duration": {
+          "description": "Total length of the dissolve in seconds, half before the cut and half after.",
+          "examples": [
+            0.4
+          ],
+          "exclusiveMinimum": 0.0,
+          "maximum": 10.0,
+          "type": "number",
+          "x-unit": "seconds"
+        }
+      },
+      "required": [
+        "into",
+        "kind",
+        "duration"
+      ],
+      "type": "object"
+    },
+    "Duck": {
+      "additionalProperties": false,
+      "description": "Lower the music while another bus is active.",
+      "properties": {
+        "under": {
+          "const": "voice",
+          "default": "voice",
+          "description": "The bus that pushes the music down.",
+          "examples": [
+            "voice"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "depth_db": {
+          "default": 12.0,
+          "description": "How far the music sits under the voice while the voice is active.",
+          "examples": [
+            12.0
+          ],
+          "maximum": 40.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "dB"
+        },
+        "attack_ms": {
+          "default": 50.0,
+          "description": "How fast the music drops when the voice starts.",
+          "examples": [
+            50.0
+          ],
+          "maximum": 2000.0,
+          "minimum": 1.0,
+          "type": "number",
+          "x-unit": "milliseconds"
+        },
+        "release_ms": {
+          "default": 400.0,
+          "description": "How fast the music returns when the voice stops.",
+          "examples": [
+            400.0
+          ],
+          "maximum": 5000.0,
+          "minimum": 10.0,
+          "type": "number",
+          "x-unit": "milliseconds"
+        }
+      },
+      "type": "object"
+    },
+    "ImageOverlay": {
+      "additionalProperties": false,
+      "description": "An image over the picture: a logo, a badge, a graphic.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional id, so review notes can name this overlay.",
+          "examples": [
+            "logo"
+          ],
+          "x-unit": "id"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": 0.0,
+          "description": "When it appears: seconds on the output timeline, or an anchor such as cut:3 or segment:v4+0.5.",
+          "examples": [
+            "segment:v4+0.5"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": "end",
+          "description": "When it disappears: seconds on the output timeline, or an anchor. end is the end of the timeline.",
+          "examples": [
+            "end"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "x": {
+          "default": 0.0,
+          "description": "Left edge in master pixels.",
+          "examples": [
+            60
+          ],
+          "maximum": 8192.0,
+          "minimum": -8192.0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "y": {
+          "default": 0.0,
+          "description": "Top edge in master pixels.",
+          "examples": [
+            350
+          ],
+          "maximum": 8192.0,
+          "minimum": -8192.0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "w": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 8192.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Width in master pixels. Omitted: the image's own width, the master width for a clip, or the width left of the right edge for text.",
+          "examples": [
+            180
+          ],
+          "x-unit": "pixels"
+        },
+        "h": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 8192.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Height in master pixels. Omitted: follows from the width and the content's shape.",
+          "examples": [
+            64
+          ],
+          "x-unit": "pixels"
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "Opacity from 0 (invisible) to 1 (solid).",
+          "examples": [
+            1.0
+          ],
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "fraction"
+        },
+        "fade_in": {
+          "default": 0.0,
+          "description": "Fade-in length in seconds, starting at from.",
+          "examples": [
+            0.2
+          ],
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "fade_out": {
+          "default": 0.0,
+          "description": "Fade-out length in seconds, ending at to.",
+          "examples": [
+            0.2
+          ],
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this overlay is here. The renderer ignores it.",
+          "examples": [
+            "House logo, on screen throughout."
+          ],
+          "x-unit": "text"
+        },
+        "kind": {
+          "const": "image",
+          "description": "Overlay kind.",
+          "examples": [
+            "image"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "image": {
+          "description": "The image file. PNG with alpha for anything that is not a rectangle.",
+          "examples": [
+            "pack:logos/bug.png"
+          ],
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "path"
+        }
+      },
+      "required": [
+        "kind",
+        "image"
+      ],
+      "type": "object"
+    },
+    "Look": {
+      "additionalProperties": false,
+      "description": "A named grade: a LUT, a filter chain, or a LUT followed by filters.",
+      "properties": {
+        "intent": {
+          "description": "One sentence on what the grade is for. Shown on the review page.",
+          "examples": [
+            "Warm room, skin true."
+          ],
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "lut": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A .cube LUT file, applied before the filters.",
+          "examples": [
+            "pack:looks/room_warm.cube"
+          ],
+          "x-unit": "path"
+        },
+        "filters": {
+          "description": "Filters applied in order after the LUT.",
+          "examples": [
+            [
+              {
+                "args": {
+                  "contrast": 1.06,
+                  "saturation": 0.92
+                },
+                "name": "eq"
+              }
+            ]
+          ],
+          "items": {
+            "$ref": "#/$defs/LookFilter"
+          },
+          "maxItems": 12,
+          "type": "array",
+          "x-unit": "none"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "LookFilter": {
+      "additionalProperties": false,
+      "description": "One ffmpeg filter of a look, from the allowlist.",
+      "properties": {
+        "name": {
+          "description": "Filter name. Only color and sharpness filters that read no files are allowed.",
+          "enum": [
+            "eq",
+            "curves",
+            "colorbalance",
+            "colortemperature",
+            "hue",
+            "vibrance",
+            "unsharp",
+            "vignette",
+            "noise",
+            "gblur"
+          ],
+          "examples": [
+            "eq"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "args": {
+          "description": "Filter options by name. Values are numbers, or short strings of letters, digits, spaces and . + - * / ( ).",
+          "examples": [
+            {
+              "contrast": 1.06,
+              "saturation": 0.92
+            }
+          ],
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,31}$": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "pattern": "^[A-Za-z0-9_.+\\-*/() ]{1,200}$",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "type": "object",
+          "x-unit": "none",
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Master": {
+      "additionalProperties": false,
+      "description": "Loudness of the final mix.",
+      "properties": {
+        "lufs": {
+          "default": -14.0,
+          "description": "Integrated loudness target.",
+          "examples": [
+            -14.0
+          ],
+          "maximum": -5.0,
+          "minimum": -40.0,
+          "type": "number",
+          "x-unit": "LUFS"
+        },
+        "true_peak_db": {
+          "default": -1.0,
+          "description": "True-peak ceiling.",
+          "examples": [
+            -1.0
+          ],
+          "maximum": 0.0,
+          "minimum": -20.0,
+          "type": "number",
+          "x-unit": "dBTP"
+        }
+      },
+      "type": "object"
+    },
+    "MusicBed": {
+      "additionalProperties": false,
+      "description": "The music track. beat:N anchors count this track's beats on the output timeline.",
+      "properties": {
+        "file": {
+          "description": "The music file.",
+          "examples": [
+            "pack:music/bed_02.wav"
+          ],
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "path"
+        },
+        "in": {
+          "default": 0.0,
+          "description": "Where playback starts, in seconds into the track.",
+          "examples": [
+            12.0
+          ],
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": 0.0,
+          "description": "When the music starts on the output timeline. Beat anchors are not allowed here.",
+          "examples": [
+            0.0
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": "end",
+          "description": "When the music stops on the output timeline.",
+          "examples": [
+            "end"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "gain_db": {
+          "default": 0.0,
+          "description": "Gain on the track before ducking.",
+          "examples": [
+            -12.0
+          ],
+          "maximum": 24.0,
+          "minimum": -60.0,
+          "type": "number",
+          "x-unit": "dB"
+        },
+        "duck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ducking under the voice. Omitted: the music plays at one level.",
+          "examples": [
+            {
+              "depth_db": 12,
+              "under": "voice"
+            }
+          ],
+          "x-unit": "none"
+        },
+        "fade_in": {
+          "default": 0.0,
+          "description": "Fade-in length in seconds.",
+          "examples": [
+            0.0
+          ],
+          "maximum": 30.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "fade_out": {
+          "default": 0.1,
+          "description": "Fade-out length in seconds.",
+          "examples": [
+            0.5
+          ],
+          "maximum": 30.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "loop": {
+          "default": false,
+          "description": "Repeat the track when it is shorter than the span it covers.",
+          "examples": [
+            false
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this track and this in point. The renderer ignores it.",
+          "examples": [
+            "Starts on the downbeat before the first cut."
+          ],
+          "x-unit": "text"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Rendition": {
+      "additionalProperties": false,
+      "description": "One output size made from the same edit.",
+      "properties": {
+        "id": {
+          "description": "Name of this output, used in file names and in receipts.",
+          "examples": [
+            "4x5"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_]{0,31}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "width": {
+          "description": "Output width in pixels. Even.",
+          "examples": [
+            1080
+          ],
+          "maximum": 8192,
+          "minimum": 16,
+          "multipleOf": 2,
+          "type": "integer",
+          "x-unit": "pixels"
+        },
+        "height": {
+          "description": "Output height in pixels. Even.",
+          "examples": [
+            1350
+          ],
+          "maximum": 8192,
+          "minimum": 16,
+          "multipleOf": 2,
+          "type": "integer",
+          "x-unit": "pixels"
+        },
+        "reframe": {
+          "default": "keep_crop_center",
+          "description": "How the picture is fitted when this shape differs from the master. keep_crop_center: each segment's crop keeps its center and is widened or tightened in the source to this shape, so the rendition shows more of the source where there is room. crop_master: a centered window of the master picture. Graphics always use the centered window of the master canvas.",
+          "enum": [
+            "keep_crop_center",
+            "crop_master"
+          ],
+          "examples": [
+            "keep_crop_center"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "crops": {
+          "description": "Crop overrides for this rendition, by segment id. Each replaces what the reframe rule would compute for that segment. Even whole numbers.",
+          "examples": [
+            {
+              "v3": [
+                420,
+                0,
+                864,
+                1080
+              ]
+            }
+          ],
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+              "anyOf": [
+                {
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "prefixItems": [
+                    {
+                      "maximum": 16384,
+                      "minimum": 0,
+                      "multipleOf": 2,
+                      "type": "integer"
+                    },
+                    {
+                      "maximum": 16384,
+                      "minimum": 0,
+                      "multipleOf": 2,
+                      "type": "integer"
+                    },
+                    {
+                      "maximum": 16384,
+                      "minimum": 2,
+                      "multipleOf": 2,
+                      "type": "integer"
+                    },
+                    {
+                      "maximum": 16384,
+                      "minimum": 2,
+                      "multipleOf": 2,
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "type": "number"
+                      },
+                      {
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "prefixItems": [
+                          {
+                            "maximum": 16384,
+                            "minimum": 0,
+                            "multipleOf": 2,
+                            "type": "integer"
+                          },
+                          {
+                            "maximum": 16384,
+                            "minimum": 0,
+                            "multipleOf": 2,
+                            "type": "integer"
+                          },
+                          {
+                            "maximum": 16384,
+                            "minimum": 2,
+                            "multipleOf": 2,
+                            "type": "integer"
+                          },
+                          {
+                            "maximum": 16384,
+                            "minimum": 2,
+                            "multipleOf": 2,
+                            "type": "integer"
+                          }
+                        ],
+                        "type": "array"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          "type": "object",
+          "x-unit": "pixels",
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "SfxEvent": {
+      "additionalProperties": false,
+      "description": "One sound effect, placed so its hit point lands on an event.",
+      "properties": {
+        "file": {
+          "description": "The sound file.",
+          "examples": [
+            "pack:sfx/whoosh_01_air.wav"
+          ],
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "path"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "description": "When the sound's hit point lands: seconds on the output timeline, or an anchor such as cut:2, beat:8 or caption:3.",
+          "examples": [
+            "cut:2"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "gain_db": {
+          "anyOf": [
+            {
+              "maximum": 24.0,
+              "minimum": -60.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Gain on this sound. Omitted: the pack manifest's starting gain for the file, else -6.",
+          "examples": [
+            -7.0
+          ],
+          "x-unit": "dB"
+        },
+        "hit_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The hit point inside the file, in seconds from its start. Omitted: the pack manifest's value for the file, else 0.",
+          "examples": [
+            0.18
+          ],
+          "x-unit": "seconds"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this sound is here. The renderer ignores it.",
+          "examples": [
+            "Marks the cut to the room."
+          ],
+          "x-unit": "text"
+        }
+      },
+      "required": [
+        "file",
+        "at"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "One footage file, named so segments can refer to it by id.",
+      "properties": {
+        "path": {
+          "description": "Path of the file, relative to the project folder or absolute. Must be inside an allowed root.",
+          "examples": [
+            "footage/interview_01.mov"
+          ],
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "path"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The file's sha256 as probe reported it. When present the renderer refuses a file whose hash differs.",
+          "examples": [
+            "9f2c0e7b6a1d4c3e8f5a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e"
+          ],
+          "x-unit": "sha256 hex"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "SpinTransition": {
+      "additionalProperties": false,
+      "description": "A spin: both sides rotate and push in around the cut, with blur over those frames.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "const": "end",
+              "type": "string"
+            }
+          ],
+          "description": "The segment this transition leads into: it happens at that segment's start. \"end\" puts it at the end of the timeline (dip only).",
+          "examples": [
+            "v3"
+          ],
+          "x-unit": "id"
+        },
+        "kind": {
+          "const": "spin",
+          "description": "Transition kind.",
+          "examples": [
+            "spin"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "duration": {
+          "default": 0.4,
+          "description": "Total length in seconds, half before the cut and half after.",
+          "examples": [
+            0.4
+          ],
+          "exclusiveMinimum": 0.0,
+          "maximum": 2.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "degrees": {
+          "default": 40.0,
+          "description": "Peak rotation at the cut.",
+          "examples": [
+            40.0
+          ],
+          "maximum": 180.0,
+          "minimum": 1.0,
+          "type": "number",
+          "x-unit": "degrees"
+        }
+      },
+      "required": [
+        "into",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "StillSegment": {
+      "additionalProperties": false,
+      "description": "A photo held on screen, with an optional pan.",
+      "properties": {
+        "id": {
+          "description": "Unique id of this segment. Anchors, rendition crop overrides and review notes refer to it.",
+          "examples": [
+            "v1"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this segment is in the cut. The renderer ignores it; the review page shows it.",
+          "examples": [
+            "Opens on his first word."
+          ],
+          "x-unit": "text"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The words spoken in this segment, copied from the transcript. The renderer ignores it.",
+          "examples": [
+            "We started this in a garage."
+          ],
+          "x-unit": "text"
+        },
+        "kind": {
+          "const": "still",
+          "description": "Segment kind.",
+          "examples": [
+            "still"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "source": {
+          "description": "Id of an image entry in sources.",
+          "examples": [
+            "photo_03"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "duration": {
+          "description": "Time on screen in seconds.",
+          "examples": [
+            1.5
+          ],
+          "exclusiveMinimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  {
+                    "maxItems": 4,
+                    "minItems": 4,
+                    "prefixItems": [
+                      {
+                        "maximum": 16384,
+                        "minimum": 0,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "maximum": 16384,
+                        "minimum": 0,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "maximum": 16384,
+                        "minimum": 2,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "maximum": 16384,
+                        "minimum": 2,
+                        "multipleOf": 2,
+                        "type": "integer"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The part of the photo to show, as on a clip. Keyframe positions run from 0 to 1 over the time on screen, which makes a pan.",
+          "examples": [
+            [
+              [
+                0.0,
+                [
+                  0,
+                  0,
+                  1080,
+                  1920
+                ]
+              ],
+              [
+                1.0,
+                [
+                  200,
+                  0,
+                  1080,
+                  1920
+                ]
+              ]
+            ]
+          ],
+          "x-unit": "pixels"
+        },
+        "zoom": {
+          "default": 1.0,
+          "description": "Punch-in factor about the crop's center.",
+          "examples": [
+            1.0
+          ],
+          "maximum": 8.0,
+          "minimum": 1.0,
+          "type": "number",
+          "x-unit": "ratio"
+        },
+        "look": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of an entry in looks.",
+          "examples": [
+            "room_warm"
+          ],
+          "x-unit": "id"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "source",
+        "duration"
+      ],
+      "type": "object"
+    },
+    "TextOverlay": {
+      "additionalProperties": false,
+      "description": "Text that cutscene draws: a name, a lower third, a label.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional id, so review notes can name this overlay.",
+          "examples": [
+            "logo"
+          ],
+          "x-unit": "id"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": 0.0,
+          "description": "When it appears: seconds on the output timeline, or an anchor such as cut:3 or segment:v4+0.5.",
+          "examples": [
+            "segment:v4+0.5"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": "end",
+          "description": "When it disappears: seconds on the output timeline, or an anchor. end is the end of the timeline.",
+          "examples": [
+            "end"
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "x": {
+          "default": 0.0,
+          "description": "Left edge in master pixels.",
+          "examples": [
+            60
+          ],
+          "maximum": 8192.0,
+          "minimum": -8192.0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "y": {
+          "default": 0.0,
+          "description": "Top edge in master pixels.",
+          "examples": [
+            350
+          ],
+          "maximum": 8192.0,
+          "minimum": -8192.0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "w": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 8192.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Width in master pixels. Omitted: the image's own width, the master width for a clip, or the width left of the right edge for text.",
+          "examples": [
+            180
+          ],
+          "x-unit": "pixels"
+        },
+        "h": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 8192.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Height in master pixels. Omitted: follows from the width and the content's shape.",
+          "examples": [
+            64
+          ],
+          "x-unit": "pixels"
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "Opacity from 0 (invisible) to 1 (solid).",
+          "examples": [
+            1.0
+          ],
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "fraction"
+        },
+        "fade_in": {
+          "default": 0.0,
+          "description": "Fade-in length in seconds, starting at from.",
+          "examples": [
+            0.2
+          ],
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "fade_out": {
+          "default": 0.0,
+          "description": "Fade-out length in seconds, ending at to.",
+          "examples": [
+            0.2
+          ],
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this overlay is here. The renderer ignores it.",
+          "examples": [
+            "House logo, on screen throughout."
+          ],
+          "x-unit": "text"
+        },
+        "kind": {
+          "const": "text",
+          "description": "Overlay kind.",
+          "examples": [
+            "text"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "text": {
+          "description": "The words to draw. A line break may be written as \\n.",
+          "examples": [
+            "Dana Okafor, founder"
+          ],
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "style": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A text style: a built-in name (plain, plate) or pack:captions/<name>, a style file in the pack. Omitted: the pack's caption style, else plain. The style sets font, size and color.",
+          "examples": [
+            "pack:captions/lower_third"
+          ],
+          "x-unit": "path"
+        },
+        "align": {
+          "default": "left",
+          "description": "How lines sit inside the box that x and w define.",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "examples": [
+            "left"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Timeline": {
+      "additionalProperties": false,
+      "description": "The master canvas and frame rate. Every time in the file is laid on this frame grid.",
+      "properties": {
+        "fps": {
+          "description": "Frame rate as a rational, numerator/denominator. NTSC rates stay exact: 30000/1001, 24000/1001.",
+          "examples": [
+            "30/1"
+          ],
+          "pattern": "^[1-9][0-9]{0,8}/[1-9][0-9]{0,8}$",
+          "type": "string",
+          "x-unit": "frames per second"
+        },
+        "width": {
+          "description": "Master width in pixels. Even, from 16 to 8192.",
+          "examples": [
+            1080
+          ],
+          "maximum": 8192,
+          "minimum": 16,
+          "multipleOf": 2,
+          "type": "integer",
+          "x-unit": "pixels"
+        },
+        "height": {
+          "description": "Master height in pixels. Even, from 16 to 8192.",
+          "examples": [
+            1920
+          ],
+          "maximum": 8192,
+          "minimum": 16,
+          "multipleOf": 2,
+          "type": "integer",
+          "x-unit": "pixels"
+        },
+        "background": {
+          "default": "#000000",
+          "description": "Color behind the picture: the ground of a plain card and the color a dip fades to by default.",
+          "examples": [
+            "#000000"
+          ],
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "type": "string",
+          "x-unit": "hex color"
+        }
+      },
+      "required": [
+        "fps",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "VoiceBus": {
+      "additionalProperties": false,
+      "description": "The voice bus. By default it carries the sound of the clips in the storyline.",
+      "properties": {
+        "file": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A voice recording to use in place of the clips' own sound, such as a voiceover.",
+          "examples": [
+            "footage/voiceover.wav"
+          ],
+          "x-unit": "path"
+        },
+        "in": {
+          "default": 0.0,
+          "description": "Where playback of file starts, in seconds into the file.",
+          "examples": [
+            0.0
+          ],
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "seconds"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?:(?:cut|beat|caption):(?:0|[1-9][0-9]{0,5})|segment:[A-Za-z][A-Za-z0-9_]{0,63}|start|end)(?:[+-][0-9]{1,5}(?:\\.[0-9]{1,6})?)?$",
+              "type": "string"
+            }
+          ],
+          "default": 0.0,
+          "description": "When file starts on the output timeline.",
+          "examples": [
+            0.0
+          ],
+          "x-unit": "seconds or anchor"
+        },
+        "gain_db": {
+          "default": 0.0,
+          "description": "Gain on the whole bus, after its chain.",
+          "examples": [
+            0.0
+          ],
+          "maximum": 24.0,
+          "minimum": -60.0,
+          "type": "number",
+          "x-unit": "dB"
+        },
+        "declip": {
+          "default": true,
+          "description": "Repair overloaded samples first, before any other processing.",
+          "examples": [
+            true
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "highpass_hz": {
+          "default": 80.0,
+          "description": "High-pass corner frequency. 0 turns the filter off.",
+          "examples": [
+            80.0
+          ],
+          "maximum": 400.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "Hz"
+        },
+        "denoise_db": {
+          "default": 12.0,
+          "description": "Noise reduction amount. 0 turns it off.",
+          "examples": [
+            12.0
+          ],
+          "maximum": 40.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "dB"
+        },
+        "compress": {
+          "default": true,
+          "description": "Apply the voice compressor.",
+          "examples": [
+            true
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "match_levels": {
+          "default": true,
+          "description": "Bring every clip's speech to one loudness before the bus chain, so speakers match.",
+          "examples": [
+            true
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "crossfade_ms": {
+          "default": 20.0,
+          "description": "Length of the crossfade at every cut, from 10 to 30.",
+          "examples": [
+            20.0
+          ],
+          "maximum": 30.0,
+          "minimum": 10.0,
+          "type": "number",
+          "x-unit": "milliseconds"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "edl/1",
+      "description": "Format name and major version.",
+      "examples": [
+        "edl/1"
+      ],
+      "type": "string",
+      "x-unit": "enum"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A name for this edit. Used on the review page.",
+      "examples": [
+        "Day 1 recap"
+      ],
+      "x-unit": "text"
+    },
+    "notes": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Free text for people reading the file. The renderer ignores it.",
+      "examples": [
+        "Cut for the synthetic set, small profile."
+      ],
+      "x-unit": "text"
+    },
+    "pack": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Name of the context pack that pack: paths resolve inside. Required when any pack: path is used.",
+      "examples": [
+        "example-studio"
+      ],
+      "x-unit": "id"
+    },
+    "timeline": {
+      "$ref": "#/$defs/Timeline",
+      "description": "Frame rate, master size and background.",
+      "examples": [
+        {
+          "fps": "30/1",
+          "height": 1920,
+          "width": 1080
+        }
+      ],
+      "x-unit": "none"
+    },
+    "renditions": {
+      "description": "Output sizes. Omitted or empty: one output named master at the timeline's size.",
+      "examples": [
+        [
+          {
+            "height": 1920,
+            "id": "9x16",
+            "width": 1080
+          },
+          {
+            "height": 1350,
+            "id": "4x5",
+            "width": 1080
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/Rendition"
+      },
+      "type": "array",
+      "x-unit": "none"
+    },
+    "sources": {
+      "description": "Footage files by id.",
+      "examples": [
+        {
+          "intro": {
+            "path": "footage/interview_01.mov"
+          }
+        }
+      ],
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "type": "object",
+      "x-unit": "none",
+      "additionalProperties": false
+    },
+    "looks": {
+      "description": "Named grades by id.",
+      "examples": [
+        {
+          "room_warm": {
+            "intent": "Warm room, skin true.",
+            "lut": "pack:looks/room_warm.cube"
+          }
+        }
+      ],
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Look"
+        }
+      },
+      "type": "object",
+      "x-unit": "none",
+      "additionalProperties": false
+    },
+    "video": {
+      "description": "The storyline: segments played in order.",
+      "examples": [
+        [
+          {
+            "id": "v1",
+            "in": 3.412,
+            "kind": "clip",
+            "out": 7.98,
+            "source": "intro"
+          }
+        ]
+      ],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "card": "#/$defs/CardSegment",
+            "clip": "#/$defs/ClipSegment",
+            "still": "#/$defs/StillSegment"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ClipSegment"
+          },
+          {
+            "$ref": "#/$defs/StillSegment"
+          },
+          {
+            "$ref": "#/$defs/CardSegment"
+          }
+        ]
+      },
+      "minItems": 1,
+      "type": "array",
+      "x-unit": "none"
+    },
+    "transitions": {
+      "description": "Transitions at cuts. A cut with no entry here is a plain cut.",
+      "examples": [
+        [
+          {
+            "duration": 0.4,
+            "into": "v3",
+            "kind": "dissolve"
+          }
+        ]
+      ],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "cut": "#/$defs/CutTransition",
+            "dip": "#/$defs/DipTransition",
+            "dissolve": "#/$defs/DissolveTransition",
+            "spin": "#/$defs/SpinTransition"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/CutTransition"
+          },
+          {
+            "$ref": "#/$defs/DissolveTransition"
+          },
+          {
+            "$ref": "#/$defs/DipTransition"
+          },
+          {
+            "$ref": "#/$defs/SpinTransition"
+          }
+        ]
+      },
+      "type": "array",
+      "x-unit": "none"
+    },
+    "overlays": {
+      "description": "Images, cutaways and text over the storyline, drawn in order with later entries on top. Captions are drawn above all of them.",
+      "examples": [
+        [
+          {
+            "from": 0,
+            "image": "pack:logos/bug.png",
+            "kind": "image",
+            "to": "end",
+            "w": 180,
+            "x": 60,
+            "y": 350
+          }
+        ]
+      ],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "clip": "#/$defs/ClipOverlay",
+            "image": "#/$defs/ImageOverlay",
+            "text": "#/$defs/TextOverlay"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ImageOverlay"
+          },
+          {
+            "$ref": "#/$defs/ClipOverlay"
+          },
+          {
+            "$ref": "#/$defs/TextOverlay"
+          }
+        ]
+      },
+      "type": "array",
+      "x-unit": "none"
+    },
+    "captions": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Captions"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Caption style and cues.",
+      "examples": [
+        {
+          "cues": [
+            {
+              "from": 0.0,
+              "text": "We started this in a garage.",
+              "to": 1.9
+            }
+          ],
+          "style": "pack:captions/plate"
+        }
+      ],
+      "x-unit": "none"
+    },
+    "audio": {
+      "$ref": "#/$defs/Audio",
+      "description": "Voice, ambience, music, sound effects and the master loudness.",
+      "examples": [
+        {
+          "master": {
+            "lufs": -14,
+            "true_peak_db": -1.0
+          }
+        }
+      ],
+      "x-unit": "none"
+    }
+  },
+  "required": [
+    "schema",
+    "timeline",
+    "video"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,688 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/pack/1",
+  "title": "pack/1",
+  "description": "A context pack's pack.toml, as JSON: brand, caption, audio, edit and copy rules. Pixel values are measured on the pack's canvas.",
+  "$defs": {
+    "PackAudio": {
+      "additionalProperties": false,
+      "description": "Loudness and mix rules.",
+      "properties": {
+        "lufs": {
+          "default": -14.0,
+          "description": "Integrated loudness target.",
+          "examples": [
+            -14.0
+          ],
+          "maximum": -5,
+          "minimum": -40,
+          "type": "number",
+          "x-unit": "LUFS"
+        },
+        "true_peak_db": {
+          "default": -1.0,
+          "description": "True-peak ceiling.",
+          "examples": [
+            -1.0
+          ],
+          "maximum": 0,
+          "minimum": -20,
+          "type": "number",
+          "x-unit": "dBTP"
+        },
+        "music_under_voice_db": {
+          "default": 12.0,
+          "description": "How far the music sits under the voice during speech.",
+          "examples": [
+            12
+          ],
+          "maximum": 40,
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "dB"
+        },
+        "voice_highpass_hz": {
+          "default": 80.0,
+          "description": "High-pass corner on the voice.",
+          "examples": [
+            80
+          ],
+          "maximum": 400,
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "Hz"
+        }
+      },
+      "type": "object"
+    },
+    "PackBrand": {
+      "additionalProperties": false,
+      "description": "Colors, fonts, the logo and the safe area.",
+      "properties": {
+        "colors": {
+          "additionalProperties": {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          },
+          "description": "Named colors. accent, ink and ground are the names the caption and card code look for.",
+          "examples": [
+            {
+              "accent": "#F2C14E",
+              "ground": "#000000",
+              "ink": "#FFFFFF"
+            }
+          ],
+          "type": "object",
+          "x-unit": "hex color"
+        },
+        "fonts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Named font files, relative to the pack folder. caption and card are the names the text code looks for.",
+          "examples": [
+            {
+              "caption": "fonts/Inter-SemiBold.ttf"
+            }
+          ],
+          "type": "object",
+          "x-unit": "path"
+        },
+        "logo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackLogo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The logo bug.",
+          "examples": [
+            {
+              "file": "logos/bug.png",
+              "w": 180,
+              "x": 60,
+              "y": 350
+            }
+          ],
+          "x-unit": "none"
+        },
+        "safe_area": {
+          "$ref": "#/$defs/PackSafeArea",
+          "description": "Where text may sit.",
+          "examples": [
+            {
+              "bottom": 1500,
+              "top": 220
+            }
+          ],
+          "x-unit": "none"
+        }
+      },
+      "type": "object"
+    },
+    "PackCanvas": {
+      "additionalProperties": false,
+      "description": "The frame the pack's pixel values are measured on.",
+      "properties": {
+        "width": {
+          "default": 1080,
+          "description": "Canvas width.",
+          "examples": [
+            1080
+          ],
+          "minimum": 16,
+          "type": "integer",
+          "x-unit": "pixels"
+        },
+        "height": {
+          "default": 1920,
+          "description": "Canvas height.",
+          "examples": [
+            1920
+          ],
+          "minimum": 16,
+          "type": "integer",
+          "x-unit": "pixels"
+        }
+      },
+      "type": "object"
+    },
+    "PackCaptions": {
+      "additionalProperties": false,
+      "description": "The caption style. Also the default style of text overlays.",
+      "properties": {
+        "font": {
+          "default": "caption",
+          "description": "A name from brand.fonts, or a font file relative to the pack folder.",
+          "examples": [
+            "caption"
+          ],
+          "type": "string",
+          "x-unit": "path"
+        },
+        "size_px": {
+          "default": 46.0,
+          "description": "Text size on the canvas.",
+          "examples": [
+            46
+          ],
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "center_y": {
+          "default": 1350.0,
+          "description": "Vertical center of the caption block on the canvas.",
+          "examples": [
+            1350
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "max_chars_per_line": {
+          "default": 30,
+          "description": "Longest line allowed.",
+          "examples": [
+            30
+          ],
+          "minimum": 4,
+          "type": "integer",
+          "x-unit": "characters"
+        },
+        "max_lines": {
+          "default": 2,
+          "description": "Most lines one cue may take.",
+          "examples": [
+            2
+          ],
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "x-unit": "lines"
+        },
+        "case": {
+          "default": "sentence",
+          "description": "How cue text is cased when drawn.",
+          "enum": [
+            "sentence",
+            "upper",
+            "lower",
+            "as_written"
+          ],
+          "examples": [
+            "sentence"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "ink": {
+          "default": "ink",
+          "description": "Text color: a brand color name or a hex color.",
+          "examples": [
+            "ink"
+          ],
+          "type": "string",
+          "x-unit": "hex color or brand color name"
+        },
+        "outline_px": {
+          "default": 0.0,
+          "description": "Width of an outline in the ground color. 0: none.",
+          "examples": [
+            0
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "plate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackPlate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A filled box behind the text. Omitted: no box.",
+          "examples": [
+            {
+              "color": "ground",
+              "opacity": 0.6
+            }
+          ],
+          "x-unit": "none"
+        },
+        "emphasis": {
+          "$ref": "#/$defs/PackEmphasis",
+          "description": "How emphasized words are drawn.",
+          "examples": [
+            {
+              "color": "accent",
+              "max_per_cue": 1
+            }
+          ],
+          "x-unit": "none"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An HTML file, relative to the pack folder, that draws the text in place of the built-in renderer. Its {{text}} placeholder receives the words. Needs Chrome.",
+          "examples": [
+            "templates/caption-plate.html"
+          ],
+          "x-unit": "path"
+        }
+      },
+      "type": "object"
+    },
+    "PackCopy": {
+      "additionalProperties": false,
+      "description": "Wording rules. The longer voice rules live in rules.md.",
+      "properties": {
+        "banned_words": {
+          "description": "Words that may not appear in cards, overlays or captions.",
+          "examples": [
+            [
+              "synergy"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-unit": "text"
+        },
+        "spelling": {
+          "description": "Names and brand words in their correct spelling. Transcripts map what was heard onto these for display.",
+          "examples": [
+            [
+              "Okafor",
+              "cutscene"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-unit": "text"
+        }
+      },
+      "type": "object"
+    },
+    "PackEdit": {
+      "additionalProperties": false,
+      "description": "Editing rules.",
+      "properties": {
+        "open_on_first_word": {
+          "default": false,
+          "description": "A talking cut starts on the speaker's first word, with no silent look before it.",
+          "examples": [
+            true
+          ],
+          "type": "boolean",
+          "x-unit": "boolean"
+        },
+        "jump_cut_punch_in": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The zoom range a jump cut on one source should use, as [least, most].",
+          "examples": [
+            [
+              1.08,
+              1.12
+            ]
+          ],
+          "x-unit": "ratio"
+        }
+      },
+      "type": "object"
+    },
+    "PackEmphasis": {
+      "additionalProperties": false,
+      "description": "How emphasized caption words are drawn.",
+      "properties": {
+        "color": {
+          "default": "accent",
+          "description": "A brand color name or a hex color.",
+          "examples": [
+            "accent"
+          ],
+          "type": "string",
+          "x-unit": "hex color or brand color name"
+        },
+        "max_per_cue": {
+          "default": 1,
+          "description": "Most emphasized words or phrases one cue may carry.",
+          "examples": [
+            1
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "count"
+        }
+      },
+      "type": "object"
+    },
+    "PackLogo": {
+      "additionalProperties": false,
+      "description": "The logo bug and where it sits.",
+      "properties": {
+        "file": {
+          "description": "The logo image, relative to the pack folder.",
+          "examples": [
+            "logos/bug.png"
+          ],
+          "type": "string",
+          "x-unit": "path"
+        },
+        "x": {
+          "description": "Left edge on the canvas.",
+          "examples": [
+            60
+          ],
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "y": {
+          "description": "Top edge on the canvas.",
+          "examples": [
+            350
+          ],
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "w": {
+          "description": "Width on the canvas. Height follows the image's shape.",
+          "examples": [
+            180
+          ],
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "on_screen": {
+          "default": "always",
+          "description": "always: the logo must be on screen for the whole edit, and the logo check enforces it.",
+          "enum": [
+            "always",
+            "never"
+          ],
+          "examples": [
+            "always"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        }
+      },
+      "required": [
+        "file",
+        "x",
+        "y",
+        "w"
+      ],
+      "type": "object"
+    },
+    "PackPlate": {
+      "additionalProperties": false,
+      "description": "A filled box behind caption text.",
+      "properties": {
+        "color": {
+          "default": "ground",
+          "description": "A brand color name or a hex color.",
+          "examples": [
+            "ground"
+          ],
+          "type": "string",
+          "x-unit": "hex color or brand color name"
+        },
+        "opacity": {
+          "default": 0.6,
+          "description": "Opacity of the box.",
+          "examples": [
+            0.6
+          ],
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "x-unit": "fraction"
+        },
+        "pad_x": {
+          "default": 24.0,
+          "description": "Space left and right of the text.",
+          "examples": [
+            24
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "pad_y": {
+          "default": 14.0,
+          "description": "Space above and below the text.",
+          "examples": [
+            14
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "radius": {
+          "default": 12.0,
+          "description": "Corner radius.",
+          "examples": [
+            12
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        }
+      },
+      "type": "object"
+    },
+    "PackSafeArea": {
+      "additionalProperties": false,
+      "description": "The part of the canvas that platform controls do not cover. Captions and text stay inside it.",
+      "properties": {
+        "top": {
+          "default": 0.0,
+          "description": "Top edge of the safe area on the canvas.",
+          "examples": [
+            220
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "bottom": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Bottom edge of the safe area. Omitted: the canvas bottom.",
+          "examples": [
+            1500
+          ],
+          "x-unit": "pixels"
+        },
+        "left": {
+          "default": 0.0,
+          "description": "Left edge of the safe area.",
+          "examples": [
+            60
+          ],
+          "minimum": 0,
+          "type": "number",
+          "x-unit": "pixels"
+        },
+        "right": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Right edge of the safe area. Omitted: the canvas right edge.",
+          "examples": [
+            1020
+          ],
+          "x-unit": "pixels"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "pack/1",
+      "description": "Format name and major version.",
+      "examples": [
+        "pack/1"
+      ],
+      "type": "string",
+      "x-unit": "enum"
+    },
+    "name": {
+      "description": "The pack's name, which is its folder's name.",
+      "examples": [
+        "example-studio"
+      ],
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "type": "string",
+      "x-unit": "id"
+    },
+    "version": {
+      "description": "The pack's version. A date works.",
+      "examples": [
+        "2026.11.23"
+      ],
+      "maxLength": 40,
+      "minLength": 1,
+      "type": "string",
+      "x-unit": "text"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "maxLength": 400,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "One or two sentences on whose style this is.",
+      "examples": [
+        "House style of a synthetic studio, for the demo and the tests."
+      ],
+      "x-unit": "text"
+    },
+    "canvas": {
+      "$ref": "#/$defs/PackCanvas",
+      "examples": [
+        {
+          "height": 1920,
+          "width": 1080
+        }
+      ],
+      "x-unit": "none"
+    },
+    "brand": {
+      "$ref": "#/$defs/PackBrand",
+      "description": "Colors, fonts, logo and safe area.",
+      "examples": [
+        {
+          "colors": {
+            "accent": "#F2C14E"
+          }
+        }
+      ],
+      "x-unit": "none"
+    },
+    "captions": {
+      "$ref": "#/$defs/PackCaptions",
+      "description": "The caption style.",
+      "examples": [
+        {
+          "center_y": 1350,
+          "size_px": 46
+        }
+      ],
+      "x-unit": "none"
+    },
+    "audio": {
+      "$ref": "#/$defs/PackAudio",
+      "examples": [
+        {
+          "lufs": -14.0
+        }
+      ],
+      "x-unit": "none"
+    },
+    "edit": {
+      "$ref": "#/$defs/PackEdit",
+      "examples": [
+        {
+          "open_on_first_word": true
+        }
+      ],
+      "x-unit": "none"
+    },
+    "copy": {
+      "$ref": "#/$defs/PackCopy",
+      "description": "Wording rules.",
+      "examples": [
+        {
+          "banned_words": []
+        }
+      ],
+      "x-unit": "none"
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "version"
+  ],
+  "type": "object"
+}

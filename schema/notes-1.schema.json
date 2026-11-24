@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/notes/1",
+  "title": "notes/1",
+  "description": "Review notes on a cut: each names a segment or a time range, a fix type and the reviewer's words. Answers are added when the cut is revised.",
+  "$defs": {
+    "Note": {
+      "additionalProperties": false,
+      "description": "One thing the reviewer wants changed.",
+      "properties": {
+        "id": {
+          "description": "Unique id of the note. Answers refer to it.",
+          "examples": [
+            "n1"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "segment": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The storyline segment the note is about. Give this, a time range, or both.",
+          "examples": [
+            "v1"
+          ],
+          "x-unit": "id"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Start of the stretch of the base cut the note is about, on its output timeline.",
+          "examples": [
+            0.0
+          ],
+          "x-unit": "seconds"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "End of that stretch.",
+          "examples": [
+            1.7
+          ],
+          "x-unit": "seconds"
+        },
+        "rendition": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_]{0,31}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The rendition the note is about, when it applies to one only.",
+          "examples": [
+            "4x5"
+          ],
+          "x-unit": "id"
+        },
+        "fix": {
+          "description": "The kind of change asked for. It decides what the revision check looks for.",
+          "enum": [
+            "trim_start",
+            "trim_end",
+            "extend_start",
+            "extend_end",
+            "remove",
+            "replace",
+            "reorder",
+            "add",
+            "reframe",
+            "regrade",
+            "retime",
+            "caption_text",
+            "caption_timing",
+            "audio_level",
+            "music",
+            "sfx",
+            "overlay",
+            "other"
+          ],
+          "examples": [
+            "trim_start"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "text": {
+          "description": "The note in the reviewer's words.",
+          "examples": [
+            "Open on the first word. Cut the 1.7 s look before he speaks."
+          ],
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "severity": {
+          "default": "must",
+          "description": "must: the cut cannot ship without it. should: expected. nit: optional.",
+          "enum": [
+            "must",
+            "should",
+            "nit"
+          ],
+          "examples": [
+            "must"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        }
+      },
+      "required": [
+        "id",
+        "fix",
+        "text"
+      ],
+      "type": "object"
+    },
+    "NoteAnswer": {
+      "additionalProperties": false,
+      "description": "What the editor did about one note.",
+      "properties": {
+        "note": {
+          "description": "The id of the note answered.",
+          "examples": [
+            "n1"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "status": {
+          "description": "done: changed as asked. partly: changed, with a limit explained in text. declined: not changed, with the reason in text.",
+          "enum": [
+            "done",
+            "partly",
+            "declined"
+          ],
+          "examples": [
+            "done"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "text": {
+          "description": "What changed, or why not.",
+          "examples": [
+            "Moved v1's in point from 1.71 to 3.41 so the cut opens on 'We'."
+          ],
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "changed": {
+          "description": "Ids of the segments this answer changed. Segments no answer lists must be unchanged.",
+          "examples": [
+            [
+              "v1"
+            ]
+          ],
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "type": "array",
+          "x-unit": "id"
+        }
+      },
+      "required": [
+        "note",
+        "status",
+        "text"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "notes/1",
+      "description": "Format name and major version.",
+      "examples": [
+        "notes/1"
+      ],
+      "type": "string",
+      "x-unit": "enum"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the notes are on.",
+      "examples": [
+        "Day 1 recap, version 1"
+      ],
+      "x-unit": "text"
+    },
+    "edl_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "sha256 of the canonical JSON of the edit list the notes were written against.",
+      "examples": [
+        "7c1e9a0b2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b"
+      ],
+      "x-unit": "sha256 hex"
+    },
+    "reviewer": {
+      "anyOf": [
+        {
+          "maxLength": 80,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A label for who wrote the notes. Use a role or a code in anything published.",
+      "examples": [
+        "client"
+      ],
+      "x-unit": "text"
+    },
+    "notes": {
+      "description": "The notes, in the order the reviewer gave them.",
+      "examples": [
+        [
+          {
+            "fix": "trim_start",
+            "id": "n1",
+            "segment": "v1",
+            "text": "Open on the first word."
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/Note"
+      },
+      "minItems": 1,
+      "type": "array",
+      "x-unit": "none"
+    },
+    "answers": {
+      "description": "One answer per note, written by whoever revised the cut. Empty until then.",
+      "examples": [
+        [
+          {
+            "changed": [
+              "v1"
+            ],
+            "note": "n1",
+            "status": "done",
+            "text": "Moved v1's in point to the first word."
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/NoteAnswer"
+      },
+      "type": "array",
+      "x-unit": "none"
+    }
+  },
+  "required": [
+    "schema",
+    "notes"
+  ],
+  "type": "object"
+}

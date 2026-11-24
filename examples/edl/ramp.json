@@ -1,0 +1,191 @@
+{
+  "schema": "edl/1",
+  "title": "Speed ramps on the generated test set",
+  "notes": "Runs on the generated test set (cutscene.core.synth.build_set, seed 0, profile small). Paths are relative to the set's folder. The 120 fps clip slows to a quarter speed by frame selection, which still shows 30 real frames per second. Each fitted duration is a whole number of beats. A voice line plays over the ramps, and the square rendition is a centered window of the master.",
+  "timeline": {
+    "fps": "30/1",
+    "width": 360,
+    "height": 640
+  },
+  "renditions": [
+    {
+      "id": "9x16",
+      "width": 360,
+      "height": 640
+    },
+    {
+      "id": "1x1",
+      "width": 360,
+      "height": 360,
+      "reframe": "crop_master"
+    }
+  ],
+  "sources": {
+    "slowmo": {
+      "path": "clips/slowmo.mp4"
+    },
+    "wide": {
+      "path": "clips/wide.mp4"
+    },
+    "photo_landscape": {
+      "path": "photos/photo_landscape.jpg"
+    }
+  },
+  "looks": {
+    "punchy": {
+      "intent": "More contrast and color, with a soft vignette.",
+      "filters": [
+        {
+          "name": "eq",
+          "args": {
+            "contrast": 1.12,
+            "saturation": 1.15
+          }
+        },
+        {
+          "name": "vignette",
+          "args": {
+            "angle": "PI/5"
+          }
+        }
+      ]
+    }
+  },
+  "video": [
+    {
+      "id": "r1",
+      "kind": "clip",
+      "source": "slowmo",
+      "in": 0.0,
+      "out": 1.5,
+      "speed": [
+        [
+          0,
+          1
+        ],
+        [
+          0.3,
+          1
+        ],
+        [
+          0.5,
+          0.25
+        ],
+        [
+          1,
+          0.25
+        ]
+      ],
+      "duration": 3.0,
+      "crop": [
+        108,
+        0,
+        102,
+        180
+      ],
+      "look": "punchy",
+      "reason": "Real time, then down to a quarter speed for the back half."
+    },
+    {
+      "id": "r2",
+      "kind": "clip",
+      "source": "wide",
+      "in": 0.5,
+      "out": 3.5,
+      "speed": [
+        [
+          0,
+          1
+        ],
+        [
+          0.4,
+          1
+        ],
+        [
+          0.6,
+          3
+        ],
+        [
+          1,
+          3
+        ]
+      ],
+      "duration": 2.0,
+      "crop": [
+        108,
+        0,
+        102,
+        180
+      ],
+      "look": "punchy",
+      "reason": "Starts in real time and ramps up to three times speed."
+    },
+    {
+      "id": "r3",
+      "kind": "clip",
+      "source": "slowmo",
+      "in": 1.0,
+      "out": 1.5,
+      "speed": 0.25,
+      "crop": [
+        108,
+        0,
+        102,
+        180
+      ],
+      "zoom": 1.2,
+      "look": "punchy",
+      "reason": "Half a second of action held for four beats."
+    },
+    {
+      "id": "r4",
+      "kind": "still",
+      "source": "photo_landscape",
+      "duration": 0.5,
+      "crop": [
+        [
+          0,
+          [
+            0,
+            0,
+            240,
+            426
+          ]
+        ],
+        [
+          1,
+          [
+            400,
+            0,
+            240,
+            426
+          ]
+        ]
+      ],
+      "look": "punchy",
+      "reason": "A fast pan to close."
+    }
+  ],
+  "audio": {
+    "voice": {
+      "file": "audio/speech.wav",
+      "in": 0.3,
+      "start": 0.5,
+      "denoise_db": 0
+    },
+    "music": {
+      "file": "audio/music.wav",
+      "in": 0.1,
+      "gain_db": -3,
+      "duck": {
+        "under": "voice",
+        "depth_db": 10
+      },
+      "fade_out": 0.2
+    },
+    "master": {
+      "lufs": -14,
+      "true_peak_db": -1.0
+    }
+  }
+}

@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/post/1",
+  "title": "post/1",
+  "description": "A photo carousel: slides in order, each with a source, a crop, a look and alt text, plus the caption and hashtags.",
+  "$defs": {
+    "Look": {
+      "additionalProperties": false,
+      "description": "A named grade: a LUT, a filter chain, or a LUT followed by filters.",
+      "properties": {
+        "intent": {
+          "description": "One sentence on what the grade is for. Shown on the review page.",
+          "examples": [
+            "Warm room, skin true."
+          ],
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "lut": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A .cube LUT file, applied before the filters.",
+          "examples": [
+            "pack:looks/room_warm.cube"
+          ],
+          "x-unit": "path"
+        },
+        "filters": {
+          "description": "Filters applied in order after the LUT.",
+          "examples": [
+            [
+              {
+                "args": {
+                  "contrast": 1.06,
+                  "saturation": 0.92
+                },
+                "name": "eq"
+              }
+            ]
+          ],
+          "items": {
+            "$ref": "#/$defs/LookFilter"
+          },
+          "maxItems": 12,
+          "type": "array",
+          "x-unit": "none"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "LookFilter": {
+      "additionalProperties": false,
+      "description": "One ffmpeg filter of a look, from the allowlist.",
+      "properties": {
+        "name": {
+          "description": "Filter name. Only color and sharpness filters that read no files are allowed.",
+          "enum": [
+            "eq",
+            "curves",
+            "colorbalance",
+            "colortemperature",
+            "hue",
+            "vibrance",
+            "unsharp",
+            "vignette",
+            "noise",
+            "gblur"
+          ],
+          "examples": [
+            "eq"
+          ],
+          "type": "string",
+          "x-unit": "enum"
+        },
+        "args": {
+          "description": "Filter options by name. Values are numbers, or short strings of letters, digits, spaces and . + - * / ( ).",
+          "examples": [
+            {
+              "contrast": 1.06,
+              "saturation": 0.92
+            }
+          ],
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,31}$": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "pattern": "^[A-Za-z0-9_.+\\-*/() ]{1,200}$",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "type": "object",
+          "x-unit": "none",
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Slide": {
+      "additionalProperties": false,
+      "description": "One image of the carousel.",
+      "properties": {
+        "id": {
+          "description": "Unique id of the slide.",
+          "examples": [
+            "s1"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "source": {
+          "description": "Id of an image entry in sources.",
+          "examples": [
+            "photo_03"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string",
+          "x-unit": "id"
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 16384,
+                  "minimum": 2,
+                  "multipleOf": 2,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The part of the photo to show: [x, y, w, h] in source pixels in display orientation. Omitted: the largest centered rectangle of the post's shape.",
+          "examples": [
+            [
+              120,
+              0,
+              1728,
+              2160
+            ]
+          ],
+          "x-unit": "pixels"
+        },
+        "look": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of an entry in looks.",
+          "examples": [
+            "studio_clean"
+          ],
+          "x-unit": "id"
+        },
+        "alt": {
+          "description": "Alt text: what the image shows, for someone who cannot see it.",
+          "examples": [
+            "A model in a red wool coat stands under a concrete stair."
+          ],
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "text"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this frame and why here. The renderer ignores it; the review page shows it.",
+          "examples": [
+            "Strongest silhouette of the set, so it leads."
+          ],
+          "x-unit": "text"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "alt"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "One footage file, named so segments can refer to it by id.",
+      "properties": {
+        "path": {
+          "description": "Path of the file, relative to the project folder or absolute. Must be inside an allowed root.",
+          "examples": [
+            "footage/interview_01.mov"
+          ],
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-unit": "path"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The file's sha256 as probe reported it. When present the renderer refuses a file whose hash differs.",
+          "examples": [
+            "9f2c0e7b6a1d4c3e8f5a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e"
+          ],
+          "x-unit": "sha256 hex"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "post/1",
+      "description": "Format name and major version.",
+      "examples": [
+        "post/1"
+      ],
+      "type": "string",
+      "x-unit": "enum"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A name for this post.",
+      "examples": [
+        "Fall lookbook, part 1"
+      ],
+      "x-unit": "text"
+    },
+    "pack": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Name of the context pack that pack: paths resolve inside.",
+      "examples": [
+        "example-studio"
+      ],
+      "x-unit": "id"
+    },
+    "width": {
+      "default": 1080,
+      "description": "Width of every exported slide.",
+      "examples": [
+        1080
+      ],
+      "maximum": 8192,
+      "minimum": 16,
+      "type": "integer",
+      "x-unit": "pixels"
+    },
+    "height": {
+      "default": 1350,
+      "description": "Height of every exported slide.",
+      "examples": [
+        1350
+      ],
+      "maximum": 8192,
+      "minimum": 16,
+      "type": "integer",
+      "x-unit": "pixels"
+    },
+    "sources": {
+      "description": "Photo files by id.",
+      "examples": [
+        {
+          "photo_03": {
+            "path": "photos/IMG_0312.jpg"
+          }
+        }
+      ],
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "type": "object",
+      "x-unit": "none",
+      "additionalProperties": false
+    },
+    "looks": {
+      "description": "Named grades by id, as in edl/1.",
+      "examples": [
+        {
+          "studio_clean": {
+            "filters": [
+              {
+                "args": {
+                  "contrast": 1.04
+                },
+                "name": "eq"
+              }
+            ],
+            "intent": "Neutral studio, true fabric color."
+          }
+        }
+      ],
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Look"
+        }
+      },
+      "type": "object",
+      "x-unit": "none",
+      "additionalProperties": false
+    },
+    "slides": {
+      "description": "The slides in the order they are posted.",
+      "examples": [
+        [
+          {
+            "alt": "A model in a red wool coat stands under a concrete stair.",
+            "id": "s1",
+            "source": "photo_03"
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/Slide"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "type": "array",
+      "x-unit": "none"
+    },
+    "cover": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Id of the slide used as the cover. Omitted: the first slide.",
+      "examples": [
+        "s1"
+      ],
+      "x-unit": "id"
+    },
+    "caption": {
+      "default": "",
+      "description": "The post's caption.",
+      "examples": [
+        "Six looks, one stairwell. Which one would you wear?"
+      ],
+      "maxLength": 2200,
+      "type": "string",
+      "x-unit": "text"
+    },
+    "hashtags": {
+      "description": "Hashtags, with or without the leading #.",
+      "examples": [
+        [
+          "lookbook",
+          "fallfashion"
+        ]
+      ],
+      "items": {
+        "pattern": "^#?[A-Za-z0-9_]{1,60}$",
+        "type": "string"
+      },
+      "maxItems": 30,
+      "type": "array",
+      "x-unit": "text"
+    },
+    "storyboard": {
+      "description": "The story of the sequence, one line per beat: why the slides are in this order.",
+      "examples": [
+        [
+          "Open on the strongest silhouette.",
+          "Step in for fabric detail.",
+          "Close on the pair walking away."
+        ]
+      ],
+      "items": {
+        "maxLength": 300,
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array",
+      "x-unit": "text"
+    }
+  },
+  "required": [
+    "schema",
+    "sources",
+    "slides"
+  ],
+  "type": "object"
+}

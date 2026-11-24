@@ -1,0 +1,1639 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/results/1",
+  "title": "results/1",
+  "description": "One record per benchmark attempt: what ran, what it cost, how it ended and what the checks found. A ledger file holds one record per line.",
+  "$defs": {
+    "CheckOutcome": {
+      "additionalProperties": false,
+      "description": "One check's result, kept so a regrade can be compared check by check.",
+      "properties": {
+        "name": {
+          "description": "Check name.",
+          "examples": [
+            "true_peak"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "default": 1,
+          "description": "Check version.",
+          "examples": [
+            1
+          ],
+          "minimum": 1,
+          "type": "integer"
+        },
+        "layer": {
+          "description": "Scoring layer.",
+          "enum": [
+            "delivery",
+            "content",
+            "brief",
+            "style",
+            "taste"
+          ],
+          "examples": [
+            "delivery"
+          ],
+          "type": "string"
+        },
+        "hard": {
+          "default": true,
+          "description": "Whether the check decides the pass.",
+          "examples": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "True, false, or None for skipped.",
+          "examples": [
+            true
+          ]
+        },
+        "rendition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The rendition measured, for per-rendition checks.",
+          "examples": [
+            "9x16"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "layer",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "CheckSetRef": {
+      "additionalProperties": false,
+      "description": "The check set an attempt was scored with. ``regrade`` reruns exactly this set.",
+      "properties": {
+        "name": {
+          "description": "Name of the set.",
+          "examples": [
+            "house"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "description": "Version of the set.",
+          "examples": [
+            1
+          ],
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "sha256 of the set's resolved thresholds, as canonical JSON.",
+          "examples": [
+            "2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the set comes from when it is not cutscene's own, such as fork.",
+          "examples": [
+            "fork"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "EstimateRef": {
+      "additionalProperties": false,
+      "description": "The estimate made before the attempt, stored beside what happened so calibration can be reported.",
+      "properties": {
+        "basis": {
+          "description": "What the estimate was built from.",
+          "enum": [
+            "reference_range",
+            "fitted",
+            "fitted_p90"
+          ],
+          "examples": [
+            "reference_range"
+          ],
+          "type": "string"
+        },
+        "runs": {
+          "default": 0,
+          "description": "Runs or reference jobs behind the estimate.",
+          "examples": [
+            3
+          ],
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_tokens_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted tokens, low end.",
+          "x-unit": "tokens"
+        },
+        "total_tokens_mid": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted tokens, fitted median.",
+          "x-unit": "tokens"
+        },
+        "total_tokens_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted tokens, high end.",
+          "x-unit": "tokens"
+        },
+        "list_usd_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted dollars, low end.",
+          "x-unit": "USD"
+        },
+        "list_usd_mid": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted dollars, fitted median.",
+          "x-unit": "USD"
+        },
+        "list_usd_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted dollars, high end.",
+          "x-unit": "USD"
+        },
+        "minutes_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted minutes, low end.",
+          "x-unit": "minutes"
+        },
+        "minutes_mid": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted minutes, fitted median.",
+          "x-unit": "minutes"
+        },
+        "minutes_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted minutes, high end.",
+          "x-unit": "minutes"
+        },
+        "list_usd_p90": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Predicted dollars, 90th percentile. Present only with 20 or more runs.",
+          "x-unit": "USD"
+        }
+      },
+      "required": [
+        "basis"
+      ],
+      "type": "object"
+    },
+    "Handed": {
+      "additionalProperties": false,
+      "description": "What cutscene's own tools handed the agent during the attempt, from the tool call log.",
+      "properties": {
+        "tool_calls": {
+          "default": 0,
+          "description": "Calls to cutscene tools.",
+          "examples": [
+            31
+          ],
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result_tokens": {
+          "default": 0,
+          "description": "Estimated tokens of every tool result returned, as compact JSON.",
+          "examples": [
+            18400
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "image_tokens": {
+          "default": 0,
+          "description": "Estimated tokens of the contact sheets returned.",
+          "examples": [
+            7374
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "sheets": {
+          "default": 0,
+          "description": "Contact sheets returned.",
+          "examples": [
+            6
+          ],
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcript_tokens": {
+          "default": 0,
+          "description": "Estimated tokens of packed transcript text returned.",
+          "examples": [
+            5200
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "tool_list_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Size of the MCP tool list the client was sent, for the mcp variant.",
+          "examples": [
+            2400
+          ],
+          "x-unit": "tokens"
+        }
+      },
+      "type": "object"
+    },
+    "Load": {
+      "additionalProperties": false,
+      "description": "What else the machine was doing, because wall minutes depend on it.",
+      "properties": {
+        "concurrent_runs": {
+          "description": "Other benchmark runs in progress when this one started.",
+          "examples": [
+            2
+          ],
+          "minimum": 0,
+          "type": "integer"
+        },
+        "load_avg_1m_start": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-minute load average at the start.",
+          "examples": [
+            3.1
+          ]
+        },
+        "load_avg_1m": {
+          "description": "1-minute load average sampled every 5 minutes.",
+          "examples": [
+            [
+              3.1,
+              6.4,
+              5.9
+            ]
+          ],
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "disk": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The kind of disk the run folder was on, with no volume name.",
+          "examples": [
+            "internal-ssd"
+          ]
+        }
+      },
+      "required": [
+        "concurrent_runs"
+      ],
+      "type": "object"
+    },
+    "OutputHash": {
+      "additionalProperties": false,
+      "description": "One deliverable, by hash.",
+      "properties": {
+        "name": {
+          "description": "File name inside the run's output folder.",
+          "examples": [
+            "talking_head_9x16.mp4"
+          ],
+          "type": "string"
+        },
+        "sha256": {
+          "description": "sha256 of the file.",
+          "examples": [
+            "5be1c2d39a7f4e6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "rendition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The rendition it is, for video.",
+          "examples": [
+            "9x16"
+          ]
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Decoded frame count, for video.",
+          "examples": [
+            878
+          ],
+          "x-unit": "frames"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Length, for video.",
+          "examples": [
+            29.267
+          ],
+          "x-unit": "seconds"
+        }
+      },
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "Review": {
+      "additionalProperties": false,
+      "description": "One judge's blind review of the attempt's output.",
+      "properties": {
+        "judge": {
+          "description": "A label for the judge. Not a person's name in published results.",
+          "examples": [
+            "judge_a"
+          ],
+          "type": "string"
+        },
+        "blind_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The code the review page showed in place of the model's name.",
+          "examples": [
+            "K7QD"
+          ]
+        },
+        "would_post": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The headline taste answer, given on the video alone with the post copy hidden: would you post this as it is.",
+          "examples": [
+            false
+          ]
+        },
+        "copy_ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether the post copy is usable, scored after the video.",
+          "examples": [
+            true
+          ]
+        },
+        "reason_in_brief": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a rejection: whether its reason is stated in the brief. Unstated reasons are reported apart, as taste.",
+          "examples": [
+            true
+          ]
+        },
+        "scores": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Rubric scores from 1 to 5, by dimension id.",
+          "examples": [
+            {
+              "captions": 4,
+              "hook": 2
+            }
+          ],
+          "type": "object"
+        },
+        "tags": {
+          "description": "Failure tags the judge attached.",
+          "examples": [
+            [
+              "dead air"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "default": "",
+          "description": "The judge's free text.",
+          "examples": [
+            "Opens on 1.7 s of silence."
+          ],
+          "type": "string"
+        },
+        "cli_guess": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The judge's answer to 'which CLI made this?'. The share of correct guesses is the blinding check.",
+          "examples": [
+            "codex"
+          ]
+        },
+        "duplicate_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Set on the second showing of a reel that the page included twice: the blind code of its first showing.",
+          "examples": [
+            "P2MX"
+          ]
+        },
+        "export_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of the scores export this review came from. Codes are revealed only after it is in the ledger.",
+          "examples": [
+            "6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a"
+          ]
+        }
+      },
+      "required": [
+        "judge"
+      ],
+      "type": "object"
+    },
+    "RunLimits": {
+      "additionalProperties": false,
+      "description": "The limits the harness held this attempt to. They are the harness's own and the same for every CLI.",
+      "properties": {
+        "minutes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Wall-clock limit.",
+          "examples": [
+            60.0
+          ],
+          "x-unit": "minutes"
+        },
+        "turns": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Turn limit, counted as tool calls so it means the same for every CLI. None: no turn limit.",
+          "examples": [
+            250
+          ]
+        },
+        "usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Dollar reserve for a user's own run. None in comparison runs, which carry no dollar cap.",
+          "examples": [
+            25.0
+          ],
+          "x-unit": "USD"
+        }
+      },
+      "type": "object"
+    },
+    "TokenCounts": {
+      "additionalProperties": false,
+      "description": "Tokens by type for one attempt, one session or one sum of them.",
+      "properties": {
+        "total": {
+          "default": 0,
+          "description": "Every token the provider processed: input + cache_read + cache_write + output, plus reasoning when it is billed outside output. Filled from the parts when omitted.",
+          "examples": [
+            35132544
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "input": {
+          "default": 0,
+          "description": "Fresh input tokens: not read from cache and not written to it.",
+          "examples": [
+            256
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "cache_read": {
+          "default": 0,
+          "description": "Input tokens read from cache.",
+          "examples": [
+            34520454
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "cache_write": {
+          "default": 0,
+          "description": "Input tokens written to cache, both lifetimes together.",
+          "examples": [
+            435237
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "cache_write_short": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cache writes with the short lifetime (5 minutes at Anthropic, 30 minutes at OpenAI), when the transcript splits them.",
+          "examples": [
+            435237
+          ],
+          "x-unit": "tokens"
+        },
+        "cache_write_long": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cache writes with the long lifetime (1 hour at Anthropic, 12 hours at OpenAI), when the transcript splits them.",
+          "examples": [
+            0
+          ],
+          "x-unit": "tokens"
+        },
+        "output": {
+          "default": 0,
+          "description": "Output tokens as the provider bills them.",
+          "examples": [
+            176597
+          ],
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reasoning tokens, where the transcript reports them.",
+          "examples": [
+            41200
+          ],
+          "x-unit": "tokens"
+        },
+        "reasoning_in_output": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "True: reasoning is already counted inside output. False: it is billed on top. None: not known, and treated as inside output.",
+          "examples": [
+            true
+          ],
+          "x-unit": "boolean"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The part of the input that was images, where the transcript shows it. Already inside the input counts.",
+          "examples": [
+            12720
+          ],
+          "x-unit": "tokens"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "results/1",
+      "default": "results/1",
+      "description": "Format name and version.",
+      "examples": [
+        "results/1"
+      ],
+      "type": "string"
+    },
+    "run_id": {
+      "description": "Unique id of the attempt.",
+      "examples": [
+        "intro_talking_head-opus55-guided-r1-a1"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+      "type": "string"
+    },
+    "suite": {
+      "description": "The batch this attempt belongs to.",
+      "examples": [
+        "launch-2026-11"
+      ],
+      "type": "string"
+    },
+    "task": {
+      "description": "Task id.",
+      "examples": [
+        "intro_talking_head"
+      ],
+      "type": "string"
+    },
+    "task_version": {
+      "description": "Task version.",
+      "examples": [
+        1
+      ],
+      "minimum": 1,
+      "type": "integer"
+    },
+    "family": {
+      "anyOf": [
+        {
+          "enum": [
+            "talking_head",
+            "aesthetic"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The task family. The scoreboard is printed per family and then overall.",
+      "examples": [
+        "talking_head"
+      ]
+    },
+    "model": {
+      "description": "Model id.",
+      "examples": [
+        "claude-opus-5-5"
+      ],
+      "type": "string"
+    },
+    "harness": {
+      "description": "Agent CLI or baseline: claude-code, codex, oracle, broken, mock, auto-editor, human.",
+      "examples": [
+        "claude-code"
+      ],
+      "type": "string"
+    },
+    "cli_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The CLI's version.",
+      "examples": [
+        "2.1.301"
+      ]
+    },
+    "effort": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The effort or reasoning setting the CLI was started with.",
+      "examples": [
+        "high"
+      ]
+    },
+    "variant": {
+      "description": "Handoff variant. raw is the guided handoff with a shell and ffmpeg and without cutscene's renderer, validator or server.",
+      "enum": [
+        "lean",
+        "guided",
+        "tooled",
+        "mcp",
+        "raw"
+      ],
+      "examples": [
+        "guided"
+      ],
+      "type": "string"
+    },
+    "profile": {
+      "default": "quality_max",
+      "description": "Run profile: quality_max (the default), token_min or token_max. Reports print quality and total tokens per profile.",
+      "enum": [
+        "quality_max",
+        "token_min",
+        "token_max"
+      ],
+      "examples": [
+        "quality_max"
+      ],
+      "type": "string"
+    },
+    "rendered_by": {
+      "anyOf": [
+        {
+          "enum": [
+            "cutscene",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Who made the output files: cutscene's renderer from an edit list, or the agent's own ffmpeg calls.",
+      "examples": [
+        "cutscene"
+      ]
+    },
+    "pack": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Context pack handed over, as name@version. None for a run without one.",
+      "examples": [
+        "example-studio@2026.11.23"
+      ]
+    },
+    "rep": {
+      "description": "Repetition number, from 1.",
+      "examples": [
+        1
+      ],
+      "minimum": 1,
+      "type": "integer"
+    },
+    "attempt": {
+      "default": 1,
+      "description": "Attempt number within the repetition, from 1. Above 1 after an outage retry.",
+      "examples": [
+        1
+      ],
+      "minimum": 1,
+      "type": "integer"
+    },
+    "brief_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "sha256 of the handoff the agent received, byte for byte.",
+      "examples": [
+        "0d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f"
+      ]
+    },
+    "footage_manifest_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "sha256 of the footage set's manifest.",
+      "examples": [
+        "1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f"
+      ]
+    },
+    "started_utc": {
+      "description": "When the attempt started, ISO 8601 in UTC.",
+      "examples": [
+        "2026-11-24T04:00:00Z"
+      ],
+      "type": "string"
+    },
+    "ended_utc": {
+      "description": "When it ended, ISO 8601 in UTC.",
+      "examples": [
+        "2026-11-24T04:48:12Z"
+      ],
+      "type": "string"
+    },
+    "wall_minutes": {
+      "description": "Wall-clock length.",
+      "examples": [
+        48.2
+      ],
+      "minimum": 0.0,
+      "type": "number",
+      "x-unit": "minutes"
+    },
+    "minutes_to_first_draft": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Time until the first draft render appeared.",
+      "examples": [
+        11.4
+      ],
+      "x-unit": "minutes"
+    },
+    "render_minutes": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Renderer time for the final, separate from agent time.",
+      "examples": [
+        1.9
+      ],
+      "x-unit": "minutes"
+    },
+    "check_minutes": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Time the harness spent rerunning the checks, separate from agent time.",
+      "examples": [
+        0.6
+      ],
+      "x-unit": "minutes"
+    },
+    "outcome": {
+      "description": "How the attempt ended. timeout and turn_limit are runs the harness stopped at a limit. aborted_outage: a usage cap, rate limit, lost login or outage; retried and never scored.",
+      "enum": [
+        "finished",
+        "timeout",
+        "turn_limit",
+        "crashed",
+        "aborted_outage"
+      ],
+      "examples": [
+        "finished"
+      ],
+      "type": "string"
+    },
+    "capped_by": {
+      "default": "none",
+      "description": "Which harness limit ended the run: time for a timeout, turns for a turn_limit, none otherwise.",
+      "enum": [
+        "time",
+        "turns",
+        "none"
+      ],
+      "examples": [
+        "none"
+      ],
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/RunLimits",
+      "description": "The limits in force.",
+      "examples": [
+        {
+          "minutes": 60.0
+        }
+      ]
+    },
+    "outage_kind": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For aborted_outage: usage_limit, rate_limit, auth, overloaded or network.",
+      "examples": [
+        "usage_limit"
+      ]
+    },
+    "scored": {
+      "default": true,
+      "description": "False for attempts that must not count: outages, and pilots on an old brief.",
+      "examples": [
+        true
+      ],
+      "type": "boolean"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The CLI's exit code.",
+      "examples": [
+        0
+      ]
+    },
+    "tokens": {
+      "$ref": "#/$defs/TokenCounts",
+      "description": "Tokens by type, with the total. The headline for plan users.",
+      "examples": [
+        {
+          "cache_read": 34520454,
+          "cache_write": 435237,
+          "cache_write_long": 0,
+          "cache_write_short": 435237,
+          "input": 256,
+          "output": 176597,
+          "total": 35132544
+        }
+      ],
+      "x-unit": "tokens"
+    },
+    "turns": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Agent turns as the CLI counts them.",
+      "examples": [
+        120
+      ]
+    },
+    "tool_calls": {
+      "default": 0,
+      "description": "Tool calls made.",
+      "examples": [
+        134
+      ],
+      "minimum": 0,
+      "type": "integer"
+    },
+    "permission_denials": {
+      "default": 0,
+      "description": "Tool calls the sandbox refused.",
+      "examples": [
+        0
+      ],
+      "minimum": 0,
+      "type": "integer"
+    },
+    "list_usd": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "List-price dollars from the token counts and the price snapshot, cache writes included. None when the model has no known price; reports print n/a.",
+      "examples": [
+        12.61
+      ],
+      "x-unit": "USD"
+    },
+    "cli_usd": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The CLI's own cost figure, where it reports one.",
+      "examples": [
+        12.58
+      ],
+      "x-unit": "USD"
+    },
+    "price_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The price snapshot list_usd was computed from.",
+      "examples": [
+        "2026-11-23"
+      ]
+    },
+    "priced_per_request": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "True when each request was priced at its own context tier. False: the transcript gave no per-request counts, so the short-context tier was used and the figure is flagged.",
+      "examples": [
+        true
+      ]
+    },
+    "billing": {
+      "anyOf": [
+        {
+          "enum": [
+            "plan",
+            "api"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "How the run was paid for. A plan run's list_usd is an API-equivalent figure, and reports say so.",
+      "examples": [
+        "plan"
+      ]
+    },
+    "plan_share_pct": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Change in the plan's rate-limit window over the attempt. Filled only when the CLI reports the window and no other run on that CLI overlapped.",
+      "examples": [
+        3.5
+      ],
+      "x-unit": "percentage points"
+    },
+    "estimate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EstimateRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The estimate made before the attempt.",
+      "examples": [
+        {
+          "basis": "reference_range",
+          "list_usd_high": 40.0,
+          "list_usd_low": 4.0,
+          "runs": 3
+        }
+      ]
+    },
+    "handed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Handed"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What cutscene's tools handed the agent, for the tooled and mcp variants.",
+      "examples": [
+        {
+          "image_tokens": 7374,
+          "result_tokens": 18400,
+          "sheets": 6,
+          "tool_calls": 31
+        }
+      ]
+    },
+    "load": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Load"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Machine load during the attempt.",
+      "examples": [
+        {
+          "concurrent_runs": 2,
+          "load_avg_1m_start": 3.1
+        }
+      ]
+    },
+    "capabilities": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "What the capability probe found inside this contestant's sandbox, by capability.",
+      "examples": [
+        {
+          "hdr_route": "scale_vt",
+          "image_tool": "ok",
+          "plates": "harness render_plate"
+        }
+      ],
+      "type": "object"
+    },
+    "tools_enabled": {
+      "description": "The CLI tools the contestant could use.",
+      "examples": [
+        [
+          "Bash",
+          "Read",
+          "Write",
+          "Edit",
+          "Glob",
+          "Grep"
+        ]
+      ],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "check_set": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CheckSetRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The check set that ran.",
+      "examples": [
+        {
+          "name": "house",
+          "sha256": "2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b",
+          "version": 1
+        }
+      ]
+    },
+    "checks_passed": {
+      "default": 0,
+      "description": "Checks that passed.",
+      "examples": [
+        27
+      ],
+      "minimum": 0,
+      "type": "integer"
+    },
+    "checks_total": {
+      "default": 0,
+      "description": "Checks that ran or were skipped.",
+      "examples": [
+        29
+      ],
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hard_ok": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "True when every hard check passed. None when no checks ran.",
+      "examples": [
+        false
+      ]
+    },
+    "checks": {
+      "description": "Every check's result.",
+      "examples": [
+        [
+          {
+            "hard": true,
+            "layer": "delivery",
+            "name": "true_peak",
+            "ok": true,
+            "rendition": "9x16",
+            "version": 1
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/CheckOutcome"
+      },
+      "type": "array"
+    },
+    "outputs": {
+      "description": "The deliverables, by hash.",
+      "examples": [
+        [
+          {
+            "duration_s": 29.267,
+            "frames": 878,
+            "name": "talking_head_9x16.mp4",
+            "rendition": "9x16",
+            "sha256": "5be1c2d39a7f4e6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/OutputHash"
+      },
+      "type": "array"
+    },
+    "reviews": {
+      "description": "Blind human reviews, merged in after the run.",
+      "examples": [
+        [
+          {
+            "judge": "judge_a",
+            "tags": [
+              "dead air"
+            ],
+            "would_post": false
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/Review"
+      },
+      "type": "array"
+    },
+    "cutscene_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Version of cutscene that ran the attempt.",
+      "examples": [
+        "0.1.0"
+      ]
+    },
+    "machine": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A short label for the machine, with no user or host name.",
+      "examples": [
+        "apple-m4-24gb"
+      ]
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The failure, for attempts that did not finish.",
+      "examples": [
+        "timeout after 60.0 minutes"
+      ]
+    },
+    "extra": {
+      "additionalProperties": true,
+      "description": "Anything else worth keeping. Reports do not rely on it.",
+      "examples": [
+        {
+          "note": "pilot"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "run_id",
+    "suite",
+    "task",
+    "task_version",
+    "model",
+    "harness",
+    "variant",
+    "rep",
+    "started_utc",
+    "ended_utc",
+    "wall_minutes",
+    "outcome"
+  ],
+  "type": "object"
+}

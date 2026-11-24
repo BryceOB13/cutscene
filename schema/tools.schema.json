@@ -1,0 +1,971 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/tools",
+  "title": "cutscene tools",
+  "description": "The tools the CLI, the MCP server and the benchmark share, each with its input schema, as an MCP tools/list response carries them.",
+  "tools": [
+    {
+      "name": "probe",
+      "description": "Read duration, frame rate, size, rotation and HDR tags of media files, as one table.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "description": "Files, folders or globs inside the allowed roots.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "hash": {
+            "default": false,
+            "description": "Also hash each file. Slow on large files.",
+            "type": "boolean"
+          },
+          "loudness": {
+            "default": false,
+            "description": "Also measure loudness, true peak and digital silence.",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 60,
+            "description": "Most rows to return.",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "columns": {
+                "type": "array"
+              },
+              "rows": {
+                "type": "array"
+              },
+              "truncated": {
+                "type": "integer"
+              },
+              "skipped": {
+                "type": "integer"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "transcribe",
+      "description": "Transcribe speech on this machine and return packed text with times. Pass every file in one call.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "description": "Video or audio files, folders or globs.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "engine": {
+            "description": "mlx-whisper, faster-whisper or whisper.cpp. Default: the best installed.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Engine model name.",
+            "type": "string"
+          },
+          "language": {
+            "description": "Language code. Default: detected.",
+            "type": "string"
+          },
+          "budget_tokens": {
+            "default": 4000,
+            "description": "Most tokens of text to return.",
+            "maximum": 50000,
+            "minimum": 200,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "words": {
+                "type": "integer"
+              },
+              "duration_s": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              },
+              "text_tokens": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "packed": {
+                "type": "string"
+              },
+              "flags": {
+                "type": "array"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "engine": {
+                "type": "string"
+              },
+              "cached": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "contact_sheet",
+      "description": "Make one image of labeled frames from one or more videos. Look at it instead of decoding video.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "description": "Video files. Several files share one sheet.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "times": {
+            "description": "Source seconds to show. One file only.",
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "every_s": {
+            "description": "Or a frame every N seconds.",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "count": {
+            "description": "Or N evenly spaced frames per file. Default: 12 for one file, 1 each for several.",
+            "maximum": 64,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "start": {
+            "description": "Skip the file before this second.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "end": {
+            "description": "Skip the file after this second.",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "cols": {
+            "default": 4,
+            "description": "Tiles per row.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "tile_width": {
+            "default": 320,
+            "description": "Tile width in pixels.",
+            "maximum": 960,
+            "minimum": 64,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "png": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "cols": {
+                "type": "integer"
+              },
+              "times": {
+                "type": "array"
+              },
+              "files": {
+                "type": "array"
+              },
+              "file_of": {
+                "type": "array"
+              },
+              "image_tokens": {
+                "type": "object"
+              },
+              "truncated": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "beat_grid",
+      "description": "Find a music track's tempo and beat times.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "track": {
+            "description": "A music file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "beats": {
+                "type": "string"
+              },
+              "bpm": {
+                "type": "number"
+              },
+              "first_beat_s": {
+                "type": "number"
+              },
+              "period_s": {
+                "type": "number"
+              },
+              "bar_length_s": {
+                "type": "number"
+              },
+              "beat_count": {
+                "type": "integer"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "click": {
+                "type": "string"
+              },
+              "cached": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "load_context",
+      "description": "Get a context pack's brief: house rules, style targets and licensed assets.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "pack": {
+            "description": "Context pack name.",
+            "type": "string"
+          },
+          "task": {
+            "description": "Task id, to tailor the brief.",
+            "type": "string"
+          },
+          "budget_tokens": {
+            "default": 1500,
+            "description": "Most tokens of brief to return.",
+            "maximum": 8000,
+            "minimum": 200,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pack"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "pack": {
+                "type": "string"
+              },
+              "brief": {
+                "type": "string"
+              },
+              "tokens": {
+                "type": "integer"
+              },
+              "targets": {
+                "type": "integer"
+              },
+              "assets": {
+                "type": "integer"
+              },
+              "reference_frames": {
+                "type": "array"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "validate_edl",
+      "description": "Check an edit list before rendering. Every error comes back at once, each with a fix.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "edl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Path of an edl/1 file, or the document inline. Schema: cutscene://schema/edl/1."
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Task id, spec file or inline spec to validate against."
+          }
+        },
+        "required": [
+          "edl"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "errors": {
+                "type": "integer"
+              },
+              "warnings": {
+                "type": "integer"
+              },
+              "issues": {
+                "type": "array"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "duration_s": {
+                "type": "number"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "estimate_cost",
+      "description": "Estimate tokens, dollars and minutes for an edit before running it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "description": "Model id.",
+            "type": "string"
+          },
+          "harness": {
+            "default": "claude-code",
+            "description": "claude-code or codex.",
+            "type": "string"
+          },
+          "task": {
+            "description": "Task id. Give this or edl.",
+            "type": "string"
+          },
+          "edl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "An edit list to size the job from."
+          },
+          "variant": {
+            "default": "guided",
+            "description": "lean, guided, tooled, mcp or raw.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "basis": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "runs": {
+                "type": "integer"
+              },
+              "total_tokens": {
+                "type": "object"
+              },
+              "tokens": {
+                "type": "object"
+              },
+              "list_usd": {
+                "type": "object"
+              },
+              "minutes": {
+                "type": "object"
+              },
+              "p90": {
+                "type": "object"
+              },
+              "price_snapshot": {
+                "type": "string"
+              },
+              "over_cap": {
+                "type": "boolean"
+              },
+              "notes": {
+                "type": "array"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "render",
+      "description": "Render an edit list to video files with a provenance row per frame. Draft unless draft is false.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "edl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Path of an edl/1 file, or the document inline."
+          },
+          "out_dir": {
+            "description": "Folder to write into, inside the output root.",
+            "type": "string"
+          },
+          "draft": {
+            "default": true,
+            "description": "Half size from proxies, fast. Set false for the final.",
+            "type": "boolean"
+          },
+          "renditions": {
+            "description": "Rendition ids to render. Default: all.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "overwrite": {
+            "default": false,
+            "description": "Replace existing outputs.",
+            "type": "boolean"
+          },
+          "plan": {
+            "default": false,
+            "description": "Write the cut plan and render nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "edl",
+          "out_dir"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "draft": {
+                "type": "boolean"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "duration_s": {
+                "type": "number"
+              },
+              "files": {
+                "type": "array"
+              },
+              "lufs": {
+                "type": "number"
+              },
+              "true_peak_db": {
+                "type": "number"
+              },
+              "provenance": {
+                "type": "string"
+              },
+              "plan": {
+                "type": "string"
+              },
+              "cuts": {
+                "type": "integer"
+              },
+              "on_beat": {
+                "type": "integer"
+              },
+              "off_beat": {
+                "type": "array"
+              },
+              "slow": {
+                "type": "array"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "run_checks",
+      "description": "Run delivery, content and brief checks on rendered files and list what failed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "out_dir": {
+            "description": "A render's output folder. Give this or files.",
+            "type": "string"
+          },
+          "files": {
+            "description": "Or the video files to check.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Spec file or inline spec. Give this or task."
+          },
+          "task": {
+            "description": "Task id whose spec and check set to use.",
+            "type": "string"
+          },
+          "pack": {
+            "description": "Context pack whose style targets join the checks.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "passed": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "skipped": {
+                "type": "integer"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "check_set": {
+                "type": "string"
+              },
+              "problems": {
+                "type": "array"
+              },
+              "report": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export",
+      "description": "Export an edit list to another format and report what was approximated or dropped.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "edl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Path of an edl/1 file, or the document inline."
+          },
+          "target": {
+            "description": "Format to write.",
+            "enum": [
+              "otio",
+              "fcpxml",
+              "srt",
+              "vtt",
+              "capcut",
+              "remotion"
+            ],
+            "type": "string"
+          },
+          "out_dir": {
+            "description": "Folder to write into, inside the output root.",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "description": "Replace existing files.",
+            "type": "boolean"
+          },
+          "options": {
+            "description": "Target options, such as template for capcut.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "edl",
+          "target",
+          "out_dir"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "files": {
+                "type": "array"
+              },
+              "kept": {
+                "type": "integer"
+              },
+              "approximated": {
+                "type": "array"
+              },
+              "dropped": {
+                "type": "array"
+              },
+              "round_trip": {
+                "type": "boolean"
+              },
+              "round_trip_detail": {
+                "type": "string"
+              },
+              "report": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "array"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reference_analyze",
+      "description": "Measure a reference video's edit style into style.json.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "video": {
+            "description": "A reference video file, or a URL when the fetch extra is installed.",
+            "type": "string"
+          },
+          "out_dir": {
+            "description": "Folder for style.json. Default: the cache.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "style": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "duration_s": {
+                "type": "number"
+              },
+              "shots": {
+                "type": "integer"
+              },
+              "targets": {
+                "type": "integer"
+              },
+              "summary": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "style_match",
+      "description": "Score how closely a rendered edit matches a measured style.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "video": {
+            "description": "The edit to score: a rendered video file.",
+            "type": "string"
+          },
+          "style": {
+            "description": "A style.json path, or a pack name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video",
+          "style"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "score": {
+                "type": "number"
+              },
+              "measured": {
+                "type": "integer"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "misses": {
+                "type": "array"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}
