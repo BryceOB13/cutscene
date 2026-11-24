@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from cutscene.errors import CutsceneError, NotFound
 from cutscene.schemas.base import JSON_SCHEMA_DRAFT, json_schema_document
 
 __all__ = ["SCHEMAS", "SchemaEntry", "build", "check_all", "dumps", "write_all"]
@@ -208,13 +209,31 @@ def write_all(folder: Path) -> list[Path]:
     return written
 
 
-def check_all(folder: Path) -> list[str]:
-    """Compare the files in ``folder`` with what the models generate. Returns one line per file that is missing or stale."""
+def check_all(folder: Path, read: Callable[[Path], str] | None = None) -> list[str]:
+    """Compare the files in ``folder`` with what the models generate. Returns one line per file that is missing or stale.
+
+    ``read`` reads one file. The command line passes ``Config.read_text`` for
+    a folder a person named, so a schema file that is a link, or sits under
+    one, is reported as refused and never read; the default reads the
+    checkout's own schema folder.
+    """
     problems = []
     for file, name in _files().items():
         path = folder / file
-        if not path.is_file():
-            problems.append(f"{file}: missing; run make schema")
-        elif path.read_text(encoding="utf-8") != dumps(build(name)):
+        if read is None:
+            if not path.is_file():
+                problems.append(f"{file}: missing; run make schema")
+                continue
+            text = path.read_text(encoding="utf-8")
+        else:
+            try:
+                text = read(path)
+            except NotFound:
+                problems.append(f"{file}: missing; run make schema")
+                continue
+            except CutsceneError as exc:
+                problems.append(f"{file}: not read ({exc.code}); run make schema")
+                continue
+        if text != dumps(build(name)):
             problems.append(f"{file}: differs from the {name} models; run make schema")
     return problems

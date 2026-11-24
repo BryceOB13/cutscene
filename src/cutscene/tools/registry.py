@@ -54,7 +54,7 @@ from typing import Any, Generic, TypeVar, cast
 from pydantic import BaseModel, Field, ValidationError
 
 from cutscene import safefs
-from cutscene.config import Config, default_config
+from cutscene.config import Config, cache_key, default_config
 from cutscene.errors import (
     STATUSES,
     Cancelled,
@@ -70,15 +70,21 @@ from cutscene.errors import (
 )
 from cutscene.schemas.base import Model
 from cutscene.schemas.issues import issues_from_error
-from cutscene.tokens import estimate_tokens
+from cutscene.schemas.tools import LINE_LIMIT
+from cutscene.tokens import count_tokens, estimate_tokens
 from cutscene.tools.table import COMMAND_MODULES, TOOL_TABLE, ToolSlot, slot
 
 __all__ = [
     "ENV_CALL_LOG",
+    "ERROR_BUDGET",
+    "ERROR_NAMESPACE",
+    "ISSUE_TOKENS",
     "EXIT_CODES",
     "MAX_ERROR_ISSUES",
     "MAX_STDERR_LINES",
     "MAX_WARNINGS",
+    "RESULT_CEILING_CHARS",
+    "RESULT_CEILING_TOKENS",
     "Cancelled",
     "CommandSpec",
     "Contradiction",
@@ -131,6 +137,31 @@ MAX_ERROR_ISSUES = 50
 
 MAX_STDERR_LINES = 8
 """Lines of ffmpeg's stderr an error envelope carries. A tool never returns a whole log."""
+
+STDERR_LINE_HEAD = 40
+STDERR_LINE_TAIL = 80
+"""Each kept stderr line is cut to its first 40 and last 80 characters (CONTRACTS.md 8.0 item 2)."""
+
+ERROR_BUDGET = 500
+"""Most tokens an envelope that is not ok carries, not counting its issues (CONTRACTS.md section 2)."""
+
+ISSUE_TOKENS = 90
+"""Tokens each issue kept in an error envelope may add to :data:`ERROR_BUDGET`."""
+
+RESULT_CEILING_TOKENS = 14_000
+RESULT_CEILING_CHARS = 48_000
+"""No envelope passes 14,000 tokens or 48,000 characters, whatever the arguments."""
+
+ERROR_NAMESPACE = "errors"
+"""Cache namespace of the detail files that hold everything an error envelope left out."""
+
+_MESSAGE_CHARS = 600
+_FIX_CHARS = 300
+_STRING_CHARS = 300
+_KEY_CHARS = 60
+_ISSUE_CHARS = {"path": 120, "rule": 60, "message": 200, "fix": 200, "severity": 20}
+_ISSUE_OTHER_CHARS = 120
+_DEPTH = 4
 
 ENV_CALL_LOG = "CUTSCENE_CALL_LOG"
 """Environment variable that names a file to append one JSON line per tool call to. The benchmark sets it for its tooled and mcp variants."""
@@ -729,8 +760,23 @@ def _cap_warnings(warnings: Sequence[Any]) -> list[str]:
     ]
 
 
+def _elide(text: str, limit: int) -> str:
+    """``text`` with its middle replaced by ``...`` when it is longer than ``limit``; both ends stay readable."""
+    if len(text) <= limit:
+        return text
+    keep = max(limit - 3, 2)
+    head = (keep + 1) // 2
+    return text[:head] + "..." + text[len(text) - (keep - head) :]
+
+
 def _tail(text: str, lines: int = MAX_STDERR_LINES) -> str:
-    return "\n".join(text.splitlines()[-lines:])
+    """The last ``lines`` lines of ffmpeg's stderr, each cut to its first 40 and last 80 characters."""
+    kept = []
+    for line in text.splitlines()[-lines:]:
+        if len(line) > STDERR_LINE_HEAD + STDERR_LINE_TAIL + 3:
+            line = line[:STDERR_LINE_HEAD] + "..." + line[-STDERR_LINE_TAIL:]
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _dump_result(model: BaseModel) -> dict[str, Any]:
@@ -774,22 +820,319 @@ def _log_call(ctx: ToolContext, name: str, envelope: Envelope, images: Sequence[
         ctx.logger.warning("could not write the call log %s: %s", ctx.call_log, reason)
 
 
-def _error_info(exc: CutsceneError) -> ErrorInfo:
-    """An error for the envelope, kept short: a clipped message and at most a few lines of ffmpeg's stderr."""
-    details = dict(exc.details)
-    tail = details.get("stderr_tail")
+def _left_out_key(key: str) -> str:
+    return f"{key}_left_out"
+
+
+def _add_left_out(holder: dict[str, Any], key: str, count: int) -> None:
+    if count <= 0:
+        return
+    name = _left_out_key(key)
+    before = holder.get(name)
+    holder[name] = (
+        before if isinstance(before, int) and not isinstance(before, bool) else 0
+    ) + count
+
+
+def _shrink(value: Any, depth: int = 0) -> tuple[Any, bool]:
+    """A copy of one details value with every string clipped and every list capped. Returns it and whether anything was cut.
+
+    A list keeps at most ``LINE_LIMIT`` entries. Inside an object the count of
+    the rest goes in a sibling key ``<key>_left_out``; inside a list it is
+    only counted as a cut. Objects nested deeper than four levels become a
+    short note.
+    """
+    if isinstance(value, str):
+        clipped = _elide(value, _STRING_CHARS)
+        return clipped, clipped != value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value, False
+    if depth >= _DEPTH:
+        return "(nested too deep to show; see detail)", True
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        cut = False
+        for raw_key, item in value.items():
+            key = _elide(str(raw_key), _KEY_CHARS)
+            cut = cut or key != raw_key
+            if isinstance(item, (list, tuple)) and len(item) > LINE_LIMIT:
+                shrunk, inner = _shrink(list(item[:LINE_LIMIT]), depth + 1)
+                out[key] = shrunk
+                _add_left_out(out, key, len(item) - LINE_LIMIT)
+                cut = True
+            else:
+                shrunk, inner = _shrink(item, depth + 1)
+                out[key] = shrunk
+            cut = cut or inner
+        return out, cut
+    if isinstance(value, (list, tuple)):
+        items: list[Any] = []
+        cut = len(value) > LINE_LIMIT
+        for item in list(value)[:LINE_LIMIT]:
+            shrunk, inner = _shrink(item, depth + 1)
+            items.append(shrunk)
+            cut = cut or inner
+        return items, cut
+    text = _elide(str(value), _STRING_CHARS)
+    return text, True
+
+
+def _shrink_issue(issue: Any) -> tuple[Any, bool]:
+    """One issue with its path, rule, message and fix clipped to 120, 60, 200 and 200 characters."""
+    if not isinstance(issue, Mapping):
+        return _shrink(issue, _DEPTH - 1)
+    out: dict[str, Any] = {}
+    cut = False
+    for raw_key, item in issue.items():
+        key = _elide(str(raw_key), _KEY_CHARS)
+        limit = _ISSUE_CHARS.get(key, _ISSUE_OTHER_CHARS)
+        text: Any
+        if isinstance(item, str):
+            text = _elide(item, limit)
+        elif item is None or isinstance(item, (bool, int, float)):
+            text = item
+        else:
+            text = _elide(json.dumps(item, ensure_ascii=False, default=str), limit)
+        cut = cut or key != raw_key or text != item
+        out[key] = text
+    return out, cut
+
+
+def _envelope_size(status: str, info: ErrorInfo) -> tuple[int, int]:
+    """Estimated tokens and characters of the compact envelope that carries ``info``."""
+    body = {
+        "status": status,
+        "error": info.model_dump(mode="json", exclude_none=True, exclude_defaults=True),
+        "elapsed_ms": 9_999_999,
+    }
+    text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+    return _tokens(text), len(text)
+
+
+def _tokens(text: str) -> int:
+    """Tokens of ``text``: the larger of the o200k_base count (when tiktoken is usable) and the estimate.
+
+    The estimate alone undercounts long runs of one letter, which tokenize
+    two or three characters at a time, so both are taken.
+    """
+    return max(estimate_tokens(text), count_tokens(text))
+
+
+def _budget(issues: int) -> int:
+    return min(ERROR_BUDGET + ISSUE_TOKENS * issues, RESULT_CEILING_TOKENS)
+
+
+def _fits(status: str, info: ErrorInfo, issues: int, headroom: int = 0) -> bool:
+    tokens, chars = _envelope_size(status, info)
+    # Keep 3% in hand for the envelope keys a client adds and for tokenizer drift.
+    return tokens * 103 <= (_budget(issues) - headroom) * 100 and chars <= RESULT_CEILING_CHARS
+
+
+def _protected(key: str) -> bool:
+    return key in ("detail", "issues") or key.endswith("_left_out")
+
+
+def _trim_once(details: dict[str, Any]) -> bool:
+    """Make the largest value of ``details`` smaller. Returns False when nothing is left to trim."""
+    sizes = [
+        (len(json.dumps(value, ensure_ascii=False, default=str)), key)
+        for key, value in details.items()
+        if not _protected(key)
+    ]
+    if not sizes:
+        return False
+    size, key = max(sizes)
+    value = details[key]
+    if key == "stderr_tail" and isinstance(value, str) and "\n" in value:
+        # ffmpeg's stderr loses its oldest line, so every kept line stays whole and readable.
+        details[key] = value.split("\n", 1)[1]
+    elif isinstance(value, list) and len(value) > 1:
+        drop = len(value) - len(value) // 2
+        details[key] = value[: len(value) // 2]
+        _add_left_out(details, key, drop)
+    elif isinstance(value, str) and len(value) > 40:
+        details[key] = _elide(value, max(len(value) // 2, 40))
+    elif isinstance(value, list):
+        # A list down to one entry goes entirely; its count keeps the total right.
+        del details[key]
+        _add_left_out(details, key, len(value))
+    else:
+        del details[key]
+        left = details.get("left_out")
+        names = left if isinstance(left, list) else []
+        details["left_out"] = sorted({*(str(n) for n in names), key})[:LINE_LIMIT]
+    return True
+
+
+def _fit_error(status: str, info: ErrorInfo, *, headroom: int = 0) -> tuple[ErrorInfo, bool]:
+    """Cut ``info`` until its envelope is within budget: 500 tokens plus 90 for each issue kept.
+
+    The parts other than the issues are fitted into 500 tokens first, largest
+    value first: a list loses half its entries, a string half its length, and
+    anything else is dropped and named in ``left_out``. Then issues are kept in
+    order while each one still fits its 90 tokens. Returns the fitted error and
+    whether anything was cut.
+    """
+    details = dict(info.details)
+    issues = details.pop("issues", None)
+    cut = False
+    current = info.model_copy(update={"details": details})
+    while not _fits(status, current, 0, headroom):
+        if not _trim_once(details):
+            if len(current.message) > 200:
+                current = current.model_copy(update={"message": _clip(current.message, 200)})
+            elif current.fix is not None and len(current.fix) > 120:
+                current = current.model_copy(update={"fix": _clip(current.fix, 120)})
+            else:
+                break
+        else:
+            current = current.model_copy(update={"details": details})
+        cut = True
+    if not isinstance(issues, list):
+        if issues is not None:
+            details["issues"] = issues
+            current = current.model_copy(update={"details": details})
+        return current, cut
+    # Issues are added one at a time, each costing its own tokens plus a separator;
+    # the sum is checked against the whole envelope at the end and trimmed again if needed.
+    base = dict(details)
+    base["issues"] = []
+    _add_left_out(base, "issues", len(issues))
+    used, chars = _envelope_size(status, current.model_copy(update={"details": base}))
+    kept: list[Any] = []
+    for issue in issues:
+        text = json.dumps(issue, separators=(",", ":"), ensure_ascii=False, default=str)
+        cost, size = _tokens(text) + 1, len(text) + 1
+        if (used + cost) * 103 > (_budget(len(kept) + 1) - headroom) * 100:
+            break
+        if chars + size > RESULT_CEILING_CHARS:
+            break
+        used, chars = used + cost, chars + size
+        kept.append(issue)
+    while True:
+        trial = dict(details)
+        trial["issues"] = kept
+        _add_left_out(trial, "issues", len(issues) - len(kept))
+        candidate = current.model_copy(update={"details": trial})
+        if not kept or _fits(status, candidate, len(kept), headroom):
+            break
+        kept = kept[:-1]
+    return candidate, cut or len(kept) < len(issues)
+
+
+def _write_error_detail(
+    config: Config,
+    status: str,
+    code: str,
+    message: str,
+    fix: str | None,
+    details: Mapping[str, Any],
+) -> str | None:
+    """Write everything an error carried to ``<cache>/errors/<key>.json``. Returns its display path, or None when it cannot be written."""
+    document = {
+        "schema": "error/1",
+        "status": status,
+        "code": code,
+        "message": message,
+        "fix": fix,
+        "details": dict(details),
+    }
+    try:
+        text = json.dumps(document, indent=1, sort_keys=True, ensure_ascii=False, default=str)
+        path = config.cache_path(ERROR_NAMESPACE, cache_key(text), ".json")
+        written = config.write_text(path, text + "\n")
+        return config.display_path(written)
+    except (CutsceneError, OSError, ValueError, TypeError):
+        logging.getLogger("cutscene").debug("could not write the error detail file", exc_info=True)
+        return None
+
+
+def _error_info(exc: CutsceneError, config: Config | None = None) -> ErrorInfo:
+    """An error for the envelope, within its token budget. See :func:`_fitted_error`."""
+    return _fitted_error(exc.status, exc.code, exc.message, exc.fix, exc.details, config=config)
+
+
+def _fitted_error(
+    status: str,
+    code: str,
+    message: str,
+    fix: str | None,
+    raw_details: Mapping[str, Any],
+    *,
+    config: Config | None = None,
+) -> ErrorInfo:
+    """An error for the envelope, within its token budget.
+
+    The message is clipped to 600 characters and the fix to 300. In
+    ``details``, ``issues`` keeps at most ``MAX_ERROR_ISSUES`` entries with
+    each field clipped, ``stderr_tail`` keeps 8 lines of at most 120
+    characters, every other list keeps ``LINE_LIMIT`` entries and every string
+    300 characters, and each cut list says how many entries it left out in
+    ``<key>_left_out``. The whole envelope then fits ``ERROR_BUDGET`` tokens
+    plus ``ISSUE_TOKENS`` per issue kept, and never passes 14,000 tokens or
+    48,000 characters. When anything was cut and a configuration is given,
+    the full error goes to a detail file in the ``errors`` cache namespace
+    and ``details["detail"]`` names it, unless the tool already named one.
+    """
+    raw = dict(raw_details)
+    details: dict[str, Any] = {}
+    cut = False
+    issues = raw.pop("issues", None)
+    tail = raw.pop("stderr_tail", None)
+    shrunk, cut = _shrink(raw)
+    details.update(shrunk)
     if isinstance(tail, str):
         details["stderr_tail"] = _tail(tail)
-    return ErrorInfo(code=exc.code, message=_clip(exc.message, 600), fix=exc.fix, details=details)
+        cut = cut or details["stderr_tail"] != tail
+    elif tail is not None:
+        details["stderr_tail"], inner = _shrink(tail)
+        cut = cut or inner
+    if isinstance(issues, (list, tuple)):
+        kept = []
+        for issue in list(issues)[:MAX_ERROR_ISSUES]:
+            small, inner = _shrink_issue(issue)
+            kept.append(small)
+            cut = cut or inner
+        details["issues"] = kept
+        _add_left_out(details, "issues", len(issues) - len(kept))
+        cut = cut or len(issues) > len(kept)
+    elif issues is not None:
+        details["issues"], inner = _shrink(issues)
+        cut = cut or inner
+    shown_message = _clip(message, _MESSAGE_CHARS)
+    shown_fix = _clip(fix, _FIX_CHARS) if fix is not None else None
+    info = ErrorInfo(
+        code=_elide(code, _KEY_CHARS), message=shown_message, fix=shown_fix, details=details
+    )
+    # Leave room for the detail path, printed absolute when the cache is outside the project.
+    headroom = 60 if config is not None and "detail" not in details else 0
+    info, trimmed = _fit_error(status, info, headroom=headroom)
+    cut = (
+        cut
+        or trimmed
+        or len(" ".join(message.split())) > _MESSAGE_CHARS
+        or (fix is not None and len(" ".join(fix.split())) > _FIX_CHARS)
+    )
+    if cut and config is not None and "detail" not in info.details:
+        shown = _write_error_detail(config, status, code, message, fix, raw_details)
+        if shown is not None:
+            info = info.model_copy(update={"details": {**info.details, "detail": shown}})
+            info, _ = _fit_error(status, info)
+    return info
 
 
-def envelope_for_exception(exc: BaseException, *, elapsed_ms: int = 0) -> Envelope:
+def envelope_for_exception(
+    exc: BaseException, *, elapsed_ms: int = 0, config: Config | None = None
+) -> Envelope:
     """Turn an exception into an envelope. See ``cutscene.errors`` for the mapping.
 
     Every typed error, the ffmpeg errors of ``cutscene.core.ffmpeg`` included,
     is a :class:`cutscene.errors.CutsceneError` and maps through its own
     ``status`` and ``code``. An ``OSError`` becomes ``io_error`` and anything
-    else ``internal``.
+    else ``internal``. The error always fits its token budget (see
+    :func:`_fitted_error`); with ``config``, whatever was cut is written to a
+    detail file in the ``errors`` cache namespace and ``details["detail"]``
+    names it.
     """
     if isinstance(exc, Contradiction):
         result = exc.result
@@ -798,12 +1141,12 @@ def envelope_for_exception(exc: BaseException, *, elapsed_ms: int = 0) -> Envelo
         return Envelope(
             status="contradiction",
             result=result if isinstance(result, dict) else None,
-            error=_error_info(exc),
+            error=_error_info(exc, config),
             verified=exc.verified or None,
             elapsed_ms=elapsed_ms,
         )
     if isinstance(exc, CutsceneError):
-        return Envelope(status=exc.status, error=_error_info(exc), elapsed_ms=elapsed_ms)
+        return Envelope(status=exc.status, error=_error_info(exc, config), elapsed_ms=elapsed_ms)
     status = getattr(exc, "status", None)
     if isinstance(status, str) and status in STATUSES and status != "ok":
         details = {
@@ -813,20 +1156,20 @@ def envelope_for_exception(exc: BaseException, *, elapsed_ms: int = 0) -> Envelo
         }
         return Envelope(
             status=cast(Status, status),
-            error=ErrorInfo(code=status, message=_clip(str(exc), 600), details=details),
+            error=_fitted_error(status, status, str(exc), None, details, config=config),
             elapsed_ms=elapsed_ms,
         )
     if isinstance(exc, OSError):
         return Envelope(
             status="error",
-            error=ErrorInfo(
-                code="io_error", message=f"{type(exc).__name__}: {exc.strerror or exc}"
+            error=_fitted_error(
+                "error", "io_error", f"{type(exc).__name__}: {exc.strerror or exc}", None, {}
             ),
             elapsed_ms=elapsed_ms,
         )
     return Envelope(
         status="error",
-        error=ErrorInfo(code="internal", message=_clip(f"{type(exc).__name__}: {exc}", 600)),
+        error=_fitted_error("error", "internal", f"{type(exc).__name__}: {exc}", None, {}),
         elapsed_ms=elapsed_ms,
     )
 
@@ -861,11 +1204,9 @@ def call_tool(
             except ValidationError as exc:
                 issues = issues_from_error(spec.input, raw, exc)
                 first = issues[0] if issues else None
-                details: dict[str, Any] = {
-                    "issues": [i.to_json_dict() for i in issues[:MAX_ERROR_ISSUES]]
-                }
-                if len(issues) > MAX_ERROR_ISSUES:
-                    details["issues_left_out"] = len(issues) - MAX_ERROR_ISSUES
+                # Every issue goes into the error; the envelope keeps what fits its
+                # budget and the detail file holds the rest.
+                details: dict[str, Any] = {"issues": [i.to_json_dict() for i in issues]}
                 raise InvalidInput(
                     f"the input for {spec.name} has {len(issues)} problem(s)"
                     + (f"; first: {first.path or '/'} {first.message}" if first else ""),
@@ -893,7 +1234,7 @@ def call_tool(
             elapsed_ms=_elapsed_ms(started),
         )
     except Exception as exc:  # noqa: BLE001 - every failure becomes an envelope
-        envelope = envelope_for_exception(exc, elapsed_ms=_elapsed_ms(started))
+        envelope = envelope_for_exception(exc, elapsed_ms=_elapsed_ms(started), config=ctx.config)
         if envelope.error is not None and envelope.error.code == "internal":
             ctx.logger.exception("tool %s failed", name)
     _log_call(ctx, name, envelope, images)

@@ -28,7 +28,10 @@ from pydantic.fields import FieldInfo
 from cutscene.schemas.base import pointer
 from cutscene.schemas.validation import Issue
 
-__all__ = ["issues_from_error", "model_issues"]
+__all__ = ["NAME_CHARS", "issues_from_error", "model_issues"]
+
+NAME_CHARS = 40
+"""Longest key name from the caller's data that an issue prints; longer ones keep both ends around ``...``."""
 
 _TYPE_WORDS = {
     "float_type": "a number",
@@ -70,7 +73,7 @@ def issues_from_error(model: type[BaseModel], data: Any, exc: ValidationError) -
             crop_path = pointer(*crop_parts)
             crop_fields.add(pointer(*field_parts))
             if crop_path not in crops:
-                crops[crop_path] = _crop_issue(crop_path, values)
+                crops[crop_path] = _crop_issue(_shown_pointer(crop_parts), values)
                 order.append(crop_path)
             continue
         path = pointer(*parts)
@@ -96,13 +99,16 @@ def issues_from_error(model: type[BaseModel], data: Any, exc: ValidationError) -
             message = f"{_label(parts)} matches none of the accepted forms ({forms})"
             issues.append(
                 Issue(
-                    path=path, rule="schema.union", message=message, fix=_example_fix(parts, field)
+                    path=_shown_pointer(parts),
+                    rule="schema.union",
+                    message=message,
+                    fix=_example_fix(parts, field),
                 )
             )
             continue
         issues.append(
             Issue(
-                path=path,
+                path=_shown_pointer(parts),
                 rule=f"schema.{kind}",
                 message=_message(err, parts),
                 fix=_fix(model, data, err, parts, field),
@@ -233,11 +239,33 @@ def _crop_issue(path: str, values: Sequence[float]) -> Issue:
     )
 
 
-def _label(parts: Sequence[str | int]) -> str:
+def _shorten(text: str, limit: int = NAME_CHARS) -> str:
+    """``text`` with its middle elided when it is longer than ``limit`` characters."""
+    if len(text) <= limit:
+        return text
+    head = (limit - 3 + 1) // 2
+    return text[:head] + "..." + text[len(text) - (limit - 3 - head) :]
+
+
+def _shown_pointer(parts: Sequence[str | int]) -> str:
+    """The pointer an issue prints: each key taken from the caller's data cut to ``NAME_CHARS``.
+
+    The full pointer is still used to group problems; only the printed one is
+    shortened, so a 6,000-character key costs a few tokens and not thousands.
+    """
+    return pointer(*(_shorten(p) if isinstance(p, str) else p for p in parts))
+
+
+def _raw_label(parts: Sequence[str | int]) -> str:
     for part in reversed(parts):
         if isinstance(part, str):
             return part
     return "the document" if not parts else f"item {parts[-1]}"
+
+
+def _label(parts: Sequence[str | int]) -> str:
+    """The name a message or fix prints for the value at ``parts``, at most ``NAME_CHARS`` characters."""
+    return _shorten(_raw_label(parts))
 
 
 # ---------------------------------------------------------------- field lookup
@@ -436,7 +464,12 @@ def _fix(
         for owner in _owner_models(model, data, parts):
             allowed.extend(info.alias or key for key, info in owner.model_fields.items())
         allowed = sorted(set(allowed))
-        close = difflib.get_close_matches(name, allowed, n=1, cutoff=0.6)
+        raw = _raw_label(parts)
+        close = (
+            difflib.get_close_matches(raw, allowed, n=1, cutoff=0.6)
+            if len(raw) <= 4 * NAME_CHARS
+            else []
+        )
         if close:
             return f'rename "{name}" to "{close[0]}", or remove it'
         if allowed:

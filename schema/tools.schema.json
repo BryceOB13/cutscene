@@ -31,7 +31,7 @@
           "limit": {
             "default": 60,
             "description": "Most rows to return.",
-            "maximum": 500,
+            "maximum": 180,
             "minimum": 1,
             "type": "integer"
           }
@@ -106,7 +106,7 @@
           "budget_tokens": {
             "default": 4000,
             "description": "Most tokens of text to return.",
-            "maximum": 50000,
+            "maximum": 11900,
             "minimum": 200,
             "type": "integer"
           }

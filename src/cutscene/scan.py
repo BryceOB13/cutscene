@@ -39,6 +39,8 @@ from typing import Literal
 
 from pydantic import Field
 
+from cutscene import safefs
+from cutscene.errors import CutsceneError
 from cutscene.schemas.base import Model
 
 __all__ = [
@@ -95,13 +97,27 @@ class ScanReport(Model):
     findings: list[Finding] = Field(default_factory=list, description="Everything found.")
 
 
+def _read_text(path: Path, limit: int = _TEXT_LIMIT) -> str | None:
+    """The text of the regular file at absolute ``path``, opened without following a link at any step.
+
+    None when it is missing, is a link, sits under a link, or cannot be read:
+    the scan never reads a file outside the folder it was given.
+    """
+    try:
+        with safefs.open_read(path) as handle:
+            raw = handle.read(limit)
+    except (OSError, CutsceneError):
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _gitignore(root: Path) -> tuple[set[str], list[str]]:
     """Folder names and file patterns from the top-level ``.gitignore``. Enough for a walk when git is absent."""
     folders = {".git"}
     patterns: list[str] = []
-    path = root / ".gitignore"
-    if path.is_file():
-        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    text = _read_text(root / ".gitignore")
+    if text is not None:
+        for raw in text.splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or line.startswith("!"):
                 continue
@@ -159,11 +175,17 @@ def tracked_files(root: Path) -> tuple[list[Path], Literal["git", "walk"]]:
 def load_terms(root: Path) -> list[str]:
     """The deny list for a repository folder, lowercased. Empty when there is no list."""
     override = os.environ.get(ENV_TERMS, "").strip()
-    path = Path(override).expanduser() if override else root / "local" / "scan_terms.txt"
-    if not path.is_file():
+    if override:
+        # The operator names this file; its folders may be links they chose, the file itself is never followed.
+        named = Path(override).expanduser()
+        path = Path(os.path.realpath(named.parent)) / named.name
+    else:
+        path = root / "local" / "scan_terms.txt"
+    text = _read_text(path)
+    if text is None:
         return []
     terms = []
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip().lower()
         if len(line) >= 3:
             terms.append(line)
@@ -207,12 +229,12 @@ def scan_text(path: str, text: str, terms: list[str] | None = None) -> list[Find
 
 def _sample_manifest(root: Path) -> set[str]:
     """Paths the sample set's manifest lists, relative to the repository folder."""
-    manifest = root / "examples" / "media" / "manifest.json"
-    if not manifest.is_file():
+    text = _read_text(root / "examples" / "media" / "manifest.json")
+    if text is None:
         return set()
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(text)
+    except ValueError:
         return set()
     listed = set()
     for entry in data.get("files", []) if isinstance(data, dict) else []:
@@ -260,14 +282,13 @@ def scan_tree(root: Path) -> ScanReport:
             )
         if rel.name in _GENERATED or size > _TEXT_LIMIT:
             continue
+        # Opened without following a link at any step, so a tracked folder swapped
+        # for a link to somewhere else is skipped, never read through.
         try:
-            fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
+            with safefs.open_read(full) as handle:
+                raw = handle.read(_TEXT_LIMIT + 1)
+        except (OSError, CutsceneError):
             continue
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                continue
-            raw = handle.read(_TEXT_LIMIT + 1)
         if b"\0" in raw[:8192]:
             continue
         findings.extend(scan_text(name, raw.decode("utf-8", errors="replace"), terms))

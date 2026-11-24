@@ -33,6 +33,7 @@ from pydantic import Field, ValidationError
 
 from cutscene.config import data_dir
 from cutscene.errors import InvalidInput, NotFound
+from cutscene.safefs import short_path
 from cutscene.schemas.base import JsonObject, Model, RationalStr, RenditionId, unit
 
 if sys.version_info >= (3, 11):
@@ -63,6 +64,9 @@ __all__ = [
 ]
 
 TASK_ID_PATTERN = r"^[a-z][a-z0-9_]{1,39}$"
+
+_TASKS_LISTED = 20
+"""Most task ids a NotFound error lists (``LINE_LIMIT``); the rest are counted."""
 
 TaskFormat = Literal["lineup", "ramp", "grade", "talking_head", "carousel", "revision", "free"]
 Variant = Literal["lean", "guided", "tooled", "mcp", "raw"]
@@ -465,12 +469,17 @@ def find_task(task_id: str, tasks_dir: str | os.PathLike[str] | None = None) -> 
     if re.match(TASK_ID_PATTERN, task_id) and (folder / "task.toml").is_file():
         return folder
     known = sorted(p.parent.name for p in root.glob("*/task.toml")) if root.is_dir() else []
+    shown = short_path(task_id, 60)
+    listed = known[:_TASKS_LISTED]
+    details: dict[str, Any] = {"task": shown, "known": listed}
+    if len(known) > len(listed):
+        details["known_left_out"] = len(known) - len(listed)
     raise NotFound(
-        f"there is no task named {task_id!r}",
-        fix=("use one of: " + ", ".join(known))
+        f"there is no task named {shown!r}",
+        fix=("use one of: " + ", ".join(listed))
         if known
         else "no tasks are installed in this build",
-        details={"task": task_id, "known": known},
+        details=details,
     )
 
 

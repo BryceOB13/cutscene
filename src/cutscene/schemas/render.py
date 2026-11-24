@@ -293,7 +293,10 @@ class StemOutput(Model):
         description="Which bus it holds. mix is the mastered program."
     )
     path: str = Field(description="Path of a 48 kHz stereo WAV as long as the timeline.")
-    sha256: Sha256 | None = Field(default=None, description="sha256 of the file.")
+    sha256: Sha256 | None = Field(
+        default=None,
+        description="sha256 of the file. Checks measure a stem only when it matches; a stem without it cannot be vouched for.",
+    )
     duration_s: float = Field(ge=0.0, description="Length.", json_schema_extra=_SECONDS)
     silent: bool = Field(
         default=False, description="True when the bus has no sound at all in this edit."
@@ -585,6 +588,10 @@ class Receipt(Model):
     provenance: str = Field(description="Path of provenance.csv.")
     provenance_rows: int = Field(
         ge=0, description="Rows in provenance.csv, all renditions together."
+    )
+    provenance_sha256: Sha256 | None = Field(
+        default=None,
+        description="sha256 of provenance.csv as written. Checks read the file only when it matches; a receipt without it cannot vouch for the file.",
     )
     verified: Verification = Field(description="What the readback found.")
     timings: Timings = Field(default_factory=Timings, description="Wall time by stage.")

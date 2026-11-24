@@ -123,7 +123,7 @@ class ProbeInput(Model):
     loudness: bool = Field(
         default=False, description="Also measure loudness, true peak and digital silence."
     )
-    limit: int = Field(default=60, ge=1, le=500, description="Most rows to return.")
+    limit: int = Field(default=60, ge=1, le=180, description="Most rows to return.")
 
 
 class ProbeOutput(Model):
@@ -159,7 +159,7 @@ class TranscribeInput(Model):
     model: str | None = Field(default=None, description="Engine model name.")
     language: str | None = Field(default=None, description="Language code. Default: detected.")
     budget_tokens: int = Field(
-        default=4000, ge=200, le=50000, description="Most tokens of text to return."
+        default=4000, ge=200, le=11900, description="Most tokens of text to return."
     )
 
 
