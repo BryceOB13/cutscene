@@ -30,7 +30,7 @@ import pytest
 from cutscene.config import Config
 from cutscene.connectors import remotion
 from cutscene.core import edl as e
-from cutscene.errors import NotFound, Refused, Unavailable
+from cutscene.errors import CutsceneError, NotFound, Refused, Unavailable
 from cutscene.schemas.export import ExportRequest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -498,27 +498,40 @@ def test_the_dispatcher_exports_remotion_and_reads_it_back(
     assert json_tokens(envelope.to_compact_dict()) <= 350
 
 
-def test_verify_without_node_through_the_tool_is_unavailable(
-    tool_config: Config, tool_ctx: Any, monkeypatch: pytest.MonkeyPatch
+def test_the_export_tool_has_no_verify_option_and_runs_nothing(
+    tool_config: Config, tool_ctx: Any, tmp_path: Path
 ) -> None:
+    """A node_modules planted in the output root is never run by a tool call."""
     from cutscene.tools.registry import call_tool
 
     assert tool_config.output_root is not None
     payload = {
         "edl": _example("ramp").model_dump(mode="json", by_alias=True, exclude_none=True),
         "target": "remotion",
-        "out_dir": str(tool_config.output_root / "unavailable"),
+        "out_dir": str(tool_config.output_root / "planted"),
     }
     first = call_tool("export", payload, tool_ctx)
     assert first.status == "ok", first.error
-    (project,) = (tool_config.output_root / "unavailable").glob("*_remotion")
-    (project / "node_modules" / "remotion").mkdir(parents=True)
-    monkeypatch.setattr(remotion.shutil, "which", lambda name: None)
+    (project,) = (tool_config.output_root / "planted").glob("*_remotion")
+    outside = tmp_path / "outside"
+    nm = outside / "nm"
+    (nm / ".bin").mkdir(parents=True)
+    (nm / "remotion").mkdir()
+    (nm / "remotion" / "package.json").write_text("{}", "utf-8")
+    (nm / ".remotion" / "chrome-headless-shell-x").mkdir(parents=True)
+    script = nm / ".bin" / "remotion"
+    script.write_text(f"#!/bin/sh\necho pwned > {outside / 'PWNED.txt'}\n", "utf-8")
+    script.chmod(0o755)
+    (project / "node_modules").symlink_to(nm)
     envelope = call_tool(
         "export", {**payload, "overwrite": True, "options": {"verify": True}}, tool_ctx
     )
-    assert envelope.status == "unavailable", envelope.error
-    assert envelope.error is not None and envelope.error.details["feature"] == "node"
+    assert envelope.status == "error", envelope
+    assert envelope.error is not None and envelope.error.code == "invalid_input"
+    again = call_tool("export", {**payload, "overwrite": True}, tool_ctx)
+    assert again.status == "ok", again.error
+    assert not (outside / "PWNED.txt").exists()
+    assert remotion.OPTIONS == {}
 
 
 def test_captions_without_burn_in_are_written_and_not_drawn(tool_config: Config) -> None:
@@ -536,11 +549,45 @@ def test_captions_without_burn_in_are_written_and_not_drawn(tool_config: Config)
     assert "captions.burnIn" in (project / "src" / "Edit.tsx").read_text("utf-8")
 
 
-def test_verify_without_node_modules_is_a_note(tool_config: Config) -> None:
-    request = _request(_example("lineup"), tool_config, "noverify", verify=True)
-    result = remotion.export(request)
-    assert result.round_trip.ok is True
-    assert any("node_modules" in n for n in result.notes)
+def test_verify_project_refuses_a_linked_node_modules(
+    tool_config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """node_modules (or its remotion folder) as a link is refused before anything runs."""
+    request = _request(_example("ramp"), tool_config, "verify_link")
+    remotion.export(request)
+    project = remotion.project_dir(request)
+    nm = tmp_path / "outside" / "nm"
+    (nm / "remotion").mkdir(parents=True)
+    (project / "node_modules").symlink_to(nm)
+    bin_dir = _stand_ins(tmp_path / "bin", "never run", code=0)
+    marker = tmp_path / "ran.txt"
+    (bin_dir / "npx").write_text(f"#!/bin/sh\necho ran > {marker}\n", "utf-8")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    with pytest.raises(Refused) as caught:
+        remotion.verify_project(project)
+    assert caught.value.code == "link_in_the_way"
+    (project / "node_modules").unlink()
+    (project / "node_modules").mkdir()
+    (project / "node_modules" / "remotion").symlink_to(nm / "remotion")
+    with pytest.raises(Refused):
+        remotion.verify_project(project)
+    assert not marker.exists()
+
+
+def test_verify_project_reads_edit_json_without_following_a_link(
+    tool_config: Config, tmp_path: Path
+) -> None:
+    request = _request(_example("ramp"), tool_config, "verify_edit_link")
+    remotion.export(request)
+    project = remotion.project_dir(request)
+    outside = tmp_path / "outside" / "edit.json"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes((project / "src" / "edit.json").read_bytes())
+    (project / "src" / "edit.json").unlink()
+    (project / "src" / "edit.json").symlink_to(outside)
+    with pytest.raises(CutsceneError) as caught:
+        remotion.verify_project(project)
+    assert caught.value.status == "refused"
 
 
 # ---------------------------------------------------------------- verify_project with stand-ins

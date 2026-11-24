@@ -31,6 +31,33 @@ __all__ = [
 
 _RUN = re.compile(r"[A-Za-z]+|[0-9]+|\s+|[^\sA-Za-z0-9]+")
 
+# Blocks where o200k_base stays near one token per character even on random
+# text drawn from the whole block (measured Nov 24, 2026, 100-character random
+# strings, worst of 20): Latin-1 1.03, Latin Extended-A 1.50, Greek, Cyrillic,
+# Hebrew and Arabic 1.60, Armenian 1.28, the Indic scripts 1.54, Thai 1.32,
+# hiragana 1.26, katakana 1.21. Everywhere else a random character can cost
+# as many tokens as it has UTF-8 bytes (Yi, Braille, CJK extension A and
+# Cherokee 3.00, Egyptian hieroglyphs 4.00, emoji 2.31), so those count their
+# byte length, which byte-level BPE never exceeds.
+_DENSE: tuple[tuple[int, int], ...] = (
+    (0x00A0, 0x017F),  # Latin-1 Supplement, Latin Extended-A
+    (0x0370, 0x058F),  # Greek, Cyrillic, Armenian
+    (0x0590, 0x06FF),  # Hebrew, Arabic
+    (0x0900, 0x0DFF),  # Devanagari to Sinhala
+    (0x0E00, 0x0E7F),  # Thai
+    (0x3040, 0x30FF),  # hiragana, katakana
+    (0x4E00, 0x9FFF),  # CJK Unified Ideographs
+    (0xAC00, 0xD7A3),  # Hangul syllables
+)
+
+
+def _wide_weight(char: str) -> int:
+    code = ord(char)
+    for low, high in _DENSE:
+        if low <= code <= high:
+            return 1
+    return len(char.encode("utf-8", "surrogatepass"))
+
 
 def estimate_tokens(text: str) -> int:
     """A token estimate that needs no tokenizer and is the same on every machine.
@@ -39,15 +66,22 @@ def estimate_tokens(text: str) -> int:
     else. A run of letters counts 1, plus a quarter for each letter past the
     seventh. A run of digits counts one per three digits. A run of punctuation
     counts one per three characters, at least 1, and each character outside
-    ASCII in it counts 1 (CJK text runs near one token per character, and an
-    accented letter is often a token of its own). Whitespace counts 1 when it
-    holds a line break and nothing otherwise.
+    ASCII in it counts 1 when its block runs near one token per character
+    (Latin-1, Greek, Cyrillic, Hebrew, Arabic, the Indic scripts, Thai, kana,
+    the main CJK block, Hangul syllables) and its UTF-8 length otherwise, so
+    an emoji counts 4 and a character outside those blocks is never
+    undercounted by more than o200k's own worst case. Whitespace counts 1
+    when it holds a line break and nothing otherwise; a space character
+    outside ASCII counts as any other character outside ASCII.
 
     Against tiktoken's ``o200k_base`` this lands between 0.95 and 1.09 of the
     exact count on eleven samples (prose, packed transcripts, probe tables,
     edit lists, JSON schemas, Markdown, Python and hex-heavy JSON), where a
     flat bytes-per-token rule ranged from 0.44 to 1.54.
-    ``tests/test_tokens.py`` holds the comparison.
+    ``tests/test_tokens.py`` holds the comparison. Random text drawn from the
+    main CJK block or from Hangul syllables measures up to 2.4 o200k tokens a
+    character, so a quoted value cut by this estimate can run that much over
+    in those two blocks; ordinary CJK and Korean text runs near 1.
     """
     if not text:
         return 0
@@ -61,9 +95,11 @@ def estimate_tokens(text: str) -> int:
             total += math.ceil(len(run) / 3)
         elif first.isspace():
             total += 1.0 if "\n" in run else 0.0
+            total += sum(_wide_weight(char) for char in run if not char.isascii())
         else:
-            wide = sum(1 for char in run if not char.isascii())
-            total += max(1.0, wide + (len(run) - wide) / 3.0)
+            ascii_count = sum(1 for char in run if char.isascii())
+            wide = sum(_wide_weight(char) for char in run if not char.isascii())
+            total += max(1.0, wide + ascii_count / 3.0)
     return max(math.ceil(total), 1)
 
 

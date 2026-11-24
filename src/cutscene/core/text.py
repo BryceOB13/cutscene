@@ -74,6 +74,7 @@ import subprocess
 import time
 import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -82,7 +83,14 @@ from pydantic import Field, ValidationError
 from cutscene import safefs
 from cutscene.config import cache_key
 from cutscene.core import _files
-from cutscene.errors import CutsceneError, InvalidInput, NotFound, ToolError, Unavailable
+from cutscene.errors import (
+    CutsceneError,
+    InvalidInput,
+    NotFound,
+    Refused,
+    ToolError,
+    Unavailable,
+)
 from cutscene.safefs import WriteLog
 from cutscene.schemas.base import Model
 from cutscene.schemas.issues import issues_from_error
@@ -479,11 +487,42 @@ def _font_file(font_ref: str, pack: PackBundle | None) -> Path | None:
     return None
 
 
-def _load_font(path: Path | None, size: float) -> ImageFont.FreeTypeFont:
+@dataclass(frozen=True)
+class _FontData:
+    """A font file's bytes, read once through the read roots, and the name to show in messages."""
+
+    name: str
+    data: bytes
+
+
+_FONT_LIMIT = 64 << 20
+"""The largest font file read (64 MB); real TrueType and OpenType files run well under it."""
+
+
+def _read_font(path: Path | None, config: Config) -> _FontData | None:
+    """The bytes of the font at ``path``, read through the configuration.
+
+    The open follows no link and refuses a file with more than one hard link
+    (``Config.open_read``), so a pack cannot draw with a font whose other name
+    lies outside the roots, and the bytes drawn are the bytes that were
+    checked: nothing opens the font by name later.
+    """
+    if path is None:
+        return None
+    data = config.read_bytes(path, limit=_FONT_LIMIT + 1, builtin_packs=True)
+    if len(data) > _FONT_LIMIT:
+        raise InvalidInput(
+            f"font file {path.name} is over {_FONT_LIMIT >> 20} MB",
+            fix="point the style's font at a TrueType or OpenType file in the pack",
+        )
+    return _FontData(name=path.name, data=data)
+
+
+def _load_font(font_data: _FontData | None, size: float) -> ImageFont.FreeTypeFont:
     from PIL import ImageFont
 
     size = round(max(size, 1.0), 2)
-    if path is None:
+    if font_data is None:
         font = ImageFont.load_default(size=size)
         if not isinstance(font, ImageFont.FreeTypeFont):
             raise Unavailable(
@@ -493,10 +532,12 @@ def _load_font(path: Path | None, size: float) -> ImageFont.FreeTypeFont:
             )
         return font
     try:
-        return ImageFont.truetype(str(path), size=size, layout_engine=ImageFont.Layout.BASIC)
+        return ImageFont.truetype(
+            io.BytesIO(font_data.data), size=size, layout_engine=ImageFont.Layout.BASIC
+        )
     except OSError as exc:
         raise InvalidInput(
-            f"font file {path.name} could not be read: {exc}",
+            f"font file {font_data.name} could not be read: {exc}",
             fix="point the style's font at a TrueType or OpenType file in the pack",
         ) from None
 
@@ -531,13 +572,13 @@ def _drawable(lines: Sequence[str], font: ImageFont.FreeTypeFont) -> tuple[list[
     return drawn, left[:_MISSING_LIMIT]
 
 
-def _font_identity(path: Path | None) -> str:
-    if path is None:
+def _font_identity(font_data: _FontData | None) -> str:
+    """The cache identity of a font: the sha256 of the bytes that were read and will be drawn."""
+    if font_data is None:
         import PIL
 
         return f"pillow-default-{PIL.__version__}"
-    st = path.lstat()
-    return f"{path}|{st.st_size}|{st.st_mtime_ns}"
+    return _sha256_bytes(font_data.data)
 
 
 # ---------------------------------------------------------------- the cache
@@ -755,7 +796,7 @@ def render_text(
             emphasis=emphasis,
             out=out,
         )
-    font_path = _font_file(style.font, pack)
+    font_data = _read_font(_font_file(style.font, pack), config)
     keyed_on = {
         "v": CACHE_VERSION,
         "renderer": "pillow",
@@ -766,7 +807,7 @@ def render_text(
         "box_width": int(box_width),
         "align": align,
         "emphasis": list(emphasis),
-        "font": _font_identity(font_path),
+        "font": _font_identity(font_data),
     }
     key = cache_key(json.dumps(keyed_on, sort_keys=True))
     cached = _cache_get(config, key, keyed_on)
@@ -789,7 +830,7 @@ def render_text(
         )
 
     size = style.size_px * scale
-    font = _load_font(font_path, size)
+    font = _load_font(font_data, size)
     marks = _emphasis_marks(lines, list(emphasis))
     drawn_lines, missing = _drawable(lines, font)
     shrunk = False
@@ -802,7 +843,7 @@ def render_text(
             break
         shrunk = True
         size = max(_MIN_FONT_PX, size * box_width / block_w * 0.995)
-        font = _load_font(font_path, size)
+        font = _load_font(font_data, size)
     data = _files.image_bytes(image, "PNG", optimize=False)
     _place(data, out, config)
     digest = _sha256_bytes(data)
@@ -990,8 +1031,9 @@ def render_card(
     base = resolve_style(None, pack)
     factor = canvas_factor(width, pack)
     card_font = pack.pack.brand.fonts.get("card") if pack is not None else None
-    font_path = (
-        pack.resolve(card_font) if pack is not None and card_font else _font_file(base.font, pack)
+    font_data = _read_font(
+        pack.resolve(card_font) if pack is not None and card_font else _font_file(base.font, pack),
+        config,
     )
     card = PILImage.new("RGB", (width, height), _rgb(ground))
     blocks: list[tuple[list[str], ImageFont.FreeTypeFont, float]] = []
@@ -1000,12 +1042,12 @@ def render_card(
         if not value or not value.strip():
             continue
         size = base.size_px * ratio * factor
-        font = _load_font(font_path, size)
+        font = _load_font(font_data, size)
         lines, _ = _drawable(_fit_lines(value, font, room), font)
         widest = _measure(lines, font)
         if widest > room:
             size = max(_MIN_FONT_PX, size * room / widest)
-            font = _load_font(font_path, size)
+            font = _load_font(font_data, size)
         blocks.append((lines, font, size))
     if blocks:
         from PIL import ImageDraw
@@ -1104,8 +1146,9 @@ def render_html(
     Every ``{{name}}`` placeholder is replaced by ``values[name]``, HTML-escaped;
     a placeholder with no value becomes empty. Relative links in the template
     resolve against the template's folder, so a pack's fonts and images load.
-    The page runs with a throwaway profile in a fresh folder under the
-    ``text`` cache namespace, scripts and network requests blocked (a content
+    The page runs with a throwaway profile in a private temporary folder
+    outside every folder a tool writes (:class:`cutscene.safefs.PrivateDir`),
+    scripts and network requests blocked (a content
     security policy, a host resolver that resolves nothing, and blocked http,
     https and websocket URLs), and a device scale of 1. Every request the page
     makes is intercepted: only ``data:`` URLs and ``file:`` URLs whose real
@@ -1171,7 +1214,7 @@ def _html_png(
             page, width=width, height=height, transparent=transparent, allowed=allowed
         )
     else:
-        with _ChromeSession(chrome, config, config.cache_path("text", "chrome")) as fresh:
+        with _ChromeSession(chrome, config) as fresh:
             png = fresh.screenshot(
                 page, width=width, height=height, transparent=transparent, allowed=allowed
             )
@@ -1215,7 +1258,7 @@ def _require_chrome(config: Config) -> str:
 
 
 @contextlib.contextmanager
-def chrome_session(config: Config, work_dir: Path) -> Iterator[None]:
+def chrome_session(config: Config) -> Iterator[None]:
     """Keep one headless Chrome open for every template drawn inside the ``with`` block.
 
     Drawing many captions with a template style starts Chrome once instead
@@ -1228,7 +1271,7 @@ def chrome_session(config: Config, work_dir: Path) -> Iterator[None]:
     if chrome is None or os.name != "posix" or _session_var.get() is not None:
         yield
         return
-    session = _ChromeSession(chrome, config, work_dir)
+    session = _ChromeSession(chrome, config)
     token = _session_var.set(session)
     try:
         yield
@@ -1240,17 +1283,24 @@ def chrome_session(config: Config, work_dir: Path) -> Iterator[None]:
 class _ChromeSession:
     """Headless Chrome driven over the DevTools protocol on a pipe (file descriptors 3 and 4).
 
-    Its profile and pages live in a fresh folder named ``chrome-<16 hex>``
-    inside ``work_dir`` (which must be inside the write roots); the folder is
-    this session's own and is deleted when the session closes.
+    Chrome opens its profile by name and keeps writing into it while it
+    runs, so the profile and the pages live in a :class:`cutscene.safefs.PrivateDir`:
+    a fresh 0700 folder in the system's temporary folder, outside every
+    folder a tool writes, which no tool call can name or plant a link in.
+    The ``profile`` folder is made before Chrome starts, checked to be the
+    same folder after it exits, and the whole private folder is deleted when
+    the session closes with a walk that follows no link.
     """
 
-    def __init__(self, chrome: str, config: Config, work_dir: Path) -> None:
+    def __init__(self, chrome: str, config: Config) -> None:
         self.chrome = chrome
         self.config = config
         self._log = WriteLog()
-        parent = config.make_dirs(work_dir, log=self._log)
-        self._dir = safefs.make_fresh_dir(parent, "chrome", self._log)
+        self._private = safefs.PrivateDir("chrome", avoid=config.write_roots())
+        self._dir = self._private.path
+        os.mkdir(self._dir / "profile", 0o700)
+        profile = os.lstat(self._dir / "profile")
+        self._profile = (profile.st_dev, profile.st_ino)
         self._allowed: tuple[Path, ...] = ()
         self._proc: subprocess.Popen[bytes] | None = None
         self._next_id = 0
@@ -1337,8 +1387,26 @@ class _ChromeSession:
             for fd in (self._write, self._read):
                 with contextlib.suppress(OSError):
                     os.close(fd)
-        with contextlib.suppress(CutsceneError, OSError):
-            self.config.remove_tree(self._dir, self._log)
+        try:
+            moved = self._profile_moved()
+        finally:
+            self._private.remove()
+        if moved:
+            raise Refused(
+                "Chrome's private profile folder was replaced while it ran; the drawing is discarded",
+                code="link_in_the_way",
+                fix="run the render again; nothing else may write into cutscene's temporary folders",
+            )
+
+    def _profile_moved(self) -> bool:
+        """True when ``profile`` is no longer the folder made before Chrome started."""
+        try:
+            st = os.lstat(self._dir / "profile")
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != self._profile
 
     # -- protocol
 
@@ -1505,7 +1573,8 @@ class _ChromeSession:
         """
         self._pages += 1
         html_path = self._dir / f"page{self._pages}.html"
-        self.config.write_text(html_path, page, overwrite=False, log=self._log)
+        with safefs.open_write(html_path, overwrite=False, log=self._log) as handle:
+            handle.write(page.encode("utf-8"))
         folders = [self._dir]
         for folder in allowed:
             with contextlib.suppress(OSError, RuntimeError):
@@ -1561,7 +1630,7 @@ class _ChromeSession:
             with contextlib.suppress(ToolError):
                 self._send("Target.closeTarget", {"targetId": target})
             with contextlib.suppress(CutsceneError, OSError):
-                self.config.remove(html_path, self._log)
+                safefs.remove_file(html_path, self._log)
         data = base64.b64decode(shot["data"])
         return _exact_size(data, width, height)
 

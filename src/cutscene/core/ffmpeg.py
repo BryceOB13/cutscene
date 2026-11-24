@@ -54,6 +54,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import threading
@@ -1243,20 +1244,27 @@ def bound_luts(chain: Sequence[str], config: Any) -> Iterator[LutBinding]:
     ``lut3d`` opens its file by name and picks the format from the name's
     suffix, so it cannot read ``/dev/fd/N``. Each LUT is read here through
     the configuration (``Config.read_bytes``: inside the roots, no link
-    followed, one hard link) and copied with ``O_EXCL`` into a fresh folder
-    of this call's own under the cache's ``looks`` namespace, which is then
-    made read-only. The filter names the copy relative to that folder, and
-    the runner starts ffmpeg inside it through a descriptor (``cwd``), so no
-    link or moved folder on the way can change the file read. The folder is
-    deleted when the block ends. With no configuration (``config`` None) the
-    strings are returned unchanged, as before this check existed.
+    followed, one hard link) and copied with ``O_EXCL`` into a
+    :class:`cutscene.safefs.PrivateDir`: a fresh 0700 folder in the system's
+    temporary folder, outside every folder a tool writes, which no tool call
+    can name or plant a link in. The folder is then made read-only, the
+    filter names each copy relative to it, and the runner starts ffmpeg
+    inside it through a descriptor (``cwd``), so no link or moved folder on
+    the way can change the file read. When the block ends without an error
+    the folder and every copy must still be the ones made (same inode, a
+    regular file with one link), or the call is refused; the folder is
+    deleted either way with a walk that follows no link. With no
+    configuration (``config`` None) the strings are returned unchanged, as
+    before this check existed.
     """
     if config is None or not any(_LUT_ENTRY.fullmatch(entry) for entry in chain):
         yield LutBinding(list(chain))
         return
     log = safefs.WriteLog()
-    folder = config.work_dir("looks", log)
+    private = safefs.PrivateDir("looks", avoid=config.write_roots())
+    folder = private.path
     out: list[str] = []
+    made: dict[str, tuple[int, int]] = {}
     fd: int | None = None
     try:
         for index, entry in enumerate(chain):
@@ -1266,23 +1274,37 @@ def bound_luts(chain: Sequence[str], config: Any) -> Iterator[LutBinding]:
                 continue
             source = Path(unescape_filter_value(match.group("path")))
             name = f"lut{index:02d}.cube"
-            config.write_bytes(
-                folder / name,
-                config.read_bytes(source, builtin_packs=True),
-                overwrite=False,
-                log=log,
-            )
+            data = config.read_bytes(source, builtin_packs=True)
+            with safefs.open_write(folder / name, overwrite=False, log=log) as handle:
+                handle.write(data)
+            st = os.lstat(folder / name)
+            made[name] = (st.st_dev, st.st_ino)
             out.append(f"lut3d=file={name}:interp=tetrahedral")
         fd = safefs.open_folder(folder)
         os.fchmod(fd, 0o500)
         yield LutBinding(out, fd)
+        changed = [name for name, ident in made.items() if not _same_copy(folder / name, ident)]
+        if changed or not private.same_folder():
+            raise errors.Refused(
+                f"the LUT copies ffmpeg read were replaced while it ran ({', '.join(changed) or 'the folder'})",
+                code="link_in_the_way",
+                fix="run the render again; nothing else may write into cutscene's temporary folders",
+            )
     finally:
         if fd is not None:
             with contextlib.suppress(OSError):
                 os.fchmod(fd, 0o700)
             os.close(fd)
-        with contextlib.suppress(errors.CutsceneError, OSError):
-            config.remove_tree(folder, log)
+        private.remove()
+
+
+def _same_copy(path: Path, ident: tuple[int, int]) -> bool:
+    """True when ``path`` is still the regular file with one link that was written."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (st.st_dev, st.st_ino) == ident
 
 
 def _shown(path: Arg) -> str:

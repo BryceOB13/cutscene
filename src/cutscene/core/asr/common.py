@@ -24,16 +24,18 @@ from typing import Any, cast
 
 import numpy as np
 
-from cutscene.errors import Unavailable
+from cutscene.errors import InvalidInput, Unavailable
 from cutscene.schemas.transcript import TranscriptSegment, Word
 
 __all__ = [
     "ASR_SAMPLE_RATE",
     "apple_silicon",
+    "check_model_name",
     "forget_audio",
     "group_words",
     "hf_snapshot",
     "install_fix",
+    "is_local_model",
     "load_audio",
     "loudness_module",
     "module_present",
@@ -137,6 +139,48 @@ def forget_audio() -> None:
     """Release the decoded audio :func:`load_audio` keeps."""
     with _AUDIO_LOCK:
         _AUDIO_MEMO.clear()
+
+
+# ---------------------------------------------------------------- model names
+
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,95})?")
+
+
+def check_model_name(model: str) -> str:
+    """``model`` when it is a model name a tool call may give, else :class:`InvalidInput`.
+
+    A tool call names a model, never a file: a short name (``large-v3-turbo``,
+    ``small.en``) or a Hugging Face repository (``mlx-community/whisper-large-v3-turbo``),
+    which each engine looks up in its own models folder or the Hugging Face
+    cache. A path (``/``, ``\\``, ``~`` or ``..``), a ``.bin`` file or any other
+    character is refused, so a call cannot point an engine at a folder or a
+    file anywhere on disk. A local model folder or file comes only from the
+    operator's configuration (``asr_model``, ``WHISPER_CPP_MODELS``).
+    """
+    text = model.strip()
+    if (
+        not _MODEL_NAME.fullmatch(text)
+        or ".." in text
+        or text.lower().endswith(".bin")
+        or Path(text).expanduser().is_absolute()
+    ):
+        shown = re.sub(r"[^A-Za-z0-9._/-]", "?", text[:40])
+        raise InvalidInput(
+            f"model {shown!r} is not a model name",
+            fix='name a model such as "large-v3-turbo"; a local model folder or file is set by '
+            "asr_model in the configuration, not by a tool call",
+        )
+    return text
+
+
+def is_local_model(model: str) -> bool:
+    """True when ``model`` names a local folder or file: an absolute path, or one under ``~``.
+
+    Only the operator's configuration can give one (tool calls pass
+    :func:`check_model_name`). A relative name is never a path, so it can
+    never resolve against the process's working folder.
+    """
+    return Path(model).expanduser().is_absolute()
 
 
 # ---------------------------------------------------------------- model weights

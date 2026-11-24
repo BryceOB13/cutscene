@@ -37,7 +37,6 @@ engines and weights raise ``Unavailable`` with feature ``asr`` or
 
 from __future__ import annotations
 
-import glob as globmod
 import json
 import os
 import re
@@ -55,6 +54,7 @@ from cutscene.core import ffmpeg as ff
 from cutscene.core.asr import ENGINES, RECOGNIZERS, AsrEngine, default_engine_name, pick_engine
 from cutscene.core.asr.common import (
     ASR_SAMPLE_RATE,
+    check_model_name,
     forget_audio,
     load_audio,
     loudness_module,
@@ -168,7 +168,6 @@ MEDIA_SUFFIXES: frozenset[str] = frozenset(
 )
 """Files a folder in ``paths`` contributes: video and audio containers, lowercase with the dot."""
 
-_GLOB_CHARS = re.compile(r"[*?\[]")
 _NORM = re.compile(r"[\W_]+", re.UNICODE)
 _EDGE_PUNCT = re.compile(r"^(\W*)(.*?)(\W*)$", re.UNICODE | re.DOTALL)
 _EPS = 1e-6
@@ -1057,49 +1056,19 @@ def timeline_words(
 
 
 def _expand(paths: Sequence[str], config: Config) -> list[Path]:
-    """Files named by ``paths``: files, folders (recursive, ``MEDIA_SUFFIXES``) and globs."""
-    found: dict[str, Path] = {}
+    """Files named by ``paths``: files, folders (recursive, ``MEDIA_SUFFIXES``) and globs.
 
-    def add_dir(folder: Path) -> None:
-        # rglob does not descend into linked folders; a linked file is read only when it
-        # leads inside the roots, and is skipped otherwise.
-        for p in sorted(folder.rglob("*")):
-            if p.suffix.lower() not in MEDIA_SUFFIXES or p.name.startswith("."):
-                continue
-            real = _files.readable(p, config)
-            if real is not None:
-                found.setdefault(str(real), real)
+    The expansion is M1's ``expand_paths``: a pattern's literal folder goes
+    through ``Config.resolve_read`` before anything is listed, the walk under
+    it never follows a link to a folder, and every match is resolved against
+    the roots on its own. A pattern never lists a folder outside the roots,
+    so whether names exist there cannot change the answer.
+    """
+    from cutscene.core.probe import expand_paths
 
-    for entry in paths:
-        text = str(entry).strip()
-        if not text:
-            continue
-        if _GLOB_CHARS.search(text):
-            pattern = Path(text).expanduser()
-            if not pattern.is_absolute():
-                pattern = config.base_dir / pattern
-            matches = sorted(globmod.glob(str(pattern), recursive=True))
-            if not matches:
-                raise NotFound(
-                    f"no file matches {text}", fix="check the pattern, or pass the files themselves"
-                )
-            for m in matches:
-                try:
-                    real = config.resolve_read(m)
-                except CutsceneError:
-                    # A match that leads out of the roots is skipped, not read.
-                    continue
-                if real.is_dir():
-                    add_dir(real)
-                elif real.is_file():
-                    found.setdefault(str(real), real)
-            continue
-        real = config.resolve_read(text)
-        if real.is_dir():
-            add_dir(real)
-        else:
-            found.setdefault(str(real), real)
-    return list(found.values())
+    entries = [str(entry).strip() for entry in paths if str(entry).strip()]
+    files, _skipped = expand_paths(entries, config, extensions=MEDIA_SUFFIXES)
+    return files
 
 
 def _flag_line(path: str, t: Transcript) -> str | None:
@@ -1155,6 +1124,8 @@ def _cap_flag_lines(lines: Sequence[str], *, budget: int, index: str) -> list[st
 def transcribe_tool(args: TranscribeInput, ctx: ToolContext) -> ToolResult[TranscribeOutput]:
     """Transcribe every file in ``paths`` and return the packed text within ``budget_tokens``."""
     config = ctx.config
+    if args.model is not None:
+        check_model_name(args.model)
     files = _expand(args.paths, config)
     if not files:
         raise NotFound(

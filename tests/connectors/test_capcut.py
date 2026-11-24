@@ -516,6 +516,42 @@ def test_handoff_readback_catches_a_wrong_segment_length(
     assert "03_v3.mp4" in result.round_trip.detail
 
 
+def test_handoff_readback_does_not_read_captions_swapped_for_an_outside_link(
+    tool_config: Config,
+    srt_module: types.ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """captions.srt replaced by a link after the write is read through the roots, so it is refused."""
+    import cutscene.core.probe as probe_module
+
+    outside = tmp_path / "outside" / "secret.srt"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("1\n00:00:00,000 --> 00:00:01,000\nsecret outside text\n", "utf-8")
+    real_probe = probe_module.probe_file
+    swapped: list[Path] = []
+
+    def swap_then_probe(path: Any, *args: Any, **kwargs: Any) -> Any:
+        srt = Path(path).parent / "captions.srt"
+        if not swapped and srt.exists():
+            moved = srt.with_name("moved.srt")
+            os.replace(srt, moved)
+            os.symlink(outside, srt)
+            swapped.append(moved)
+        return real_probe(path, *args, **kwargs)
+
+    monkeypatch.setattr(probe_module, "probe_file", swap_then_probe)
+    reads: list[str] = []
+    real_parse = srt_module.parse_srt
+    monkeypatch.setattr(
+        srt_module, "parse_srt", lambda text: reads.append(text) or real_parse(text)
+    )
+    with pytest.raises(Refused):
+        capcut.export(make_request(tool_config, "talking_head"))
+    assert swapped, "the readback never probed a segment"
+    assert not any("secret outside text" in text for text in reads)
+
+
 def test_handoff_with_a_named_rendition_and_stale_files(
     tool_config: Config, srt_module: types.ModuleType, fake_render: Callable[..., None]
 ) -> None:

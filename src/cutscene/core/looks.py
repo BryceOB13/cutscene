@@ -52,11 +52,13 @@ if TYPE_CHECKING:
     from cutscene.schemas.pack import PackBundle
 
 __all__ = [
+    "EXPRESSION_OPTIONS",
     "LOOK_OPTIONS",
     "apply_look",
     "check_look",
     "delta_e2000",
     "escape_filter_value",
+    "expression_problem",
     "lab_patch",
     "look_filters",
     "srgb_to_lab",
@@ -210,10 +212,66 @@ _OPTIONS: dict[str, dict[str, _Opt]] = {
 LOOK_OPTIONS: dict[str, frozenset[str]] = {name: frozenset(_OPTIONS[name]) for name in LOOK_FILTERS}
 """The option names each allowlisted filter takes. Options that read or write files are left out."""
 
+EXPRESSION_OPTIONS: dict[str, frozenset[str]] = {
+    name: frozenset(option for option, spec in _OPTIONS[name].items() if spec.kind == "expr")
+    for name in LOOK_FILTERS
+}
+"""The options of each filter that take an ffmpeg expression (:func:`expression_problem` checks them)."""
+
 _ARG_TEXT = re.compile(r"^[A-Za-z0-9_.+\-*/() ]{1,200}$")
 _NOISE_FLAG_TEXT = re.compile(r"^[aptu]([+][aptu])*$")
 _RATIONAL_TEXT = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:/[0-9]+(?:\.[0-9]+)?)?$")
 _BOOL_TEXT = {"true": "1", "false": "0", "1": "1", "0": "0"}
+
+EXPRESSION_FUNCTIONS = frozenset(
+    {
+        "abs", "acos", "asin", "atan", "atan2", "between", "bitand", "bitor", "ceil", "clip",
+        "cos", "cosh", "eq", "exp", "floor", "gauss", "gt", "gte", "hypot", "if", "ifnot",
+        "isinf", "isnan", "lerp", "log", "lt", "lte", "max", "min", "mod", "not", "pow",
+        "round", "sgn", "sin", "sinh", "sqrt", "squish", "tan", "tanh", "trunc",
+    }
+)  # fmt: skip
+"""Functions an expression may call: pure ones, whose value depends only on their arguments.
+
+``time`` (the wall clock), ``random``, ``ld`` and ``st`` (stored state),
+``while``, ``root``, ``taylor`` and ``print`` are left out, as is every name not
+listed, so an expression cannot grade two frames differently."""
+
+EXPRESSION_CONSTANTS = frozenset({"PI", "E", "PHI"})
+"""Constants every expression may name."""
+
+FRAME_SIZE_NAMES: dict[str, frozenset[str]] = {"vignette": frozenset({"w", "h", "W", "H"})}
+"""Names a filter's expressions may use that are the same on every frame: the frame's size."""
+
+_EXPR_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_EXPR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def expression_problem(filter_name: str, option: str, text: str) -> str | None:
+    """What makes an expression option unsafe to render, or ``None``.
+
+    An expression may hold numbers, operators, parentheses, the constants
+    ``PI``, ``E`` and ``PHI``, the pure functions of
+    :data:`EXPRESSION_FUNCTIONS` and, for ``vignette``, the frame size. Any
+    other name is refused: the frame variables (``n``, ``t``, ``pos``,
+    ``pts``), ``time`` (the wall clock), ``random`` and the stored state of
+    ``ld`` and ``st`` would grade frames differently, so ``reference_frame``
+    and the provenance check would rebuild another picture than the one
+    delivered.
+    """
+    names = _EXPR_NAME.findall(_EXPR_NUMBER.sub(" ", text))
+    allowed = (
+        EXPRESSION_FUNCTIONS | EXPRESSION_CONSTANTS | FRAME_SIZE_NAMES.get(filter_name, frozenset())
+    )
+    unknown = sorted({name for name in names if name not in allowed})
+    if not unknown:
+        return None
+    shown = ", ".join(unknown[:3]) + (f" and {len(unknown) - 3} more" if len(unknown) > 3 else "")
+    return (
+        f"{filter_name} {option} uses {shown}; an expression may use numbers, PI, E, PHI and "
+        "pure functions such as sin, abs or floor, so every frame gets the same grade"
+    )
+
 
 PROBLEMS_LISTED = 3
 """Problems a refused look lists in its error at most; the rest are counted (``validate_edl``
@@ -309,7 +367,8 @@ def _value_problem(filter_name: str, option: str, opt: _Opt, value: Any) -> str 
         if filter_name == "unsharp" and opt is _UNSHARP_SIZE and int(number) % 2 == 0:
             return f"unsharp {option} must be odd, from 3 to 23"
         return None
-    # "expr": a plain number is range-checked; an expression is passed through.
+    # "expr": a plain number is range-checked; an expression's names are checked
+    # by expression_problem, as a refusal (_look_problems).
     if number is not None and not _in_range(opt, number):
         return f"{filter_name} {option} is {_fmt_number(number)}; it must be {_range_text(opt)}"
     return None
@@ -357,11 +416,17 @@ def _look_problems(look: Look) -> list[tuple[str, str, bool]]:
                     )
                 )
                 continue
+            where = f"/filters/{i}/args/{_escape_pointer(str(option))}"
             problem = _value_problem(name, str(option), spec, value)
             if problem:
-                problems.append(
-                    (f"/filters/{i}/args/{_escape_pointer(str(option))}", problem, False)
-                )
+                problems.append((where, problem, False))
+                continue
+            if spec.kind == "expr" and isinstance(value, str) and _numeric(spec, value) is None:
+                # A name off the expression allowlist is refused like a filter off
+                # the look allowlist: it would grade frames differently.
+                unsafe = expression_problem(name, str(option), value)
+                if unsafe:
+                    problems.append((where, unsafe, True))
     return problems
 
 

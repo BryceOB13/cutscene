@@ -294,6 +294,25 @@ def test_estimate_cost_tool_result_is_compact(tool_ctx: ToolContext) -> None:
 
 
 @pytest.mark.needs_ffmpeg
+@pytest.mark.parametrize("model", ["\u5b57" * 400, "x" * 3000, "\U00013000" * 300])
+def test_an_unpriced_model_id_is_quoted_within_the_budget(
+    tool_ctx: ToolContext, model: str
+) -> None:
+    """A long model id is cut by tokens in the note that quotes it, so the result stays at 250."""
+    env = call_tool("estimate_cost", {"model": model, "edl": _talking_head()}, tool_ctx)
+    assert env.status == "ok", env.error
+    assert env.result is not None
+    note = next(n for n in env.result["notes"] if n.startswith("no list price"))
+    assert "..." in note
+    assert json_tokens(env.to_compact_dict()) <= 250
+    bad = call_tool(
+        "estimate_cost", {"model": "m", "harness": model, "edl": _talking_head()}, tool_ctx
+    )
+    assert bad.status == "error"
+    assert json_tokens(bad.to_compact_dict()) <= 500
+
+
+@pytest.mark.needs_ffmpeg
 def test_estimate_cost_tool_with_ledger_history_is_compact_and_repeatable(
     tool_ctx: ToolContext,
 ) -> None:

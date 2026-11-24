@@ -466,10 +466,12 @@ def render(
     log = WriteLog()
     report(0.0, 1.0, "validating")
     required_features()
+    # A look that grades frames differently is outside policy, so it is refused
+    # before validation would report it as an invalid value.
+    _refuse_frame_varying_looks(doc)
     pack = _load_pack(doc, config, pack)
     media = _seams.media_for_edl(doc, config, pack)
     warnings = _validate(doc, config, pack, media)
-    _refuse_frame_varying_looks(doc)
     plan = build_plan(
         doc,
         config=config,

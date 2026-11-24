@@ -125,13 +125,23 @@ def _check_file_ref(ctx: RuleContext, path: str, ref: str) -> None:
     try:
         real = config.resolve_read(ref, kind="file")
     except PathRefused as exc:
-        roots = ", ".join(config.display_path(r) for r in config.footage_roots[:3]) or "none"
-        ctx.error(
-            path,
-            "asset_inside_roots",
-            f"{ref} resolves outside the allowed roots (footage roots: {roots})",
-            exc.fix or "use a file inside a footage root, or add its folder with --root",
-        )
+        if exc.code == "link_in_the_way":
+            # A hard-linked file inside a root: its other name may lie outside every
+            # root, so it is refused, and the message says so instead of "outside".
+            ctx.error(
+                path,
+                "asset_inside_roots",
+                exc.message,
+                exc.fix or "copy the file into the footage folder instead of linking it",
+            )
+        else:
+            roots = ", ".join(config.display_path(r) for r in config.footage_roots[:3]) or "none"
+            ctx.error(
+                path,
+                "asset_inside_roots",
+                f"{ref} resolves outside the allowed roots (footage roots: {roots})",
+                exc.fix or "use a file inside a footage root, or add its folder with --root",
+            )
     except NotFound:
         folder = (
             Path(os.path.expanduser(ref))

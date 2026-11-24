@@ -301,13 +301,6 @@ def write_ffv1(
     return count
 
 
-FRAME_VARIABLES = frozenset({"n", "t", "pos", "pts", "r", "tb", "N", "T", "PTS", "TB", "random"})
-"""Names in a look's expression that change from frame to frame (or with the frame rate)."""
-
-_EXPRESSION_FILTERS = frozenset({"eq", "hue", "vignette"})
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
 def frame_varying(look: e.Look) -> tuple[str, str] | None:
     """The first part of a look that grades frames differently by their place in time, or None.
 
@@ -316,10 +309,14 @@ def frame_varying(look: e.Look) -> tuple[str, str] | None:
     :func:`apply_look_frame` (and so ``reference_frame`` and the provenance
     check) grades one frame on its own, where the frame number, time and
     position are always those of a first frame. So the renderer refuses
-    ``eval=frame``, an expression that names a frame variable (``n``, ``t``,
-    ``pos``, ``pts``, ``r``, ``tb``) or ``random``, and temporal noise (flags
-    ``t`` or ``a``).
+    ``eval=frame``, temporal noise (flags ``t`` or ``a``) and an expression
+    with any name off M6's expression allowlist
+    (:func:`cutscene.core.looks.expression_problem`): the frame variables,
+    ``time`` (the wall clock), ``random``, ``ld`` and ``st`` and every name not
+    listed. The allowlist, not a list of known bad names, is what decides.
     """
+    from cutscene.core.looks import EXPRESSION_OPTIONS, expression_problem
+
     for i, flt in enumerate(look.filters):
         name = str(flt.name)
         for option, value in (flt.args or {}).items():
@@ -330,14 +327,17 @@ def frame_varying(look: e.Look) -> tuple[str, str] | None:
             if name == "noise" and (option.endswith("_flags") or option.endswith("f")):
                 if "t" in text or "a" in text:
                     return pointer, f"noise flags {text} change the grain from frame to frame"
-            if name in _EXPRESSION_FILTERS and isinstance(value, str):
-                used = sorted(set(_NAME.findall(text)) & FRAME_VARIABLES)
-                if used:
-                    return (
-                        pointer,
-                        f"{name} {option}={text} uses {', '.join(used)}, which changes from frame to frame",
-                    )
+            if (
+                option in EXPRESSION_OPTIONS.get(name, frozenset())
+                and isinstance(value, str)
+                and not _PLAIN_NUMBER.fullmatch(text)
+                and (problem := expression_problem(name, str(option), text)) is not None
+            ):
+                return pointer, problem
     return None
+
+
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 
 
 def refuse_frame_varying(look_id: str, look: e.Look) -> None:

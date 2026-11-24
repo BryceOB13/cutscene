@@ -713,7 +713,7 @@ def _handoff_readback(
         from cutscene.connectors.srt import parse_srt
 
         checked.append("caption cues")
-        back = parse_srt(srt_path.read_text(encoding="utf-8"))
+        back = parse_srt(config.read_text(srt_path))
         cue_ok = len(back) == len(plan.cues) and all(
             a.text == b.text and abs(a.from_ - b.from_) <= 0.001 and abs(a.to - b.to) <= 0.001
             for a, b in zip(back, plan.cues, strict=False)
@@ -1862,8 +1862,8 @@ def _draft_readback(
     return RoundTrip(
         ok=True,
         detail=(
-            f"{len(timeline_names)} timeline file(s) read back as written: {clips} clips, "
-            f"{texts} texts, {sounds} sounds; read_draft gives {len(outcome.storyline)} segments within 1 frame."
+            f"{len(timeline_names)} timeline file(s) read back: {clips} clips, {texts} texts, "
+            f"{sounds} sounds; {len(outcome.storyline)} segments within 1 frame."
         ),
         checked=checked,
     )

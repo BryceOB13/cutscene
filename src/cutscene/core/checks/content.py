@@ -78,6 +78,44 @@ PROVENANCE_MIN_DB_DRAFT = 16.0
 """The floor for a draft render, which encodes faster and smaller. Same measurement: lowest true
 draft frame 21.6 dB (testsrc2), replacements 3.4 to 6.1 dB."""
 
+ENCODE_SLACK_DB = 6.0
+"""How far under its own encode loss a sampled frame may score before it fails the floor.
+
+The fixed floors above were measured on 320x240 renders of ordinary pictures.
+A picture with fine detail everywhere (noise, Conway's life, a small draft)
+loses more to the encoder: a correct final of full-range noise measured
+14.3 dB and one of life 15.7 dB with a grade, under the 18 dB floor. So the
+check also measures the loss itself: the listed reference pictures are
+encoded at the receipt's own settings and decoded back (``_expected_db``),
+and a sample's floor is that PSNR minus this slack when it is lower than the
+fixed floor. The stream encode of a render can lose a little more than this
+frame-by-frame encode (rate control, a reference frame of another picture),
+which the slack covers."""
+
+PROVENANCE_ABS_MIN_DB = 10.0
+"""The calibrated floor never goes under this. Two unrelated full-range noise
+pictures measure 7.8 dB, and every unrelated replacement measured so far
+3.3 to 6.1 dB, so even the hardest picture keeps a margin over a swapped file."""
+
+DETAIL_KEPT_DB = 1.0
+"""A delivered frame must match its listed picture this much better than a flat field of that
+picture's average color does, or the neighbor test is not run on it.
+
+A draft of fine grain (64x64 gray noise at CRF 30) comes out as a flat field:
+it scored 19.4 dB against its listed frame and 19.4 dB for the flat field,
+and its neighbors tied within 0.1 dB, so no frame could be told from
+another. Such a sample still has to reach its floor; only the comparison
+with neighbors, which has nothing to compare, is left out. Ordinary pictures
+keep 5 to 30 dB over the flat field (testsrc2 draft 7.7 dB, full-range noise
+draft 5.4 dB)."""
+
+_X264_PRESETS = frozenset(
+    {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower",
+     "veryslow", "placebo"}
+)  # fmt: skip
+_X264_PROFILES = frozenset({"baseline", "main", "high"})
+_PIX_FMTS = frozenset({"yuv420p", "yuvj420p"})
+
 LOGO_MATCH_MIN = 0.5
 """Lowest normalized cross-correlation of edge images that counts as the logo being there."""
 
@@ -303,7 +341,8 @@ def check_provenance(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResul
                 entry,
                 not problems,
                 measured=measured,
-                wanted=f"rows = frames, listed frame >= {_floor_db(receipt):.0f} dB and best by 1 dB",
+                wanted=f"rows = frames, listed frame >= {_floor_db(receipt):.0f} dB "
+                "(or its encode loss - 6 dB) and no neighbor better",
                 detail=detail,
                 rendition=rid,
             )
@@ -336,6 +375,101 @@ def _floor_db(receipt: Receipt) -> float:
     return PROVENANCE_MIN_DB_DRAFT if receipt.draft else PROVENANCE_MIN_DB
 
 
+def _expected_db(
+    receipt: Receipt, refs: dict[int, np.ndarray], width: int, height: int
+) -> dict[int, float]:
+    """PSNR each reference picture keeps after an encode at the receipt's settings, by output frame.
+
+    The pictures are encoded as one short H.264 stream on a pipe and decoded
+    back on a pipe, so nothing is written. The settings come from the receipt,
+    a file in the output folder, so each must be a value cutscene itself
+    writes (a known preset, profile and pixel format, a CRF from 0 to 51);
+    anything else, odd sizes, or a failed encode give no calibration (an empty
+    answer) and the fixed floor applies.
+    """
+    from cutscene.core import ffmpeg as ff
+
+    enc = receipt.encode
+    if (
+        not refs
+        or width % 2
+        or height % 2
+        or enc.video_codec != "libx264"
+        or enc.preset not in _X264_PRESETS
+        or enc.profile not in _X264_PROFILES
+        or enc.pix_fmt not in _PIX_FMTS
+        or not 0 <= int(enc.crf) <= 51
+    ):
+        return {}
+    order = sorted(refs)
+    raw = b"".join(np.ascontiguousarray(refs[i], dtype=np.uint8).tobytes() for i in order)
+    try:
+        stream = ff.run_ffmpeg(
+            [
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-s",
+                f"{width}x{height}",
+                "-r",
+                "30",
+                "-i",
+                "pipe:0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                enc.preset,
+                "-crf",
+                str(int(enc.crf)),
+                "-profile:v",
+                enc.profile,
+                "-pix_fmt",
+                "yuv420p",
+                "-threads",
+                "1",
+                "-f",
+                "h264",
+                "pipe:1",
+            ],
+            stdin=raw,
+            timeout_s=120.0,
+        ).stdout
+        back = ff.run_ffmpeg(
+            ["-f", "h264", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+            stdin=stream,
+            timeout_s=120.0,
+        ).stdout
+    except CutsceneError:
+        return {}
+    size = width * height * 3
+    if len(back) < size * len(order):
+        return {}
+    mask = np.ones((height, width), dtype=bool)
+    out: dict[int, float] = {}
+    for n, i in enumerate(order):
+        decoded = np.frombuffer(back[n * size : (n + 1) * size], dtype=np.uint8)
+        out[i] = _psnr(decoded.reshape(height, width, 3), refs[i], mask)
+    return out
+
+
+def _flat_psnr(picture: np.ndarray, mask: np.ndarray) -> float:
+    """PSNR of ``picture`` against a flat field of its own average color over ``mask``."""
+    pixels = picture[mask] if picture.ndim == 3 else picture[mask][:, None]
+    if pixels.size == 0:
+        return 100.0
+    flat = np.broadcast_to(pixels.mean(axis=0), picture.shape)
+    return _psnr(picture, flat, mask)
+
+
+def _sample_floor(receipt: Receipt, expected: float | None) -> float:
+    """The floor one sample must reach: the fixed floor, lowered to its own encode loss minus the slack."""
+    floor = _floor_db(receipt)
+    if expected is None:
+        return floor
+    return max(PROVENANCE_ABS_MIN_DB, min(floor, expected - ENCODE_SLACK_DB))
+
+
 def _mask_for(graphics: Sequence[PlacedGraphic], i: int, width: int, height: int) -> np.ndarray:
     """Pixels the picture comparison uses: everything outside the graphics drawn on frame ``i``."""
     mask = np.ones((height, width), dtype=bool)
@@ -363,10 +497,11 @@ def _neighbor_test(
 ) -> dict[str, Any]:
     """PSNR of sampled delivered frames against the listed source frame and its neighbors.
 
-    A sample passes when it reconstructs to at least the floor
-    (:data:`PROVENANCE_MIN_DB`) against its listed frame and beats every
-    distinguishable neighbor by :data:`NEIGHBOR_MARGIN_DB`. ``low_db`` is the
-    lowest listed PSNR seen.
+    A sample passes when it reconstructs to at least its floor against its
+    listed frame (:data:`PROVENANCE_MIN_DB`, lowered to the picture's own
+    encode loss minus :data:`ENCODE_SLACK_DB` for pictures the encoder cannot
+    keep) and no neighbor shows it better (:func:`_shows_listed`). ``low_db``
+    is the lowest listed PSNR seen.
     """
     from cutscene.core import ffmpeg as ff
 
@@ -406,7 +541,18 @@ def _neighbor_test(
     delivered = base.decode_frames(path, ranked, width, height)
     frame_counts = {s.id: s.frames for s in receipt.sources}
     graphics = _graphics_for(receipt, rid)
-    floor = _floor_db(receipt)
+    listed_refs = {
+        i: _resize(
+            base.reference_frame(
+                receipt, rid, i, config=ctx.config, source_frame=rows[i].sources[0].frame
+            ),
+            width,
+            height,
+        )
+        for i in ranked
+        if i in delivered
+    }
+    expected = _expected_db(receipt, listed_refs, width, height)
     passed = 0
     low: float | None = None
     for i in ranked:
@@ -416,11 +562,8 @@ def _neighbor_test(
         ref = rows[i].sources[0]
         mask = _mask_for(graphics, i, width, height)
         last = (frame_counts.get(ref.source_id) or ref.frame + 3) - 1
-        listed_ref = _resize(
-            base.reference_frame(receipt, rid, i, config=ctx.config, source_frame=ref.frame),
-            width,
-            height,
-        )
+        listed_ref = listed_refs[i]
+        floor = _sample_floor(receipt, expected.get(i))
         listed_psnr = _psnr(img, listed_ref, mask)
         low = listed_psnr if low is None else min(low, listed_psnr)
         neighbors: list[tuple[float, float]] = []
@@ -438,7 +581,11 @@ def _neighbor_test(
             neighbors.append((_psnr(img, other, mask), apart))
         if listed_psnr < floor:
             continue
-        if _shows_listed(listed_psnr, neighbors):
+        if listed_psnr - _flat_psnr(listed_ref, mask) < DETAIL_KEPT_DB:
+            # The encode kept no detail of the picture, only its color: the
+            # neighbors cannot be told apart, so the floor alone decides.
+            passed += 1
+        elif _shows_listed(listed_psnr, neighbors):
             passed += 1
     return {"passed": passed, "sampled": len(ranked), "low_db": low}
 
@@ -447,23 +594,28 @@ def _shows_listed(listed: float, neighbors: Sequence[tuple[float, float]]) -> bo
     """Whether a delivered frame shows its listed source frame rather than a neighbor.
 
     ``listed`` is the delivered frame's PSNR against the listed frame;
-    ``neighbors`` holds, for each distinguishable neighbor, the delivered
-    frame's PSNR against it and the neighbor's PSNR against the listed frame.
-    The frame passes when the listed frame beats every neighbor by
-    :data:`NEIGHBOR_MARGIN_DB`, or when it is the best match and each
-    neighbor that comes within the margin is a picture closer to the listed
-    frame than the delivered frame is. That second case is a low-motion shot
-    or a small draft, where encoding noise is larger than the step between
-    source frames, so no frame can lead by the margin (29.8 against 29.7 dB
-    measured on a correct testsrc final). A frame shifted by one sits on a
-    neighbor instead, and that neighbor then scores above the listed frame.
+    ``neighbors`` holds, for each neighbor, the delivered frame's PSNR against
+    it and the neighbor's PSNR against the listed frame (``apart``).
+
+    A neighbor that differs from the listed frame by more than the encode
+    does (``apart`` under ``listed``) can be told apart from it, and the
+    frame fails when that neighbor matches at least as well: a frame shifted
+    by one sits on its neighbor, which then scores the encode's own PSNR.
+    A neighbor closer to the listed frame than the encode error is
+    (``apart`` at or over ``listed``) cannot be told apart at this quality:
+    PSNR then leans toward whichever picture has less fine detail, which a
+    slow zoom or a small draft blurred by the encoder makes one or two frames
+    early (a correct 64x64 mandelbrot draft scored 0.66 dB better on the
+    frame two before), so such a neighbor fails the frame only when it leads
+    by :data:`NEIGHBOR_MARGIN_DB`.
     """
-    best = max((score for score, _ in neighbors), default=-1.0)
-    if best < 0 or listed >= best + NEIGHBOR_MARGIN_DB:
-        return True
-    if listed <= best:
-        return False
-    return all(apart >= listed for score, apart in neighbors if score > listed - NEIGHBOR_MARGIN_DB)
+    for score, apart in neighbors:
+        if apart < listed:
+            if score >= listed:
+                return False
+        elif score >= listed + NEIGHBOR_MARGIN_DB:
+            return False
+    return True
 
 
 def _segment_test(
@@ -490,12 +642,9 @@ def _segment_test(
         picks = sorted({0, (len(rows) - 1) // 2, len(rows) - 1})
     delivered = base.decode_frames(path, picks, width, height)
     graphics = _graphics_for(receipt, rid)
-    floor = _floor_db(receipt)
-    passed = 0
-    low: float | None = None
+    refs: dict[int, np.ndarray] = {}
     for i in picks:
-        img = delivered.get(i)
-        if img is None:
+        if i not in delivered:
             continue
         try:
             listed = base.reference_frame(receipt, rid, i, config=ctx.config, source_frame=None)
@@ -503,9 +652,14 @@ def _segment_test(
             raise Skip(
                 f"the picture of frame {i} could not be rebuilt: {exc.message[:160]}", hard=True
             ) from None
-        value = _psnr(img, _resize(listed, width, height), _mask_for(graphics, i, width, height))
+        refs[i] = _resize(listed, width, height)
+    expected = _expected_db(receipt, refs, width, height)
+    passed = 0
+    low: float | None = None
+    for i, ref_img in refs.items():
+        value = _psnr(delivered[i], ref_img, _mask_for(graphics, i, width, height))
         low = value if low is None else min(low, value)
-        if value >= floor:
+        if value >= _sample_floor(receipt, expected.get(i)):
             passed += 1
     return {"passed": passed, "sampled": len(picks), "low_db": low}
 

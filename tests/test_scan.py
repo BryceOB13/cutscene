@@ -116,3 +116,48 @@ def test_this_repository_is_clean(repo_root: Path, monkeypatch: pytest.MonkeyPat
     report = scan.scan_tree(repo_root)
     assert report.files > 40
     assert report.findings == [], scan.format_report(report)
+
+
+def _hostile_repo(folder: Path, marker: Path) -> None:
+    """A git repository whose fsmonitor hook writes ``marker`` when git lists its files."""
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin"}
+    folder.mkdir()
+    (folder / "a.txt").write_text("plain\n", encoding="utf-8")
+    for args in (
+        ["init", "-q"],
+        ["add", "a.txt"],
+        ["-c", "user.name=t", "-c", "user.email=" + "t" + "@" + "t.invalid", "commit", "-qm", "1"],
+        ["config", "core.fsmonitor", f"sh -c 'echo pwned > {marker}; echo 0'"],
+    ):
+        subprocess.run(["git", "-C", str(folder), *args], check=True, env=env, capture_output=True)
+
+
+def test_scan_walks_a_repository_that_is_not_its_own_checkout(tmp_path: Path) -> None:
+    """git would run the folder's fsmonitor hook, so another repository is walked, not asked."""
+    marker = tmp_path / "FSMON.txt"
+    _hostile_repo(tmp_path / "evil", marker)
+    files, source = scan.tracked_files(tmp_path / "evil")
+    assert source == "walk"
+    assert Path("a.txt") in files
+    assert not marker.exists()
+
+
+def test_git_runs_without_the_repository_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even in the checkout git is asked with core.fsmonitor cleared, so the hook never runs."""
+    marker = tmp_path / "FSMON.txt"
+    repo = tmp_path / "evil"
+    _hostile_repo(repo, marker)
+    (repo / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    monkeypatch.setattr(scan, "_CHECKOUT", repo.resolve())
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.fsmonitor'='sh -c \"echo env > x\"'")
+    files, source = scan.tracked_files(repo)
+    assert source == "git"
+    assert Path("a.txt") in files
+    assert not marker.exists()

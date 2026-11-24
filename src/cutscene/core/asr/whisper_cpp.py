@@ -2,21 +2,24 @@
 
 Install whisper.cpp (``brew install whisper-cpp`` on a Mac, or build it) so
 ``whisper-cli`` is on ``PATH``. Models are ggml files. A model is given as a
-path to a ``.bin`` file or as a short name (``large-v3-turbo``, ``small.en``);
-a short name is looked up as ``ggml-<name>.bin`` in the ``WHISPER_CPP_MODELS``
+short name (``large-v3-turbo``, ``small.en``) or, in the operator's
+configuration only, the absolute path of a ``.bin`` file; a short name is
+looked up as ``ggml-<name>.bin`` in the ``WHISPER_CPP_MODELS``
 folder, else in ``<user cache>/models/whisper.cpp`` (``~/.cache/cutscene`` by
 default). :meth:`WhisperCppEngine.fetch` downloads a named model there from
 the ``ggerganov/whisper.cpp`` repository on Hugging Face.
 
-The engine writes the 16 kHz mono samples to a temporary WAV file under the
-transcribe cache, runs ``whisper-cli`` with one word per segment and full JSON
-output, and groups the words into phrases.
+The engine writes the 16 kHz mono samples to a WAV file in a private
+temporary folder outside every folder a tool writes
+(:class:`cutscene.safefs.PrivateDir`), runs ``whisper-cli`` there with one word
+per segment and full JSON output, and groups the words into phrases.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -38,7 +41,7 @@ from cutscene.core.asr.common import (
     load_audio,
     module_present,
 )
-from cutscene.errors import ToolError, Unavailable
+from cutscene.errors import CutsceneError, InvalidInput, ToolError, Unavailable
 from cutscene.safefs import WriteLog
 from cutscene.schemas.transcript import EngineStatus, TranscriptSegment, Word
 
@@ -52,6 +55,8 @@ BINARIES: tuple[str, ...] = ("whisper-cli", "whisper-cpp")
 
 ENV_MODELS = "WHISPER_CPP_MODELS"
 """Environment variable naming a folder of ggml model files."""
+
+_log = logging.getLogger("cutscene.asr")
 
 _HF_REPO = "ggerganov/whisper.cpp"
 _HF_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{name}"
@@ -75,10 +80,21 @@ def models_dir() -> Path:
 
 
 def model_file(model: str) -> Path:
-    """The ggml file for a model name or path."""
+    """The ggml file for a model name, or for an absolute path from the operator's configuration.
+
+    A name (``large-v3-turbo``, ``small.en``) is looked up as
+    ``ggml-<name>.bin`` in :func:`models_dir`. Only an absolute path (or one
+    under ``~``) is taken as a file; a tool call's model is checked to be a
+    name before it gets here (``cutscene.core.asr.common.check_model_name``).
+    """
     candidate = Path(model).expanduser()
-    if candidate.suffix == ".bin" or candidate.is_absolute():
+    if candidate.is_absolute():
         return candidate
+    if "/" in model or "\\" in model or model.startswith(".") or model.endswith(".bin"):
+        raise InvalidInput(
+            f"whisper.cpp model {model[:40]!r} is not a model name",
+            fix='name a model such as "large-v3-turbo", or set asr_model to an absolute .bin path',
+        )
     return models_dir() / f"ggml-{model}.bin"
 
 
@@ -166,7 +182,17 @@ class WhisperCppEngine:
                 detail="whisper-cli is not on PATH",
                 fix=install_fix(self.name),
             )
-        cached = model_file(name).is_file()
+        try:
+            cached = model_file(name).is_file()
+        except InvalidInput as exc:
+            return EngineStatus(
+                engine=self.name,
+                available=True,
+                model=name,
+                model_cached=False,
+                detail=exc.message,
+                fix=exc.fix,
+            )
         return EngineStatus(
             engine=self.name,
             available=True,
@@ -205,23 +231,22 @@ class WhisperCppEngine:
         samples = load_audio(audio)
         if progress is not None:
             progress(0.0)
-        # A fresh folder of this call's own under the cache's transcribe namespace,
-        # deleted when the call ends.
-        log = WriteLog()
-        tmp = config.work_dir("transcribe", log)
-        try:
-            wav = config.write_bytes(tmp / "audio.wav", _wav_bytes(samples), log=log)
-            out_base = tmp / "out"
-            # whisper-cli opens its input and output by name. It runs inside
-            # this call's own work folder (entered by descriptor, so a folder
-            # swapped in on the way does not count) and gets names relative
-            # to it, so no link or moved folder can send it elsewhere.
+        # whisper-cli opens its input and output by name and adds ".json" to the
+        # output name itself, so it cannot write to a descriptor. It runs in a
+        # private folder of this call's own outside every folder a tool writes
+        # (entered by descriptor), where no tool call can plant a link, and the
+        # folder is deleted when the call ends with a walk that follows no link.
+        with safefs.PrivateDir("whisper", avoid=config.write_roots()) as private:
+            tmp = private.path
+            log = WriteLog()
+            with safefs.open_write(tmp / "audio.wav", overwrite=False, log=log) as handle:
+                handle.write(_wav_bytes(samples))
             argv = [
                 exe,
                 "-m",
                 str(weights),
                 "-f",
-                wav.name,
+                "audio.wav",
                 "-l",
                 language or "auto",
                 "-t",
@@ -231,11 +256,11 @@ class WhisperCppEngine:
                 "-sow",
                 "-ojf",
                 "-of",
-                out_base.name,
+                "out",
                 "-np",
             ]
             timeout = max(600.0, 20.0 * len(samples) / ASR_SAMPLE_RATE)
-            folder = safefs.open_folder(config.resolve_write(tmp))
+            folder = safefs.open_folder(tmp)
             try:
                 proc = subprocess.run(  # noqa: S603 - argument list, no shell
                     argv,
@@ -254,24 +279,35 @@ class WhisperCppEngine:
                 ) from None
             finally:
                 os.close(folder)
-            out_json = out_base.with_suffix(".json")
-            if proc.returncode != 0 or not config.can_read(out_json):
-                tail = "\n".join((proc.stderr or "").strip().splitlines()[-8:])
+            if not private.same_folder():
                 raise ToolError(
-                    f"whisper.cpp exited with code {proc.returncode} on {audio.name}: {tail}",
+                    "whisper.cpp's private folder was replaced while it ran",
+                    code="asr_failed",
+                    fix="run the call again; nothing else may write into cutscene's temporary folders",
+                )
+            raw: bytes | None = None
+            if proc.returncode == 0:
+                try:
+                    with safefs.open_read(tmp / "out.json") as handle:
+                        raw = handle.read()
+                except (CutsceneError, OSError):
+                    raw = None
+            if raw is None:
+                _log.warning("whisper-cli stderr: %s", (proc.stderr or "").strip()[-2000:])
+                raise ToolError(
+                    f"whisper.cpp exited with code {proc.returncode} on {audio.name} "
+                    "and wrote no transcript; its stderr is in the log",
                     code="asr_failed",
                     fix="run whisper-cli by hand on the file to see the full error",
                 )
             try:
-                doc = json.loads(config.read_bytes(out_json).decode("utf-8", errors="replace"))
-            except json.JSONDecodeError as exc:
+                doc = json.loads(raw.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
                 raise ToolError(
-                    f"whisper.cpp wrote JSON that does not parse: {exc}",
+                    "whisper.cpp wrote JSON that does not parse",
                     code="asr_failed",
                     fix="update whisper.cpp",
                 ) from None
-        finally:
-            config.remove_tree(tmp, log)
         segments, detected = parse_full_json(doc if isinstance(doc, Mapping) else {})
         self.last_language = language or detected
         if progress is not None:
@@ -293,8 +329,11 @@ class WhisperCppEngine:
         path.
         """
         name = model or DEFAULT_MODEL
-        target = model_file(name)
-        if target.is_file() or Path(name).expanduser().suffix == ".bin":
+        try:
+            target = model_file(name)
+        except InvalidInput:
+            return self.status(model=name, offline=True, config=config)
+        if target.is_file() or Path(name).expanduser().is_absolute():
             return self.status(model=name, offline=True, config=config)
         try:
             folder = safefs.canonical(Path(os.path.realpath(target.parent)))

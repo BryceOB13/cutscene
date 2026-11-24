@@ -4,7 +4,8 @@ Install with ``pip install 'cutscene[asr]'``. The default model is
 ``large-v3-turbo`` (Hugging Face repository
 ``mobiuslabsgmbh/faster-whisper-large-v3-turbo``). A model is given as a short
 name (``large-v3-turbo``, ``large-v3``, ``medium``, ``small.en``,
-``distil-large-v3`` and so on), a repository id, or a local folder that holds
+``distil-large-v3`` and so on), a repository id, or, in the operator's
+configuration only, the absolute path of a local folder that holds
 ``model.bin``, ``config.json`` and ``tokenizer.json``.
 
 faster-whisper decodes through PyAV, which bundles its own ffmpeg libraries,
@@ -19,6 +20,7 @@ The engine never downloads while it transcribes: it opens the model with
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,7 @@ from cutscene.core.asr.common import (
     hf_fetch,
     hf_snapshot,
     install_fix,
+    is_local_model,
     load_audio,
     module_present,
     package_version,
@@ -37,6 +40,8 @@ from cutscene.core.asr.common import (
 )
 from cutscene.errors import CutsceneError, ToolError, Unavailable
 from cutscene.schemas.transcript import EngineStatus, TranscriptSegment
+
+_log = logging.getLogger("cutscene.asr")
 
 __all__ = ["DEFAULT_MODEL", "FasterWhisperEngine", "model_repo"]
 
@@ -62,15 +67,18 @@ without it as weights that are not on disk."""
 
 
 def model_repo(model: str) -> str:
-    """The Hugging Face repository (or local folder) for a model name."""
-    if "/" in model or Path(model).expanduser().is_dir():
+    """The Hugging Face repository for a model name, or the local folder an absolute path names."""
+    if "/" in model or is_local_model(model):
         return model
     return _REPOS.get(model, f"Systran/faster-whisper-{model}")
 
 
 def _local_folder(model: str) -> Path | None:
-    candidate = Path(model).expanduser()
-    if candidate.is_dir():
+    """The folder of the model's weights: the absolute folder the operator named, else the Hugging Face cache's."""
+    if is_local_model(model):
+        candidate = Path(model).expanduser()
+        if not candidate.is_dir():
+            return None
         ok = all(any((candidate / n).exists() for n in group) for group in _WEIGHTS)
         return candidate if ok else None
     return hf_snapshot(model_repo(model), _WEIGHTS)
@@ -163,8 +171,11 @@ class FasterWhisperEngine:
         except CutsceneError:
             raise
         except Exception as exc:  # noqa: BLE001 - library errors vary
+            # The library's message can quote a model file's contents, so it goes to
+            # the log and only its type reaches the result.
+            _log.warning("faster-whisper failed on %s: %s: %s", audio.name, type(exc).__name__, exc)
             raise ToolError(
-                f"faster-whisper failed on {audio.name}: {type(exc).__name__}: {exc}",
+                f"faster-whisper failed on {audio.name}: {type(exc).__name__} (the library's message is in the log)",
                 code="asr_failed",
                 fix="run cutscene doctor to check the engine",
             ) from None
@@ -176,7 +187,7 @@ class FasterWhisperEngine:
     def fetch(self, model: str | None, *, config: Config) -> EngineStatus:
         """Download the model's weights into the Hugging Face cache."""
         name = model or DEFAULT_MODEL
-        if not self.installed() or Path(name).expanduser().is_dir():
+        if not self.installed() or is_local_model(name):
             return self.status(model=name, offline=True, config=config)
         hf_fetch(model_repo(name), _ALLOW)
         return self.status(model=name, offline=True, config=config)

@@ -85,3 +85,22 @@ def test_truncate_keeps_whole_lines() -> None:
     one_line, cut = tokens.truncate_to_tokens("word " * 400, 10)
     assert cut is True
     assert tokens.estimate_tokens(one_line) <= 10 < tokens.estimate_tokens(one_line + "word word")
+
+
+def test_characters_outside_the_dense_blocks_are_not_undercounted() -> None:
+    """An emoji, a hieroglyph or a rare symbol counts its UTF-8 length, so a cut value stays near its budget."""
+    hieroglyphs = "".join(chr(0x13000 + i) for i in range(40))
+    emoji = "".join(chr(0x1F300 + i) for i in range(40))
+    yi = "".join(chr(0xA000 + i) for i in range(40))
+    wide_spaces = "　" * 40
+    assert tokens.estimate_tokens(hieroglyphs) == 160
+    assert tokens.estimate_tokens(emoji) == 160
+    assert tokens.estimate_tokens(yi) == 120
+    assert tokens.estimate_tokens(wide_spaces) == 120
+    assert tokens.estimate_tokens("字" * 40) == 40  # the main CJK block stays at one a character
+    tiktoken = pytest.importorskip("tiktoken")
+    enc = tiktoken.get_encoding("o200k_base")
+    for text in (hieroglyphs, emoji, yi, wide_spaces, "é" * 40):
+        assert len(enc.encode(text)) <= tokens.estimate_tokens(text), text[:4]
+        cut = tokens.fit_tokens(text * 10, 12)
+        assert len(enc.encode(cut)) <= 14, (text[:4], cut)

@@ -128,19 +128,63 @@ def _gitignore(root: Path) -> tuple[set[str], list[str]]:
     return folders, patterns
 
 
+_CHECKOUT = Path(__file__).resolve().parents[2]
+"""The folder that holds this source tree: cutscene's own checkout when it runs from one."""
+
+_GIT_HARDENING = (
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+)
+"""Settings that stop a repository's own configuration from running a program for ``ls-files``."""
+
+
+def _own_checkout(root: Path) -> bool:
+    """Whether ``root`` is the checkout this cutscene runs from.
+
+    git runs programs a repository's configuration names (``core.fsmonitor``
+    runs for ``ls-files``), so the scan asks git only about cutscene's own
+    checkout, whose configuration is the developer's. Any other folder,
+    including one a tool or an agent could have written, is walked.
+    """
+    return (
+        safefs.same_location(root, _CHECKOUT)
+        and (_CHECKOUT / "pyproject.toml").is_file()
+        and os.path.lexists(_CHECKOUT / ".git")
+    )
+
+
+def _git_env() -> dict[str, str]:
+    """The environment for git: no system or global configuration and no inherited ``GIT_`` settings."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+        GIT_OPTIONAL_LOCKS="0",
+    )
+    return env
+
+
 def tracked_files(root: Path) -> tuple[list[Path], Literal["git", "walk"]]:
     """The files a commit of everything would hold, relative to ``root``, sorted.
 
-    Inside a git work tree this is what git tracks plus what it would add
-    (untracked and not ignored). Elsewhere the folder is walked and the
-    top-level ``.gitignore`` is applied.
+    In cutscene's own checkout this is what git tracks plus what it would add
+    (untracked and not ignored), asked with settings that keep the
+    repository's configuration from running anything. Any other folder is
+    walked and its top-level ``.gitignore`` is applied, because git would run
+    the programs that folder's ``.git/config`` names.
     """
     root = root.resolve()
-    if (root / ".git").exists():
+    if _own_checkout(root):
         try:
             listed = subprocess.run(
                 [
                     "git",
+                    *_GIT_HARDENING,
                     "-C",
                     str(root),
                     "ls-files",
@@ -152,6 +196,8 @@ def tracked_files(root: Path) -> tuple[list[Path], Literal["git", "walk"]]:
                 capture_output=True,
                 check=True,
                 timeout=60,
+                env=_git_env(),
+                stdin=subprocess.DEVNULL,
             )
         except (OSError, subprocess.SubprocessError):
             listed = None

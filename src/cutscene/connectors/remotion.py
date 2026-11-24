@@ -43,10 +43,13 @@ How the edit maps:
 No network inside a call: :func:`export` never runs ``npm install``. The round
 trip reads ``src/edit.json`` back, compares it with the edit and follows every
 link in ``public/``; the linked sources are the user's files and are not
-listed as written or hashed. With
-``options["verify"]`` true and ``node_modules`` in the project,
-:func:`verify_project` also runs ``npx remotion compositions`` and compares
-each composition's ``durationInFrames``.
+listed as written or hashed.
+
+:func:`verify_project` runs ``npx remotion compositions`` in a project and
+compares each composition's ``durationInFrames``. It runs whatever the
+project's ``node_modules`` holds, which is third-party code, so no tool call
+reaches it: an operator calls it (or runs ``npx remotion compositions``) on a
+project they installed themselves.
 
 Error codes added here: ``remotion_timeout`` (``npx remotion compositions``
 ran past its time limit). Others come from the shared set: ``not_found``,
@@ -64,6 +67,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -76,7 +80,7 @@ import numpy as np
 
 from cutscene import __version__, safefs
 from cutscene.core import edl as e
-from cutscene.errors import CutsceneError, NotFound, ToolError, Unavailable
+from cutscene.errors import CutsceneError, NotFound, Refused, ToolError, Unavailable
 from cutscene.safefs import WriteLog
 from cutscene.schemas.base import pointer
 from cutscene.schemas.export import ExportedFile, ExportRequest, ExportResult, Fidelity, RoundTrip
@@ -104,10 +108,12 @@ __all__ = [
 REMOTION_VERSION = "4.0.542"
 """The one Remotion version the template's ``package.json`` and ``package-lock.json`` pin."""
 
-OPTIONS: dict[str, str] = {
-    "verify": "true: when the project has node_modules, also run npx remotion compositions and compare durationInFrames",
-}
-"""The options the remotion target takes, for the dispatcher's option check."""
+OPTIONS: dict[str, str] = {}
+"""The options the remotion target takes, for the dispatcher's option check: none.
+
+There is no ``verify`` option: :func:`verify_project` runs the code in the
+project's ``node_modules``, a folder inside the output root that a tool call
+could fill, so only an operator runs it."""
 
 EDIT_FORMAT = "cutscene.remotion-edit/1"
 """The ``format`` value of ``src/edit.json``."""
@@ -1712,8 +1718,7 @@ def export(request: ExportRequest) -> ExportResult:
 
     The project goes to ``<out_dir>/<name>_remotion/``. An existing
     ``node_modules`` there is left alone, so a project that was installed
-    can be exported into again with ``overwrite``. ``options["verify"]``
-    true runs :func:`verify_project` when ``node_modules`` exists.
+    can be exported into again with ``overwrite``. Nothing in it is run.
 
     Every file is written through the configuration (``Config.write_bytes``:
     a fresh temporary name created with ``O_EXCL`` and renamed into place,
@@ -1767,21 +1772,6 @@ def export(request: ExportRequest) -> ExportResult:
     notes = [
         f"Pins Remotion {REMOTION_VERSION}, whose license is " + LICENSE_NOTE,
     ]
-    if request.options.get("verify"):
-        if (project / "node_modules").is_dir():
-            checked = verify_project(project)
-            app_versions["node"] = _node_version()
-            round_trip = RoundTrip(
-                ok=None
-                if round_trip.ok is None or checked.ok is None
-                else bool(round_trip.ok and checked.ok),
-                detail=f"{round_trip.detail} {checked.detail}",
-                checked=[*round_trip.checked, *checked.checked],
-            )
-        else:
-            notes.append(
-                "verify skipped: the project has no node_modules; run npm ci in it, then export again."
-            )
     return ExportResult(
         target="remotion",
         files=files,
@@ -1897,19 +1887,6 @@ def _readback(
 # ---------------------------------------------------------------- verify with Remotion
 
 
-def _node_version() -> str:
-    node = shutil.which("node")
-    if node is None:
-        return ""
-    try:
-        done = subprocess.run(
-            [node, "--version"], capture_output=True, text=True, timeout=30, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout.strip()
-
-
 def _browser_args(project: Path) -> list[str]:
     """The browser flag for Remotion: its own downloaded headless shell when present, else a Chrome on this machine."""
     cache = project / "node_modules" / ".remotion"
@@ -1951,19 +1928,30 @@ def parse_compositions(text: str) -> dict[str, dict[str, float]]:
 def verify_project(project: Path, *, timeout_s: float = VERIFY_TIMEOUT_S) -> RoundTrip:
     """Run ``npx remotion compositions`` in a project and compare every composition with ``src/edit.json``.
 
+    This runs third-party code: the Remotion CLI and whatever else the
+    project's ``node_modules`` holds, with this user's rights. It is for an
+    operator checking a project they installed with ``npm ci`` themselves;
+    no tool call reaches it, because a folder inside the output root can be
+    filled by a tool call. ``node_modules`` and ``node_modules/remotion``
+    must be real folders, never links, and ``src/edit.json`` is read without
+    following a link.
+
     Needs node and the project's ``node_modules``; raises ``Unavailable``
     (feature ``node``) without them, and (feature ``chrome``) when no browser
     is available without a download. Runs with an argument list, no shell,
     and never installs anything (``npx --no``). A run past ``timeout_s``
     raises ``ToolError`` with code ``remotion_timeout``.
     """
-    project = Path(project)
+    project = safefs.canonical(Path(os.path.realpath(Path(project).expanduser())))
     edit_json = project / "src" / "edit.json"
-    if not edit_json.is_file():
+    try:
+        with safefs.open_read(edit_json) as handle:
+            edit_bytes = handle.read()
+    except NotFound:
         raise NotFound(
             f"{edit_json} does not exist",
             fix="export the edit with target remotion first",
-        )
+        ) from None
     npx = shutil.which("npx")
     if shutil.which("node") is None or npx is None:
         raise Unavailable(
@@ -1971,13 +1959,22 @@ def verify_project(project: Path, *, timeout_s: float = VERIFY_TIMEOUT_S) -> Rou
             feature="node",
             fix="install Node.js 20 or later (nodejs.org), then run npm ci in the project",
         )
-    if not (project / "node_modules" / "remotion").is_dir():
-        raise Unavailable(
-            f"{project.name} has no node_modules with Remotion in it",
-            feature="node",
-            fix=f"run npm ci in {project}",
-        )
-    data = json.loads(edit_json.read_text(encoding="utf-8"))
+    for rel in ("node_modules", "node_modules/remotion"):
+        try:
+            st = os.lstat(project / rel)
+        except FileNotFoundError:
+            raise Unavailable(
+                f"{project.name} has no node_modules with Remotion in it",
+                feature="node",
+                fix=f"run npm ci in {project}",
+            ) from None
+        if not stat.S_ISDIR(st.st_mode):
+            raise Refused(
+                f"{project.name}/{rel} is a link or not a folder, so what it would run is not this project's",
+                code="link_in_the_way",
+                fix=f"remove it and run npm ci in {project}",
+            )
+    data = json.loads(edit_bytes.decode("utf-8"))
     expected = {
         c["id"]: {
             "fps": float(data["fps"]),

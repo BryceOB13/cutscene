@@ -60,6 +60,7 @@ __all__ = [
     "MANIFEST_SCHEMA",
     "ClearResult",
     "FileArg",
+    "PrivateDir",
     "WriteLog",
     "canonical",
     "clear_written",
@@ -1071,6 +1072,77 @@ def _remove_contents_at(parent_fd: int, name: str) -> None:
                     os.unlink(child, dir_fd=fd)
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------- private folders
+
+
+class PrivateDir:
+    """A fresh folder only this user can enter, outside every folder a tool may write.
+
+    For a program that opens files by name inside a folder it is given (a
+    Chrome profile, ``whisper-cli``'s working folder, ``lut3d``'s copies): a
+    folder under the output root or the cache could have a link planted in it
+    while the program runs, and the program would write or read through it.
+    This folder is made with ``tempfile.mkdtemp`` (mode 0700, an unguessable
+    name) in the system's temporary folder, which must not lie inside any of
+    ``avoid`` (pass ``Config.write_roots()``), so no tool call can name it or
+    put anything in it. :meth:`remove` deletes it with a walk that follows no
+    link, and only while the name still holds the folder that was made.
+    """
+
+    def __init__(self, prefix: str, *, avoid: Sequence[Path] = ()) -> None:
+        import tempfile
+
+        base = canonical(Path(os.path.realpath(tempfile.gettempdir())))
+        blocked = [canonical(Path(os.path.realpath(folder))) for folder in avoid]
+        if any(inside(base, folder) for folder in blocked):
+            raise Refused(
+                f"the temporary folder {short_path(str(base))} is inside a folder tools write, "
+                "so a program's private files cannot be kept apart from them",
+                code="temp_inside_roots",
+                fix="set TMPDIR to a folder outside the output and cache folders",
+            )
+        made = Path(tempfile.mkdtemp(prefix=f"cutscene-{prefix}-", dir=str(base)))
+        self.path = base / made.name
+        st = os.lstat(self.path)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ToolError(f"{short_path(str(self.path))} is not a folder", code="io_error")
+        self._ident = (st.st_dev, st.st_ino)
+        self._removed = False
+
+    def __enter__(self) -> PrivateDir:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.remove()
+
+    def remove(self) -> None:
+        """Delete the folder and everything in it, never following a link; leave a swapped name alone."""
+        if self._removed:
+            return
+        self._removed = True
+        try:
+            fd = _open_dir(self.path.parent, create=False)
+        except (NotFound, PathRefused, OSError):
+            return
+        try:
+            st = _lstat_at(fd, self.path.name)
+            if st is None or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != self._ident:
+                return
+            _remove_contents_at(fd, self.path.name)
+            with contextlib.suppress(OSError):
+                os.rmdir(self.path.name, dir_fd=fd)
+        finally:
+            os.close(fd)
+
+    def same_folder(self) -> bool:
+        """Whether the name still holds the folder that was made (not a link, not another folder)."""
+        try:
+            st = os.lstat(self.path)
+        except OSError:
+            return False
+        return stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == self._ident
 
 
 # ---------------------------------------------------------------- the manifest

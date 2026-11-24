@@ -78,6 +78,7 @@ __all__ = [
     "ENV_CALL_LOG",
     "ERROR_BUDGET",
     "ERROR_NAMESPACE",
+    "ISSUE_BASE",
     "ISSUE_TOKENS",
     "EXIT_CODES",
     "MAX_ERROR_ISSUES",
@@ -146,7 +147,12 @@ ERROR_BUDGET = 500
 """Most tokens an envelope that is not ok carries, not counting its issues (CONTRACTS.md section 2)."""
 
 ISSUE_TOKENS = 90
-"""Tokens each issue kept in an error envelope may add to :data:`ERROR_BUDGET`."""
+"""Tokens each issue kept in an error envelope may take (the ``validate_edl`` rate)."""
+
+ISSUE_BASE = 60
+"""The base an error envelope's issues are counted from: it may take ``ISSUE_BASE`` plus
+``ISSUE_TOKENS`` per issue kept when that is more than :data:`ERROR_BUDGET`, the same
+formula as ``cutscene.profiles.error_budget``."""
 
 RESULT_CEILING_TOKENS = 14_000
 RESULT_CEILING_CHARS = 48_000
@@ -756,11 +762,18 @@ _CEILING_MARGIN = 1.15
 
 
 def _fits_ceiling(result: Mapping[str, Any]) -> bool:
+    """Whether ``result`` is under both ceilings, measured exactly where tiktoken loads.
+
+    The estimate is held under the ceiling with a margin, and the exact
+    ``o200k_base`` count (when tiktoken is installed) must fit too, so text
+    the estimate undercounts cannot slip past the last guard.
+    """
     text = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
-    return (
-        len(text) <= RESULT_CEILING_CHARS
-        and estimate_tokens(text) * _CEILING_MARGIN <= RESULT_CEILING_TOKENS
-    )
+    if len(text) > RESULT_CEILING_CHARS:
+        return False
+    if estimate_tokens(text) * _CEILING_MARGIN > RESULT_CEILING_TOKENS:
+        return False
+    return count_tokens(text) <= RESULT_CEILING_TOKENS
 
 
 def _within_ceiling(
@@ -981,7 +994,8 @@ def _tokens(text: str) -> int:
 
 
 def _budget(issues: int) -> int:
-    return min(ERROR_BUDGET + ISSUE_TOKENS * issues, RESULT_CEILING_TOKENS)
+    """Tokens an error envelope that keeps ``issues`` issues may take: 500, or 60 plus 90 per issue when larger."""
+    return min(max(ERROR_BUDGET, ISSUE_BASE + ISSUE_TOKENS * issues), RESULT_CEILING_TOKENS)
 
 
 def _fits(status: str, info: ErrorInfo, issues: int, headroom: int = 0) -> bool:
@@ -1027,7 +1041,7 @@ def _trim_once(details: dict[str, Any]) -> bool:
 
 
 def _fit_error(status: str, info: ErrorInfo, *, headroom: int = 0) -> tuple[ErrorInfo, bool]:
-    """Cut ``info`` until its envelope is within budget: 500 tokens plus 90 for each issue kept.
+    """Cut ``info`` until its envelope is within budget: 500 tokens, or 60 plus 90 per issue kept when larger.
 
     The parts other than the issues are fitted into 500 tokens first, largest
     value first: a list loses half its entries, a string half its length, and
@@ -1061,16 +1075,22 @@ def _fit_error(status: str, info: ErrorInfo, *, headroom: int = 0) -> tuple[Erro
     base["issues"] = []
     _add_left_out(base, "issues", len(issues))
     used, chars = _envelope_size(status, current.model_copy(update={"details": base}))
+    # The budget grows 90 tokens per issue from a base of 60, so a run of issues
+    # that does not fit at k can fit at k + 1: keep the longest prefix that fits,
+    # and stop once even the budget of every issue is passed.
     kept: list[Any] = []
+    fitting = 0
+    ceiling = _budget(len(issues)) - headroom
     for issue in issues:
         text = json.dumps(issue, separators=(",", ":"), ensure_ascii=False, default=str)
         cost, size = _tokens(text) + 1, len(text) + 1
-        if (used + cost) * 103 > (_budget(len(kept) + 1) - headroom) * 100:
-            break
-        if chars + size > RESULT_CEILING_CHARS:
+        if (used + cost) * 103 > ceiling * 100 or chars + size > RESULT_CEILING_CHARS:
             break
         used, chars = used + cost, chars + size
         kept.append(issue)
+        if used * 103 <= (_budget(len(kept)) - headroom) * 100:
+            fitting = len(kept)
+    kept = kept[:fitting]
     while True:
         trial = dict(details)
         trial["issues"] = kept
@@ -1130,8 +1150,9 @@ def _fitted_error(
     each field clipped, ``stderr_tail`` keeps 8 lines of at most 120
     characters, every other list keeps ``LINE_LIMIT`` entries and every string
     300 characters, and each cut list says how many entries it left out in
-    ``<key>_left_out``. The whole envelope then fits ``ERROR_BUDGET`` tokens
-    plus ``ISSUE_TOKENS`` per issue kept, and never passes 14,000 tokens or
+    ``<key>_left_out``. The whole envelope then fits ``ERROR_BUDGET`` tokens,
+    or ``ISSUE_BASE`` plus ``ISSUE_TOKENS`` per issue kept when that is
+    larger (``cutscene.profiles.error_budget``), and never passes 14,000 tokens or
     48,000 characters. When anything was cut and a configuration is given,
     the full error goes to a detail file in the ``errors`` cache namespace
     and ``details["detail"]`` names it, unless the tool already named one.

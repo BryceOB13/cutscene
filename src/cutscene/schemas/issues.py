@@ -27,9 +27,9 @@ from pydantic.fields import FieldInfo
 
 from cutscene.schemas.base import pointer
 from cutscene.schemas.validation import Issue
-from cutscene.tokens import fit_tokens
+from cutscene.tokens import estimate_tokens, fit_tokens
 
-__all__ = ["NAME_CHARS", "issues_from_error", "model_issues"]
+__all__ = ["ISSUE_TOKENS", "NAME_CHARS", "fit_issue", "issues_from_error", "model_issues"]
 
 NAME_CHARS = 40
 """Longest key name from the caller's data that an issue prints; longer ones keep both ends around ``...``."""
@@ -42,6 +42,44 @@ VALUE_TOKENS = 16
 
 MESSAGE_TOKENS = 30
 """Pydantic's own message, which can quote the caller's value (an invalid union tag), is held to this many."""
+
+ISSUE_TOKENS = 75
+"""Estimated tokens past which an issue is cut for a result or an error envelope (:func:`fit_issue`).
+
+Section 2 allows 90 tokens per issue. The estimate runs up to about 20%
+under the ``o200k_base`` count on text heavy in punctuation (a regular
+expression in a pattern fix, a crop's list of numbers), so an issue is held
+to 75 estimated tokens, which keeps it at or under 90 counted."""
+
+_ISSUE_CUTS = (("message", 28), ("path", 10), ("message", 14), ("fix", 28), ("fix", 16))
+"""How an issue over ``ISSUE_TOKENS`` is cut, one step at a time until it fits.
+
+The message goes first: the fix holds the values that would pass, so it is
+cut last and least."""
+
+
+def _issue_size(issue: Issue) -> int:
+    """Estimated tokens of the issue as a result carries it: compact JSON, defaults left out."""
+    shown = issue.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+    return estimate_tokens(json.dumps(shown, separators=(",", ":"), ensure_ascii=False))
+
+
+def fit_issue(issue: Issue) -> Issue:
+    """``issue`` itself when it fits ``ISSUE_TOKENS``, else a copy with its long fields cut in the middle.
+
+    A message or fix can quote a value the caller sent (a 3,000 character id,
+    a key in a script that runs one token per character, the same key in the
+    path, the message and the fix); the copy keeps both ends of each field,
+    and the caller keeps the full text in its detail file.
+    """
+    for name, budget in _ISSUE_CUTS:
+        if _issue_size(issue) <= ISSUE_TOKENS:
+            break
+        value = str(getattr(issue, name) or "")
+        if value:
+            issue = issue.model_copy(update={name: fit_tokens(value, budget)})
+    return issue
+
 
 _TYPE_WORDS = {
     "float_type": "a number",
@@ -246,7 +284,7 @@ def _crop_issue(path: str, values: Sequence[float]) -> Issue:
     return Issue(
         path=path,
         rule="crop_even_for_420",
-        message=f"crop {_json(shown)} has odd, fractional or negative values; x, y, w and h must be even whole numbers because the pipeline is 4:2:0",
+        message=f"crop {_json(shown)} is not all even whole numbers, which 4:2:0 video needs",
         fix=f"set crop to {_json(fixed)}",
     )
 
@@ -461,6 +499,10 @@ def _message(err: Mapping[str, Any], parts: Sequence[str | int]) -> str:
         return f'unknown key "{name}"'
     if kind in _TYPE_WORDS:
         return f'"{name}" must be {_TYPE_WORDS[kind]}, got {_short(got)}'
+    if kind == "string_pattern_mismatch":
+        # The pattern is in the fix; a regular expression runs near one token per
+        # character, so the message does not repeat it.
+        return f'"{name}" does not match its pattern, got {_short(got)}'
     msg = fit_tokens(str(err.get("msg", "invalid value")), MESSAGE_TOKENS)
     return f'"{name}": {msg[0].lower() + msg[1:] if msg else msg}, got {_short(got)}'
 

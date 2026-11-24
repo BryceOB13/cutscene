@@ -193,7 +193,7 @@ def place_captions(
     work_dir = config.make_dirs(work_dir)
     graphics: list[PlacedGraphic] = []
     warnings: list[str] = []
-    session = chrome_session(config, work_dir) if style.template else contextlib.nullcontext()
+    session = chrome_session(config) if style.template else contextlib.nullcontext()
     with session:
         for index, cue in enumerate(captions.cues):
             ref = f"/captions/cues/{index}"

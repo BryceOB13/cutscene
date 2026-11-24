@@ -101,7 +101,7 @@ from cutscene.schemas.base import (
     pointer,
     unit,
 )
-from cutscene.schemas.issues import issues_from_error
+from cutscene.schemas.issues import fit_issue, issues_from_error
 from cutscene.schemas.validation import Issue
 
 if TYPE_CHECKING:
@@ -1401,12 +1401,15 @@ def load_edl(ref: str | Mapping[str, Any] | Edl, config: Config | None = None) -
     try:
         return Edl.model_validate(data)
     except ValidationError as exc:
-        issues = issues_from_error(Edl, data, exc)
+        # Each issue is cut to the 90 tokens an error envelope allows it
+        # (``fit_issue``); the registry writes the whole envelope to a detail
+        # file when it leaves issues out.
+        issues = [fit_issue(i) for i in issues_from_error(Edl, data, exc)]
         first = issues[0] if issues else None
         raise InvalidInput(
             f"the edit list does not match edl/1: {len(issues)} problem(s)"
-            + (f"; first: {first.path or '/'} {first.message}" if first else ""),
-            fix=first.fix if first else "run validate_edl for the full list",
+            + (f"; first at {first.path or '/'}" if first else ""),
+            fix="fix each issue listed; validate_edl returns them all with a fix for each",
             details={"issues": [i.to_json_dict() for i in issues]},
         ) from None
 

@@ -353,7 +353,9 @@ def test_scan_terms_reached_through_a_link_are_not_read(
     assert not [f for f in report.findings if f.rule == "deny_term"]
 
 
-def test_scan_never_reads_through_a_linked_folder(tmp_path: Path) -> None:
+def test_scan_never_reads_through_a_linked_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     git = shutil.which("git")
     if git is None:
         pytest.skip("git is not installed")
@@ -369,6 +371,9 @@ def test_scan_never_reads_through_a_linked_folder(tmp_path: Path) -> None:
     (outside / "a.txt").write_text(f"mail me at {address}\n", encoding="utf-8")
     shutil.rmtree(repo / "docs")
     (repo / "docs").symlink_to(outside, target_is_directory=True)
+    # git is asked only about cutscene's own checkout; stand this repository in for it.
+    (repo / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    monkeypatch.setattr(scan, "_CHECKOUT", repo.resolve())
     report = scan.scan_tree(repo)
     assert report.source == "git"
     assert not [f for f in report.findings if f.rule == "email"]

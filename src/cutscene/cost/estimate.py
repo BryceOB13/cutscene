@@ -69,7 +69,7 @@ from cutscene.schemas.cost import (
 from cutscene.schemas.results import RunRecord, read_ledger
 from cutscene.schemas.task import FAMILIES, Task, Variant, find_task, load_task
 from cutscene.schemas.tools import EstimateCostInput, EstimateCostOutput
-from cutscene.tokens import estimate_tokens
+from cutscene.tokens import estimate_tokens, fit_tokens
 from cutscene.tools.registry import ToolContext, tool
 
 __all__ = [
@@ -374,8 +374,16 @@ def _range(low: float, mid: float | None, high: float, rounder: Any) -> Range:
     return Range(low=rounder(lo), mid=rounder(mid) if mid is not None else None, high=rounder(hi))
 
 
+QUOTE_TOKENS = 16
+"""A caller's value quoted back in a note or a message is cut to this many estimated tokens (CONTRACTS.md 2, rule 2)."""
+
+
+def _quote(value: str) -> str:
+    return fit_tokens(value, QUOTE_TOKENS)
+
+
 def _unpriced_note(model: str, snapshot: PriceSnapshot) -> str:
-    return f"no list price for {model} in snapshot {snapshot.id}"
+    return f"no list price for {_quote(model)} in snapshot {snapshot.id}"
 
 
 def _over_cap(list_usd: Range | None, cap_usd: float | None, notes: list[str]) -> bool:
@@ -575,8 +583,8 @@ def _fitted_estimate(
     timed = [i for i, r in enumerate(pooled) if r.wall_minutes > 0]
     y_minutes = np.log(np.array([pooled[i].wall_minutes for i in timed]))
 
-    fit_tokens = _Fit(models, feats, keys, y_tokens)
-    mid_tokens = float(np.exp(fit_tokens.predict([features], [target_key])[0]))
+    token_fit = _Fit(models, feats, keys, y_tokens)
+    mid_tokens = float(np.exp(token_fit.predict([features], [target_key])[0]))
     observed = [float(r.tokens.total) for r in mine]
     total_range = _range(min(observed), mid_tokens, max(observed), _round_tokens)
     notes: list[str] = []
@@ -796,7 +804,7 @@ def estimate_cost_tool(args: EstimateCostInput, ctx: ToolContext) -> EstimateCos
         )
     if args.harness not in HARNESSES:
         raise InvalidInput(
-            f"harness {args.harness!r} is not one of {', '.join(HARNESSES)}",
+            f"harness {_quote(args.harness)!r} is not one of {', '.join(HARNESSES)}",
             fix='use "claude-code"',
         )
     _check_variant(args.variant)

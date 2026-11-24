@@ -30,6 +30,8 @@ from cutscene.config import Config
 from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
 from cutscene.core import synth
+from cutscene.core.looks import EXPRESSION_OPTIONS as _REAL_EXPRESSION_OPTIONS
+from cutscene.core.looks import expression_problem as _real_expression_problem
 from cutscene.errors import Contradiction, InvalidInput, Refused
 from cutscene.safefs import WriteLog
 from cutscene.schemas.audio import BeatGrid, LoudnessReport
@@ -475,7 +477,13 @@ _FAKES: dict[str, dict[str, Callable[..., Any]]] = {
     "cutscene.core.loudness": {"measure_loudness": _fake_measure_loudness},
     "cutscene.core.beats": {"beat_grid": _fake_beat_grid},
     "cutscene.core.validate": {"validate": _fake_validate},
-    "cutscene.core.looks": {"look_filters": _fake_look_filters},
+    # The expression allowlist is pure data and one pure function, so the
+    # stand-in carries M6's own (render refuses a frame-varying look with it).
+    "cutscene.core.looks": {
+        "look_filters": _fake_look_filters,
+        "EXPRESSION_OPTIONS": _REAL_EXPRESSION_OPTIONS,
+        "expression_problem": _real_expression_problem,
+    },
     "cutscene.core.text": {"render_card": _fake_render_card},
     "cutscene.core.overlays": {"build_layers": _fake_build_layers},
     "cutscene.core.audio": {"render_audio": _fake_render_audio},

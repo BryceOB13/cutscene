@@ -4,8 +4,8 @@ Install with ``pip install 'cutscene[asr-mlx]'``. The default model is
 ``large-v3-turbo`` (Hugging Face repository
 ``mlx-community/whisper-large-v3-turbo``, about 1.6 GB). A model is given as a
 short name (``large-v3-turbo``, ``large-v3``, ``medium``, ``small.en`` and so
-on), a repository id, or a local folder that holds ``config.json`` and the
-weights.
+on), a repository id, or, in the operator's configuration only, the absolute
+path of a local folder that holds ``config.json`` and the weights.
 
 The engine never downloads while it transcribes. It finds the weights in the
 local Hugging Face cache and passes that folder to mlx-whisper, so the library
@@ -15,6 +15,7 @@ has nothing to fetch; when the weights are missing it raises
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from cutscene.core.asr.common import (
     hf_fetch,
     hf_snapshot,
     install_fix,
+    is_local_model,
     load_audio,
     module_present,
     package_version,
@@ -32,6 +34,8 @@ from cutscene.core.asr.common import (
 )
 from cutscene.errors import CutsceneError, ToolError, Unavailable
 from cutscene.schemas.transcript import EngineStatus, TranscriptSegment
+
+_log = logging.getLogger("cutscene.asr")
 
 __all__ = ["DEFAULT_MODEL", "MlxWhisperEngine", "model_repo"]
 
@@ -50,15 +54,18 @@ _WEIGHTS = (("config.json",), ("weights.safetensors", "weights.npz"))
 
 
 def model_repo(model: str) -> str:
-    """The Hugging Face repository (or local folder) for a model name."""
-    if "/" in model or Path(model).expanduser().is_dir():
+    """The Hugging Face repository for a model name, or the local folder an absolute path names."""
+    if "/" in model or is_local_model(model):
         return model
     return _REPOS.get(model, f"mlx-community/whisper-{model}-mlx")
 
 
 def _local_folder(model: str) -> Path | None:
-    candidate = Path(model).expanduser()
-    if candidate.is_dir():
+    """The folder of the model's weights: the absolute folder the operator named, else the Hugging Face cache's."""
+    if is_local_model(model):
+        candidate = Path(model).expanduser()
+        if not candidate.is_dir():
+            return None
         ok = all(any((candidate / n).exists() for n in group) for group in _WEIGHTS)
         return candidate if ok else None
     return hf_snapshot(model_repo(model), _WEIGHTS)
@@ -148,8 +155,11 @@ class MlxWhisperEngine:
         except CutsceneError:
             raise
         except Exception as exc:  # noqa: BLE001 - library errors vary
+            # The library's message can quote a model file's contents, so it goes to
+            # the log and only its type reaches the result.
+            _log.warning("mlx-whisper failed on %s: %s: %s", audio.name, type(exc).__name__, exc)
             raise ToolError(
-                f"mlx-whisper failed on {audio.name}: {type(exc).__name__}: {exc}",
+                f"mlx-whisper failed on {audio.name}: {type(exc).__name__} (the library's message is in the log)",
                 code="asr_failed",
                 fix="run cutscene doctor to check the engine, or pass engine: faster-whisper",
             ) from None
@@ -163,7 +173,7 @@ class MlxWhisperEngine:
         name = model or DEFAULT_MODEL
         if not self.installed():
             return self.status(model=name, offline=True, config=config)
-        if Path(name).expanduser().is_dir():
+        if is_local_model(name):
             return self.status(model=name, offline=True, config=config)
         hf_fetch(model_repo(name))
         return self.status(model=name, offline=True, config=config)
