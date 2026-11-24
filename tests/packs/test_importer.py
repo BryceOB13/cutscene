@@ -38,7 +38,11 @@ def example(name: str) -> Edl:
 
 @pytest.fixture
 def studio(tmp_path: Path) -> tuple[Path, Config]:
-    """A user's own pack (a copy of the example) in a configured pack folder, and a past timeline beside it."""
+    """A user's own pack (a copy of the example) and a past timeline beside it.
+
+    The pack folder is also the output root, because an import writes only
+    inside the output root and the cache.
+    """
     root = tmp_path / "packs" / "studio"
     shutil.copytree(EXAMPLE, root)
     toml = (root / "pack.toml").read_text(encoding="utf-8")
@@ -49,7 +53,7 @@ def studio(tmp_path: Path) -> tuple[Path, Config]:
     (tmp_path / "timelines").mkdir()
     cfg = explicit_config(
         [tmp_path / "timelines"],
-        tmp_path / "out",
+        tmp_path / "packs",
         base_dir=tmp_path,
         pack_dirs=[tmp_path / "packs", REPO / "packs"],
         env={},
@@ -282,7 +286,7 @@ def test_pack_import_command(run_cli, tmp_path: Path) -> None:  # type: ignore[n
     from cutscene.core import ffmpeg
 
     (tmp_path / "cutscene.toml").write_text(
-        '[roots]\nfootage = ["."]\noutput = "out"\npacks = ["packs"]\n', encoding="utf-8"
+        '[roots]\nfootage = ["."]\noutput = "packs"\npacks = ["packs"]\n', encoding="utf-8"
     )
     root = tmp_path / "packs" / "studio"
     shutil.copytree(EXAMPLE, root)
@@ -314,3 +318,80 @@ def test_pack_import_command(run_cli, tmp_path: Path) -> None:  # type: ignore[n
         "kind": "render",
         "sha256": style["sources"][-1]["sha256"],
     }
+
+
+# ---------------------------------------------------------------- writes stay in the output root, never through a link
+
+
+def test_an_import_into_a_pack_outside_the_output_root_is_refused(
+    monkeypatch: pytest.MonkeyPatch, studio: tuple[Path, Config], tmp_path: Path
+) -> None:
+    from cutscene.errors import PathRefused
+
+    root, studio_cfg = studio
+    cfg = studio_cfg.with_roots([tmp_path / "timelines"], tmp_path / "out")
+    timeline = tmp_path / "timelines" / "episode.otio"
+    timeline.write_text("{}", encoding="utf-8")
+    fake_module(monkeypatch, "cutscene.connectors.otio", read_otio=example("lineup"))
+    with pytest.raises(PathRefused) as info:
+        import_timeline("studio", timeline, "otio", config=cfg)
+    assert info.value.code == "path_outside_roots" and "--dry-run" in (info.value.fix or "")
+    assert not (root / "style.json").exists()
+    assert import_timeline("studio", timeline, "otio", config=cfg, write=False).targets
+
+
+def test_a_style_json_linked_out_of_the_pack_is_neither_read_nor_replaced(
+    monkeypatch: pytest.MonkeyPatch, studio: tuple[Path, Config], tmp_path: Path
+) -> None:
+    root, cfg = studio
+    outside = tmp_path / "outside.json"
+    outside.write_text(StyleTargets().to_json(), encoding="utf-8")
+    before = outside.read_bytes()
+    (root / "style.json").symlink_to(outside)
+    timeline = cfg.base_dir / "timelines" / "episode.otio"
+    timeline.write_text("{}", encoding="utf-8")
+    fake_module(monkeypatch, "cutscene.connectors.otio", read_otio=example("lineup"))
+    with pytest.raises(InvalidInput) as info:
+        import_timeline("studio", timeline, "otio", config=cfg)
+    assert info.value.details["issues"][0]["rule"] == "pack_file_outside"
+    assert outside.read_bytes() == before
+    assert (root / "style.json").is_symlink(), "a link the run did not make is left in place"
+
+
+def test_a_planted_scratch_name_beside_style_json_is_never_written_through(
+    monkeypatch: pytest.MonkeyPatch, studio: tuple[Path, Config], tmp_path: Path
+) -> None:
+    # The old writer staged style.json at .style.json.<pid>.tmp, a name anyone could plant a link at.
+    import os
+
+    root, cfg = studio
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me", encoding="utf-8")
+    planted = root / f".style.json.{os.getpid()}.tmp"
+    planted.symlink_to(outside)
+    timeline = cfg.base_dir / "timelines" / "episode.otio"
+    timeline.write_text("{}", encoding="utf-8")
+    fake_module(monkeypatch, "cutscene.connectors.otio", read_otio=example("lineup"))
+    import_timeline("studio", timeline, "otio", config=cfg)
+    assert outside.read_text(encoding="utf-8") == "keep me"
+    assert planted.is_symlink()
+    assert StyleTargets.from_json((root / "style.json").read_text(encoding="utf-8")).targets
+
+
+def test_a_capcut_draft_file_linked_out_of_the_roots_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, studio: tuple[Path, Config], tmp_path: Path
+) -> None:
+    import hashlib
+
+    _, cfg = studio
+    secret = tmp_path / "secret.json"
+    secret.write_text('{"PRIVATE_CANARY_7821": true}', encoding="utf-8")
+    draft = cfg.base_dir / "timelines" / "draft_0002"
+    draft.mkdir()
+    (draft / "draft_content.json").symlink_to(secret)
+    (draft / "draft_info.json").write_text('{"tracks": []}', encoding="utf-8")
+    fake_module(monkeypatch, "cutscene.connectors.capcut", read_draft=example("talking_head"))
+    found = import_timeline("studio", draft, "capcut", config=cfg, write=False)
+    info = hashlib.sha256((draft / "draft_info.json").read_bytes()).hexdigest()
+    assert found.sources[0].sha256 == info
+    assert found.sources[0].sha256 != hashlib.sha256(secret.read_bytes()).hexdigest()

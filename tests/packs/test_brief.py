@@ -13,6 +13,7 @@ from cutscene.errors import InvalidInput
 from cutscene.packs.brief import (
     MAX_CORRECTIONS,
     PROFILE_LINES,
+    Brief,
     ContextFile,
     render_brief,
     write_context,
@@ -243,3 +244,53 @@ def test_the_brief_names_no_machine_path(bundle: PackBundle, tmp_path: Path) -> 
     cfg = explicit_config([tmp_path], tmp_path / "out", pack_dirs=[tmp_path / "packs"], env={})
     moved = load_pack("example-studio", cfg)
     assert render_brief(moved).text == render_brief(bundle).text
+
+
+# ---------------------------------------------------------------- the context file never follows a link
+
+
+def _context_path(brief: Brief, config: Config) -> Path:
+    """Where write_context puts this brief's context/1 file (the same key it computes)."""
+    import hashlib
+
+    from cutscene.config import cache_key
+    from cutscene.packs.brief import CONTEXT_CACHE_VERSION, _context_doc
+
+    text = _context_doc(brief, None).to_json(indent=2) + "\n"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    key = cache_key(brief.pack, digest, CONTEXT_CACHE_VERSION)
+    return config.cache_path("context", key, ".json")
+
+
+def test_a_planted_scratch_name_is_never_written_through(
+    bundle: PackBundle, config: Config, tmp_path: Path
+) -> None:
+    # The old writer staged the file at <name>.<pid>.tmp, a name anyone could plant a link at.
+    import os
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me", encoding="utf-8")
+    brief = render_brief(bundle)
+    path = _context_path(brief, config)
+    planted = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    planted.symlink_to(outside)
+    assert write_context(brief, config) == path
+    assert outside.read_text(encoding="utf-8") == "keep me"
+    assert planted.is_symlink(), "a file the run did not create is left alone"
+    assert ContextFile.from_json(path.read_text(encoding="utf-8")).pack == brief.pack
+
+
+def test_a_link_at_the_context_file_is_refused(
+    bundle: PackBundle, config: Config, tmp_path: Path
+) -> None:
+    from cutscene.errors import PathRefused
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me", encoding="utf-8")
+    brief = render_brief(bundle)
+    path = _context_path(brief, config)
+    path.symlink_to(outside)
+    with pytest.raises(PathRefused):
+        write_context(brief, config)
+    assert outside.read_text(encoding="utf-8") == "keep me"
+    assert path.is_symlink()

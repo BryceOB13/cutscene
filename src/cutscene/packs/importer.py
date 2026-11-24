@@ -18,7 +18,9 @@ Readers, each imported inside the call (CONTRACTS.md section 9):
 
 Error codes this module adds: ``pack_read_only`` (``write`` on a pack that
 ships with cutscene), ``reader_missing`` (the reader module is not part of
-this install), ``nothing_measured`` (the file gave no target).
+this install), ``nothing_measured`` (the file gave no target). ``write`` on a
+pack outside the output root is refused with ``path_outside_roots``: an
+import writes only inside the output root and the cache, like every tool.
 """
 
 from __future__ import annotations
@@ -31,8 +33,17 @@ import sys
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from cutscene import safefs
 from cutscene.config import Config, data_dir
-from cutscene.errors import Contradiction, InvalidInput, Refused, ToolError, Unavailable
+from cutscene.errors import (
+    Contradiction,
+    InvalidInput,
+    NotFound,
+    PathRefused,
+    Refused,
+    ToolError,
+    Unavailable,
+)
 from cutscene.packs.derive import (
     derive_from_measurements,
     measure_cues,
@@ -93,9 +104,9 @@ def _reader(module: str, name: str, kind: str) -> Any:
     return reader
 
 
-def _file_sha256(path: Path) -> str:
+def _file_sha256(path: Path, config: Config) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with config.open_read(path) as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -115,12 +126,21 @@ def source_label(path: Path, pack: PackBundle) -> str:
         return real.name
 
 
-def _hash_of(path: Path) -> str | None:
-    if path.is_file():
-        return _file_sha256(path)
+def _hash_of(path: Path, config: Config) -> str | None:
+    """sha256 of an imported file, or of a CapCut draft's main file; read through the read roots.
+
+    A draft file that is a link leading out of the read roots is skipped, so
+    nothing outside them is read.
+    """
+    if os.path.isfile(path):
+        return _file_sha256(path, config)
     for name in _DRAFT_FILES:
-        if (path / name).is_file():
-            return _file_sha256(path / name)
+        if not os.path.lexists(path / name):
+            continue
+        try:
+            return _file_sha256(path / name, config)
+        except (PathRefused, NotFound):
+            continue
     return None
 
 
@@ -137,7 +157,7 @@ def _measure(kind: str, real: Path, config: Config) -> dict[str, float]:
     if kind == "srt":
         parse_srt = _reader("cutscene.connectors.srt", "parse_srt", kind)
         try:
-            text = real.read_text(encoding="utf-8-sig")
+            text = config.read_text(real, encoding="utf-8-sig")
         except UnicodeDecodeError as exc:
             raise InvalidInput(
                 f"{real.name} is not UTF-8 text: {exc}", fix="save the SRT file as UTF-8"
@@ -145,7 +165,7 @@ def _measure(kind: str, real: Path, config: Config) -> dict[str, float]:
         return measure_cues(parse_srt(text))
     if kind == "render":
         measure_loudness = _reader("cutscene.core.loudness", "measure_loudness", kind)
-        return measure_loudness_report(measure_loudness(real))
+        return measure_loudness_report(measure_loudness(config.recheck(real)))
     raise InvalidInput(
         f"import kind {kind!r} is not one of {', '.join(IMPORT_KINDS)}",
         fix='use "otio", "fcpxml", "capcut", "srt" or "render"',
@@ -153,32 +173,38 @@ def _measure(kind: str, real: Path, config: Config) -> dict[str, float]:
 
 
 def _writable(pack: PackBundle, config: Config) -> Path:
-    """The pack's style.json, when this pack may be written; refuses a pack that ships with cutscene."""
-    root = pack.root.resolve()
-    builtin = data_dir("packs").resolve()
-    if root == builtin or builtin in root.parents:
+    """The pack's style.json, when this pack may be written.
+
+    Refuses a pack that ships with cutscene (``pack_read_only``) and a pack
+    whose folder is outside the output root and the cache
+    (``path_outside_roots``): an import writes only where every tool may.
+    """
+    root = safefs.canonical(Path(os.path.realpath(pack.root)))
+    builtin = safefs.canonical(Path(os.path.realpath(data_dir("packs"))))
+    if safefs.inside(root, builtin):
         raise Refused(
             f"pack {pack.pack.name} ships with cutscene and is not changed by an import",
             code="pack_read_only",
-            fix=f"copy it to local/packs/{pack.pack.name} and import into that copy, or measure "
-            "without writing (write=False; --dry-run on the command line)",
+            fix="copy it to a folder inside the output root and import into that copy, or "
+            "measure without writing (write=False; --dry-run on the command line)",
         )
-    allowed = [d.resolve() for d in config.pack_dirs] + [r.resolve() for r in config.write_roots()]
-    if not any(root == d or d in root.parents for d in allowed):
-        raise Refused(
-            f"pack {pack.pack.name} is outside the configured pack folders",
-            code="path_outside_roots",
-            fix="add its parent folder under [roots] packs in cutscene.toml",
+    target = root / "style.json"
+    if not config.can_write(target):
+        raise PathRefused(
+            f"pack {pack.pack.name} is outside the output root, and an import writes only there",
+            fix="measure without writing (write=False; --dry-run on the command line), or set "
+            "[roots] output in cutscene.toml to a folder that holds the pack folder",
+            details={"pack": pack.pack.name},
         )
-    return root / "style.json"
+    config.resolve_write(target)
+    return target
 
 
-def _write_style(path: Path, style: StyleTargets) -> None:
+def _write_style(path: Path, style: StyleTargets, config: Config) -> None:
+    """Write style.json through ``Config.write_text`` (never through a link at it) and read it back."""
     text = style.to_json(indent=2) + "\n"
-    scratch = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    scratch.write_text(text, encoding="utf-8")
-    os.replace(scratch, path)
-    back = StyleTargets.from_json(path.read_text(encoding="utf-8"))
+    written = config.write_text(path, text)
+    back = StyleTargets.from_json(config.read_text(written))
     if back != style:
         raise Contradiction(
             f"{path.name} reads back different from what was written",
@@ -203,7 +229,8 @@ def import_timeline(
     ``style.json`` becomes ``merge_style(existing, new)``, written atomically
     and read back; a file already imported (same sha256) changes nothing.
     Raises :class:`Unavailable` for a missing extra, :class:`Refused` for a
-    pack that ships with cutscene, and :class:`ToolError`
+    pack that ships with cutscene or (with ``write``) lies outside the output
+    root and the cache, and :class:`ToolError`
     (``nothing_measured``) when the file shows no target.
     """
     if kind not in IMPORT_KINDS:
@@ -221,10 +248,10 @@ def import_timeline(
             code="nothing_measured",
             fix="import a timeline with at least one clip, an SRT with cues, or a render with sound",
         )
-    source = StyleSource(file=source_label(real, bundle), kind=kind, sha256=_hash_of(real))
+    source = StyleSource(file=source_label(real, bundle), kind=kind, sha256=_hash_of(real, config))
     new = derive_from_measurements([measured], sources=[source])
     if target_path is not None:
-        _write_style(target_path, merge_style(bundle.style, new))
+        _write_style(target_path, merge_style(bundle.style, new), config)
     return new
 
 

@@ -16,7 +16,12 @@ fixed seeds, so the pack can be rebuilt and checked byte for byte:
   ``examples/edl/`` with :func:`cutscene.packs.derive.derive_style`.
 - ``assets.json``: every asset with its sha256, role and license.
 
-Run ``python -m cutscene.packs.example packs/example-studio`` to rebuild.
+Run ``python -m cutscene.packs.example`` to rebuild the checkout's own
+``packs/example-studio/`` (a developer step, like ``make schema``). With a
+folder argument, ``python -m cutscene.packs.example DIR`` writes into ``DIR``
+through the configured output root (``cutscene.toml``), and a folder outside
+it is refused. Either way files are written by temporary file and rename,
+never through a link.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import sys
 import wave
 from collections.abc import Callable
@@ -34,7 +40,9 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from cutscene.config import data_dir
+from cutscene import safefs
+from cutscene.config import Config, data_dir, load_config
+from cutscene.errors import CutsceneError
 from cutscene.schemas.pack import AssetEntry, AssetManifest, StyleSource, StyleTargets
 
 __all__ = [
@@ -400,12 +408,29 @@ def generated_files() -> dict[str, bytes]:
     return {rel: make() for rel, make in sorted(GENERATED.items())}
 
 
-def build_assets_manifest(folder: Path) -> AssetManifest:
-    """``assets.json`` for the files in ``folder``, which must all exist."""
+def _real_folder(folder: Path) -> Path:
+    return safefs.canonical(Path(os.path.realpath(folder)))
+
+
+def _read_pack_file(folder: Path, rel: str, config: Config | None) -> bytes:
+    """A file of the pack folder; no link inside the folder is followed."""
+    path = _real_folder(folder) / rel
+    if config is not None:
+        return config.read_bytes(path, builtin_packs=True)
+    with safefs.open_read(path) as handle:
+        return handle.read()
+
+
+def build_assets_manifest(folder: Path, *, config: Config | None = None) -> AssetManifest:
+    """``assets.json`` for the files in ``folder``, which must all exist.
+
+    With ``config`` each file is read through its read roots (and the packs
+    that ship with cutscene); either way a file that is a link is refused.
+    """
     entries = []
     for rel in sorted(ASSETS):
         meta = dict(ASSETS[rel])
-        data = (folder / rel).read_bytes()
+        data = _read_pack_file(folder, rel, config)
         entries.append(AssetEntry(path=rel, sha256=_sha256(data), license=LICENSE, **meta))
     return AssetManifest(assets=entries)
 
@@ -427,25 +452,50 @@ def build_style() -> StyleTargets:
     )
 
 
-def build_example_pack(folder: Path) -> list[Path]:
+def _write_pack_file(path: Path, data: bytes, config: Config | None) -> Path:
+    if config is not None:
+        return config.write_bytes(path, data)
+    with safefs.open_write(path) as handle:
+        handle.write(data)
+    return path
+
+
+def build_example_pack(folder: Path, *, config: Config | None = None) -> list[Path]:
     """Write the generated files, ``style.json`` and ``assets.json`` into ``folder``; return what was written.
 
-    The hand-written files must already be in ``folder``.
+    The hand-written files must already be in ``folder``. With ``config``,
+    every file goes through ``Config.write_bytes``, so ``folder`` must be
+    inside the output root. Without one (the checkout's own pack, rebuilt by a
+    developer) files are written directly. Either way each file is written by
+    temporary file and rename, folders are reached without following a link,
+    and a target that is a link is refused.
     """
-    written = []
-    for rel, data in generated_files().items():
-        path = folder / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        written.append(path)
-    style = folder / "style.json"
-    style.write_text(build_style().to_json(indent=2) + "\n", encoding="utf-8")
-    manifest = folder / "assets.json"
-    manifest.write_text(build_assets_manifest(folder).to_json(indent=2) + "\n", encoding="utf-8")
+    real = config.resolve_write(folder) if config is not None else _real_folder(folder)
+    written = [
+        _write_pack_file(real / rel, data, config) for rel, data in generated_files().items()
+    ]
+    style = _write_pack_file(
+        real / "style.json", (build_style().to_json(indent=2) + "\n").encode("utf-8"), config
+    )
+    manifest_text = build_assets_manifest(real, config=config).to_json(indent=2) + "\n"
+    manifest = _write_pack_file(real / "assets.json", manifest_text.encode("utf-8"), config)
     return [*written, style, manifest]
 
 
+def main(argv: list[str]) -> int:
+    """Rebuild the checkout's example pack, or (with a folder) write it into that folder inside the output root."""
+    try:
+        if argv:
+            paths = build_example_pack(Path(argv[0]), config=load_config())
+        else:
+            paths = build_example_pack(data_dir("packs") / "example-studio")
+    except CutsceneError as exc:
+        sys.stderr.write(f"{exc.message}\n" + (f"fix: {exc.fix}\n" if exc.fix else ""))
+        return 3 if exc.status == "refused" else 1
+    for path in paths:
+        sys.stdout.write(f"wrote {path.name}\n")
+    return 0
+
+
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else data_dir("packs") / "example-studio"
-    for path in build_example_pack(target):
-        sys.stdout.write(f"wrote {path.name} ({path.stat().st_size} bytes)\n")
+    raise SystemExit(main(sys.argv[1:]))

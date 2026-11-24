@@ -20,7 +20,6 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -552,8 +551,11 @@ def write_context_file(brief: Brief, config: Config, *, full_text: str | None = 
     """Write ``context/1`` for a brief, with the uncut text when the brief was cut, and read it back.
 
     The file sits at ``Config.cache_path("context", key, ".json")``, keyed by
-    the content, so the same brief always names the same file. Raises
-    :class:`Contradiction` when the file reads back different.
+    the content, so the same brief always names the same file. It is written
+    through ``Config.write_text`` on every call (a temporary file renamed onto
+    the name, never through a link at it) and read back through
+    ``Config.read_text``. Raises :class:`Contradiction` when the file reads
+    back different.
     """
     doc = _context_doc(brief, full_text)
     text = doc.to_json(indent=2) + "\n"
@@ -561,12 +563,8 @@ def write_context_file(brief: Brief, config: Config, *, full_text: str | None = 
     path = config.cache_path(
         "context", cache_key(brief.pack, digest, CONTEXT_CACHE_VERSION), ".json"
     )
-    if not path.is_file() or path.read_text(encoding="utf-8") != text:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        scratch = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        scratch.write_text(text, encoding="utf-8")
-        os.replace(scratch, path)
-    back = ContextFile.from_json(path.read_text(encoding="utf-8"))
+    path = config.write_text(path, text)
+    back = ContextFile.from_json(config.read_text(path))
     if back != doc:
         raise Contradiction(
             f"the context file {config.display_path(path)} reads back different from what was written",
@@ -638,7 +636,7 @@ def pack_check_command(argv: list[str], ctx: ToolContext) -> int:
     if isinstance(ns, int):
         return ns
     bundle = load_pack(ns.pack, ctx.config)
-    issues = check_pack(bundle)
+    issues = check_pack(bundle, config=ctx.config)
     errors = sum(1 for i in issues if i.severity == "error")
     if ns.json:
         payload = {

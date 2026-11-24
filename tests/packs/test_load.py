@@ -418,3 +418,301 @@ def test_pack_check_and_pack_brief_commands(run_cli, tmp_path: Path) -> None:  #
 
     done = run_cli(["pack", "brief", "missing"], cwd=tmp_path)
     assert done.returncode == 1 and "no pack named" in done.stderr
+
+
+# ---------------------------------------------------------------- links, races and error budgets
+
+CANARY = "PRIVATE_CANARY_7821"
+
+
+def _linked_case(tmp_path: Path) -> tuple[Path, Path, Path, Config]:
+    """A bare pack in a pack folder, a footage root and a folder outside every root.
+
+    Returns ``(pack root, footage folder, outside folder, config)``.
+    """
+    for name in ("footage", "outside", "out", "packs"):
+        (tmp_path / name).mkdir()
+    root = tmp_path / "packs" / "audit"
+    root.mkdir()
+    (root / "pack.toml").write_text(
+        'schema = "pack/1"\nname = "audit"\nversion = "1"\n', encoding="utf-8"
+    )
+    cfg = explicit_config(
+        [tmp_path / "footage"],
+        tmp_path / "out",
+        base_dir=tmp_path,
+        pack_dirs=[tmp_path / "packs"],
+        env={},
+    )
+    return root, tmp_path / "footage", tmp_path / "outside", cfg
+
+
+def _valid_text(rel: str) -> str:
+    """Content that would load cleanly at ``rel`` in a pack named audit, with the canary in it where it fits."""
+    if rel == "pack.toml":
+        return f'schema = "pack/1"\nname = "audit"\nversion = "1"\n# {CANARY}\n'
+    if rel == "rules.md":
+        return f"# House rules\n\n- {CANARY}\n"
+    if rel == "style.json":
+        return StyleTargets().to_json()
+    if rel == "assets.json":
+        return AssetManifest().to_json()
+    notes = json.loads((EXAMPLE / "notes" / "2026-11-20_intro_v1.json").read_text(encoding="utf-8"))
+    notes["title"] = CANARY
+    return json.dumps(notes)
+
+
+@pytest.mark.parametrize("where", ["outside", "footage"])
+@pytest.mark.parametrize(
+    "rel", ["rules.md", "pack.toml", "style.json", "assets.json", "notes/n1.json"]
+)
+def test_a_pack_file_linked_out_of_the_pack_is_not_read(
+    tmp_path: Path, rel: str, where: str
+) -> None:
+    # Codex review F6: rules.md linked to a file outside every root came back in load_context.
+    # A link to another readable folder (a footage root) is refused too: it is not the pack.
+    root, footage, outside, cfg = _linked_case(tmp_path)
+    target = (outside if where == "outside" else footage) / "secret.txt"
+    target.write_text(_valid_text(rel), encoding="utf-8")
+    link = root / rel
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.unlink(missing_ok=True)
+    link.symlink_to(target)
+
+    envelope = call_tool("load_context", {"pack": "audit"}, ToolContext.create(cfg, surface="test"))
+    assert envelope.status == "error" and envelope.error is not None
+    assert envelope.error.code == "pack_invalid"
+    assert CANARY not in json.dumps(envelope.to_compact_dict())
+    issues = envelope.error.details["issues"]
+    assert issues[0]["rule"] == "pack_file_outside"
+    assert issues[0]["path"] == "/" + rel
+    with pytest.raises(InvalidInput):
+        load_pack("audit", cfg)
+
+
+def test_a_link_that_stays_inside_the_pack_is_read(tmp_path: Path) -> None:
+    root, _, _, cfg = _linked_case(tmp_path)
+    (root / "docs").mkdir()
+    (root / "docs" / "rules.md").write_text("# House rules\n\n- Open on the first word.\n")
+    (root / "rules.md").symlink_to(Path("docs") / "rules.md")
+    assert load_pack("audit", cfg).rules_md.startswith("# House rules")
+
+
+@pytest.mark.parametrize("where", ["outside", "footage"])
+def test_a_file_swapped_for_a_link_after_the_check_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    # The pack file passes the inside-the-pack test, then a link replaces it before the open.
+    from cutscene.packs import load as load_module
+
+    root, footage, outside, cfg = _linked_case(tmp_path)
+    outside = outside if where == "outside" else footage
+    (outside / "secret.txt").write_text(f"# {CANARY}\n", encoding="utf-8")
+    (root / "rules.md").write_text("# House rules\n", encoding="utf-8")
+    checked = load_module._PackFiles.inside
+
+    def swap_after_check(self: object, *parts: str) -> Path | None:
+        real = checked(self, *parts)  # type: ignore[arg-type]
+        if parts == ("rules.md",):
+            (root / "rules.md").unlink()
+            (root / "rules.md").symlink_to(outside / "secret.txt")
+        return real
+
+    monkeypatch.setattr(load_module._PackFiles, "inside", swap_after_check)
+    with pytest.raises(InvalidInput) as info:
+        load_pack("audit", cfg)
+    assert CANARY not in json.dumps(info.value.details)
+    assert [i["rule"] for i in info.value.details["issues"]] == ["pack_file_outside"]
+
+
+def test_a_notes_folder_linked_out_of_the_pack_names_nothing_inside_it(tmp_path: Path) -> None:
+    root, _, outside, cfg = _linked_case(tmp_path)
+    (outside / "notes").mkdir()
+    (outside / "notes" / f"{CANARY}.json").write_text(_valid_text("notes/n1.json"))
+    (root / "notes").symlink_to(outside / "notes")
+    with pytest.raises(InvalidInput) as info:
+        load_pack("audit", cfg)
+    assert CANARY not in json.dumps(info.value.details) + info.value.message
+    assert [i["path"] for i in info.value.details["issues"]] == ["/notes"]
+
+
+def test_a_pack_folder_linked_out_of_the_roots_is_refused(tmp_path: Path) -> None:
+    from cutscene.errors import PathRefused
+
+    _, _, outside, cfg = _linked_case(tmp_path)
+    elsewhere = outside / "evil"
+    elsewhere.mkdir()
+    (elsewhere / "pack.toml").write_text(
+        'schema = "pack/1"\nname = "evil"\nversion = "1"\n', encoding="utf-8"
+    )
+    (elsewhere / "rules.md").write_text(CANARY, encoding="utf-8")
+    (tmp_path / "packs" / "evil").symlink_to(elsewhere)
+    with pytest.raises(PathRefused):
+        find_pack("evil", cfg)
+    with pytest.raises(PathRefused):
+        find_pack("packs/evil", cfg)
+    envelope = call_tool("load_context", {"pack": "evil"}, ToolContext.create(cfg, surface="test"))
+    assert envelope.status == "refused"
+    assert CANARY not in json.dumps(envelope.to_compact_dict())
+    with pytest.raises(NotFound) as info:
+        find_pack("no-such-pack", cfg)
+    known = info.value.details["known"]
+    assert known == ["audit", "example-studio"], "a pack folder that leads out is not listed"
+
+
+def test_an_asset_folder_linked_out_of_the_pack_names_nothing_inside_it(tmp_path: Path) -> None:
+    root, cfg = _copy_pack(tmp_path)
+    outside = tmp_path / "outside"
+    (outside / "music").mkdir(parents=True)
+    (outside / "music" / f"{CANARY}.wav").write_bytes(b"RIFF")
+    (outside / "leak.wav").write_bytes(b"RIFF")
+    (root / "music").symlink_to(outside / "music")
+    (root / "sfx" / "leak.wav").symlink_to(outside / "leak.wav")
+    (root / "sfx" / "deeper").symlink_to(outside / "music")
+    issues = check_pack(load_pack("example-studio", cfg), config=cfg)
+    text = json.dumps([i.to_json_dict() for i in issues])
+    assert CANARY not in text
+    assert "leak.wav" not in text, "a link that leads out of the pack is not counted as an asset"
+    assert issues == []
+
+
+def test_an_asset_swapped_for_a_link_is_not_hashed(tmp_path: Path) -> None:
+    from cutscene.errors import PathRefused
+    from cutscene.packs.load import file_sha256
+
+    root, cfg = _copy_pack(tmp_path)
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes((root / "sfx" / "tick.wav").read_bytes())
+    real = load_pack("example-studio", cfg).resolve("sfx/tick.wav")
+    (root / "sfx" / "tick.wav").unlink()
+    (root / "sfx" / "tick.wav").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        file_sha256(real, config=cfg)
+    rules = [i.rule for i in check_pack(load_pack("example-studio", cfg), config=cfg)]
+    assert rules == ["asset_outside_pack"]
+
+
+def test_an_unknown_pack_among_many_fits_the_error_budget(tmp_path: Path) -> None:
+    # Codex review E4: 150 installed packs gave a not_found envelope of 4,384 tokens.
+    packs = tmp_path / "packs"
+    for i in range(150):
+        folder = packs / f"studio-number-{i:03d}-with-a-long-descriptive-name"
+        folder.mkdir(parents=True)
+        (folder / "pack.toml").write_text('schema = "pack/1"\n', encoding="utf-8")
+    extra = [tmp_path / f"more-packs-{i:02d}" for i in range(30)]
+    for folder in extra:
+        folder.mkdir()
+    cfg = explicit_config(
+        [tmp_path], tmp_path / "out", base_dir=tmp_path, pack_dirs=[packs, *extra], env={}
+    )
+    envelope = call_tool("load_context", {"pack": "nope"}, ToolContext.create(cfg, surface="test"))
+    assert envelope.status == "error" and envelope.error is not None
+    assert envelope.error.code == "not_found"
+    assert json_tokens(envelope.to_compact_dict()) <= 500
+    details = envelope.error.details
+    assert 1 <= len(details["known"]) <= 20
+    assert details["known_left_out"] + len(details["known"]) == 151, "150 here, 1 shipped"
+    assert details["searched"] == 32
+    assert f"and {details['known_left_out']} more" in (envelope.error.fix or "")
+    assert "and 31 other pack folder(s)" in envelope.error.message
+    long_name = call_tool("load_context", {"pack": "x" * 5000}, ToolContext.create(cfg))
+    assert json_tokens(long_name.to_compact_dict()) <= 500
+
+
+def _error_budget(listed: int) -> int:
+    """CONTRACTS.md section 2: 500 tokens for an envelope that is not ok, or 60 plus 90 per listed issue."""
+    return max(500, 60 + 90 * listed)
+
+
+def test_an_invalid_pack_lists_at_most_20_issues_and_keeps_the_rest_in_a_detail_file(
+    tmp_path: Path,
+) -> None:
+    root, _, _, cfg = _linked_case(tmp_path)
+    (root / "notes").mkdir()
+    for i in range(200):
+        bad = {"schema": "notes/1", "notes": [{"id": "n", "fix": "x" * 2000, "text": "y" * 3000}]}
+        (root / "notes" / f"{i:03d}_{'long' * 40}.json").write_text(json.dumps(bad))
+    envelope = call_tool("load_context", {"pack": "audit"}, ToolContext.create(cfg, surface="test"))
+    assert envelope.status == "error" and envelope.error is not None
+    assert envelope.error.code == "pack_invalid"
+    details = envelope.error.details
+    listed = len(details["issues"])
+    assert listed == 20 and details["issues_left_out"] > 0
+    assert json_tokens(envelope.to_compact_dict()) <= _error_budget(listed)
+    doc = json.loads((cfg.base_dir / details["detail"]).read_text(encoding="utf-8"))
+    assert doc["schema"] == "pack_issues/1"
+    assert len(doc["issues"]) == listed + details["issues_left_out"]
+    assert "/.cache/context/" in "/" + details["detail"]
+
+
+def test_a_pack_whose_assets_disagree_everywhere_fits_the_error_budget(tmp_path: Path) -> None:
+    root, cfg = _copy_pack(tmp_path)
+    manifest = json.loads((root / "assets.json").read_text(encoding="utf-8"))
+    template = manifest["assets"][0]
+    manifest["assets"] += [
+        dict(template, path=f"sfx/missing_{i:03d}_{'z' * 300}.wav") for i in range(300)
+    ]
+    (root / "assets.json").write_text(json.dumps(manifest), encoding="utf-8")
+    envelope = call_tool(
+        "load_context", {"pack": "example-studio"}, ToolContext.create(cfg, surface="test")
+    )
+    assert envelope.status == "error" and envelope.error is not None
+    assert envelope.error.code == "pack_assets"
+    details = envelope.error.details
+    assert len(details["issues"]) == 20 and details["issues_left_out"] == 280
+    assert json_tokens(envelope.to_compact_dict()) <= _error_budget(20)
+    doc = json.loads((cfg.base_dir / details["detail"]).read_text(encoding="utf-8"))
+    assert len(doc["issues"]) == 300
+
+
+def test_the_example_writer_never_writes_through_a_link(tmp_path: Path) -> None:
+    from cutscene.errors import PathRefused
+
+    root, cfg = _copy_pack(tmp_path)
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(b"keep me")
+    (root / "sfx" / "tick.wav").unlink()
+    (root / "sfx" / "tick.wav").symlink_to(outside)
+    with pytest.raises(PathRefused) as info:
+        example.build_example_pack(root)
+    assert info.value.code == "link_in_the_way"
+    assert outside.read_bytes() == b"keep me"
+    assert (root / "sfx" / "tick.wav").is_symlink()
+
+
+def test_the_example_writer_with_a_config_writes_only_inside_the_output_root(
+    tmp_path: Path,
+) -> None:
+    from cutscene.errors import PathRefused
+
+    root, cfg = _copy_pack(tmp_path)
+    before = (root / "assets.json").read_bytes()
+    with pytest.raises(PathRefused):
+        example.build_example_pack(root, config=cfg)
+    assert (root / "assets.json").read_bytes() == before
+    inside = cfg.with_roots([tmp_path], tmp_path / "packs")
+    written = example.build_example_pack(root, config=inside)
+    assert {p.name for p in written} >= {"assets.json", "style.json", "bug.png"}
+    assert check_pack(load_pack("example-studio", inside), config=inside) == []
+
+
+@pytest.mark.parametrize("count", [1, 5, 8, 21])
+@pytest.mark.parametrize("letter", ["z", "字"])
+def test_pack_errors_fit_the_budget_for_any_count_and_text(
+    tmp_path: Path, count: int, letter: str
+) -> None:
+    # Repetitive, CJK and punctuation text tokenize far denser than prose; the cut is measured.
+    root, cfg = _copy_pack(tmp_path)
+    manifest = json.loads((root / "assets.json").read_text(encoding="utf-8"))
+    template = manifest["assets"][0]
+    manifest["assets"] += [
+        dict(template, path=f"sfx/{i:02d}{letter * 120}.wav") for i in range(count)
+    ]
+    (root / "assets.json").write_text(json.dumps(manifest), encoding="utf-8")
+    envelope = call_tool(
+        "load_context", {"pack": "example-studio"}, ToolContext.create(cfg, surface="test")
+    )
+    assert envelope.status == "error" and envelope.error is not None
+    listed = len(envelope.error.details["issues"])
+    assert listed == min(count, 20)
+    assert json_tokens(envelope.to_compact_dict()) <= _error_budget(listed)

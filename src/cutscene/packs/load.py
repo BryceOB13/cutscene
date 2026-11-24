@@ -11,12 +11,21 @@ The pack is read as one JSON-like document whose keys are its files, so an
 issue's pointer names the file first: ``/pack.toml/brand/logo/x``,
 ``/assets.json/assets/3/sha256``, ``/notes/2026-11-20_intro.json/notes/0/fix``.
 
-Error codes this module adds: ``pack_invalid`` (a pack file does not parse or
-does not match its format; ``details["issues"]`` lists every problem),
-``pack_assets`` (``assets.json`` disagrees with the files; the same details).
-Check rules ``check_pack`` reports: ``asset_missing``, ``asset_sha256``,
-``asset_license``, ``asset_outside_pack``, ``asset_duplicate``,
-``asset_unlisted``.
+Every pack file is read only when its real path is inside the pack folder,
+and the pack folder only when it is inside a read root or the packs that ship
+with cutscene. A link that leads out is reported, never followed, and the
+open follows no link at all, so a link swapped in after the test is refused.
+
+Error codes this module adds: ``pack_invalid`` (a pack file does not parse,
+does not match its format or leads out of the pack folder) and
+``pack_assets`` (``assets.json`` disagrees with the files). Both list at most
+:data:`ISSUES_LISTED` issues in ``details["issues"]``, count the rest in
+``issues_left_out`` and, when anything was cut, write every issue to a
+``pack_issues/1`` file in the cache namespace ``context`` named by
+``details["detail"]``. Load rules: ``schema.parse``, ``pack_name_folder``,
+``pack_file_outside``. Check rules ``check_pack`` reports: ``asset_missing``,
+``asset_sha256``, ``asset_license``, ``asset_outside_pack``,
+``asset_duplicate``, ``asset_unlisted``.
 """
 
 from __future__ import annotations
@@ -27,22 +36,25 @@ import json
 import math
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from cutscene import safefs
 from cutscene.config import Config, cache_key
 from cutscene.core.edl import Edl
-from cutscene.errors import InvalidInput, NotFound, PathRefused
-from cutscene.schemas.base import pointer
+from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused
+from cutscene.safefs import short_path
+from cutscene.schemas.base import Model, pointer
 from cutscene.schemas.issues import issues_from_error
 from cutscene.schemas.notes import Notes
 from cutscene.schemas.pack import AssetEntry, AssetManifest, Pack, PackBundle, StyleTargets
 from cutscene.schemas.post import Post
-from cutscene.schemas.tools import LoadContextInput, LoadContextOutput
+from cutscene.schemas.tools import LINE_LIMIT, LoadContextInput, LoadContextOutput
 from cutscene.schemas.validation import Issue
-from cutscene.tokens import count_tokens, estimate_tokens
+from cutscene.tokens import count_tokens, estimate_tokens, json_tokens
 from cutscene.tools.registry import MAX_WARNINGS, ToolContext, ToolResult, tool
 
 if sys.version_info >= (3, 11):
@@ -55,15 +67,18 @@ __all__ = [
     "ESTIMATE_MARGIN",
     "FULL_BRIEF_BUDGET",
     "GUARD_SLACK",
+    "ISSUES_LISTED",
     "MAX_WARNING_CHARS",
     "MAX_WARNING_LINES",
     "MIN_BRIEF_BUDGET",
     "PACK_NAME_PATTERN",
     "RESULT_ALLOWANCE",
     "WARNING_ALLOWANCE",
+    "PackIssues",
     "check_pack",
     "file_sha256",
     "find_pack",
+    "issue_details",
     "load_context_tool",
     "load_pack",
     "pack_for",
@@ -109,6 +124,43 @@ MAX_WARNING_LINES = MAX_WARNINGS
 MAX_WARNING_CHARS = 300
 """Longest warning line, as the registry clips it (CONTRACTS.md section 2, rule 8)."""
 
+ISSUES_LISTED = LINE_LIMIT
+"""Most issues a ``pack_invalid`` or ``pack_assets`` error lists; the rest are counted and go to a detail file."""
+
+ISSUES_FILE_VERSION = 1
+"""Part of the cache key of a ``pack_issues/1`` detail file."""
+
+NAME_SHOWN = 64
+"""Longest pack or folder name an error shows (a pack name is at most 64 characters)."""
+
+FOLDER_SHOWN = 120
+"""Longest search folder path an error shows."""
+
+NAMES_CHARS = 240
+"""Most characters of known pack names an unknown-pack error lists, so its fix stays under the registry's 300-character clip."""
+
+POINTER_CHARS = 60
+RULE_CHARS = 40
+MESSAGE_CHARS = 120
+FIX_CHARS = 100
+"""Longest pointer, rule, message and fix of an issue listed in an error, before the token cut below."""
+
+ISSUE_TOKENS = 64
+"""Most ``o200k_base`` tokens of one issue listed in an error.
+
+The error budget is 500 tokens, or 60 plus 90 per listed issue when that is
+more (``cutscene.profiles.error_budget``). With the message, fix and the
+other keys held to :data:`HEADER_TOKENS`, 64 per issue fits that budget for
+any count from 1 to :data:`ISSUES_LISTED`.
+"""
+
+MESSAGE_TOKENS = 70
+FIX_TOKENS = 40
+"""Most tokens of a pack error's own message and fix."""
+
+HEADER_TOKENS = 170
+"""Most tokens of a pack error envelope apart from its listed issues (status, code, message, fix, counts, detail path)."""
+
 _UNKNOWN_LICENSES = {"", "?", "none", "unknown", "n/a", "na", "tbd", "unlicensed"}
 _HASH_MEMO: dict[tuple[str, int, int], str] = {}
 
@@ -126,12 +178,55 @@ def _looks_like_path(text: str) -> bool:
     return "/" in text or "\\" in text or text.startswith(("~", ".")) or os.path.isabs(text)
 
 
-def _within(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
+def _pack_folder(candidate: Path, config: Config) -> Path:
+    """The real path of a pack folder, tested against the read roots and the packs that ship with cutscene.
+
+    A pack folder that is a link leading out of those folders raises
+    :class:`PathRefused`, so its files are never read.
+    """
+    return config.resolve_read(candidate, kind="dir", builtin_packs=True)
+
+
+def _where_searched(searched: tuple[Path, ...], config: Config) -> str:
+    """The pack folders searched, as one short phrase: the first by name, the rest by count."""
+    if not searched:
+        return "no pack folder"
+    first = short_path(config.display_path(searched[0]), FOLDER_SHOWN)
+    if len(searched) == 1:
+        return first
+    return f"{first} and {len(searched) - 1} other pack folder(s)"
+
+
+def _known_packs(searched: tuple[Path, ...], config: Config) -> list[str]:
+    """Names of the packs in the search folders, sorted; a folder that leads out of the roots is left out."""
+    names: set[str] = set()
+    for folder in searched:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            if not os.path.lexists(os.path.join(entry.path, "pack.toml")):
+                continue
+            try:
+                _pack_folder(Path(entry.path), config)
+            except (PathRefused, NotFound):
+                continue
+            names.add(entry.name)
+    return sorted(names)
+
+
+def _capped_names(names: list[str]) -> tuple[list[str], int]:
+    """At most :data:`LINE_LIMIT` names within :data:`NAMES_CHARS` characters, and how many were left out."""
+    listed: list[str] = []
+    used = 0
+    for name in names[:LINE_LIMIT]:
+        shown = short_path(name, NAME_SHOWN)
+        if listed and used + len(shown) + 2 > NAMES_CHARS:
+            break
+        listed.append(shown)
+        used += len(shown) + 2
+    return listed, len(names) - len(listed)
 
 
 def find_pack(name: str, config: Config) -> Path:
@@ -139,53 +234,48 @@ def find_pack(name: str, config: Config) -> Path:
 
     A name matches a folder of that name holding ``pack.toml``; the first
     search folder that has it wins. A path is accepted when it points at a
-    folder holding ``pack.toml`` that sits inside a pack search folder or a
-    read root. Raises :class:`NotFound` naming the folders searched, and
-    :class:`PathRefused` for a path outside the roots.
+    folder holding ``pack.toml`` inside a read root or the packs that ship
+    with cutscene. A pack folder that is a link leading out of those folders
+    raises :class:`PathRefused`. An unknown name raises :class:`NotFound`
+    naming the first folder searched, the count of the rest and at most
+    :data:`LINE_LIMIT` known packs.
     """
     text = str(name).strip()
     searched = config.pack_search_dirs()
     if not text:
         raise InvalidInput("the pack name is empty", fix='name a pack, such as "example-studio"')
+    shown = short_path(text, NAME_SHOWN)
     if _looks_like_path(text):
         candidate = Path(os.path.expanduser(text))
         if not candidate.is_absolute():
             candidate = config.base_dir / candidate
-        real = candidate.resolve()
-        if not any(_within(real, d.resolve()) for d in searched if d.exists()):
-            real = config.resolve_read(text, kind="dir")
-        if (real / "pack.toml").is_file():
+        real = _pack_folder(candidate, config)
+        if os.path.lexists(real / "pack.toml"):
             return real
         raise NotFound(
-            f"{text} is not a pack folder: it holds no pack.toml",
+            f"{shown} is not a pack folder: it holds no pack.toml",
             fix="point at a folder that holds pack.toml, or name a pack in "
-            + ", ".join(config.display_path(d) for d in searched),
-            details={"pack": text},
+            + _where_searched(searched, config),
+            details={"pack": shown},
         )
     for folder in searched:
         candidate = folder / text
-        if (candidate / "pack.toml").is_file():
-            return candidate.resolve()
-    known = sorted(
-        {
-            p.parent.name
-            for folder in searched
-            if folder.is_dir()
-            for p in folder.glob("*/pack.toml")
-        }
-    )
+        if os.path.lexists(candidate / "pack.toml"):
+            return _pack_folder(candidate, config)
+    known = _known_packs(searched, config)
+    listed, left_out = _capped_names(known)
+    if listed:
+        fix = "use one of: " + ", ".join(listed) + (f", and {left_out} more" if left_out else "")
+    else:
+        fix = "create packs/<name>/pack.toml, or add a pack folder under [roots] packs in cutscene.toml"
+    details: dict[str, Any] = {"pack": shown, "searched": len(searched), "known": listed}
+    if left_out:
+        details["known_left_out"] = left_out
     raise NotFound(
-        f"there is no pack named {text!r} in "
-        + ", ".join(config.display_path(d) for d in searched),
+        f"there is no pack named {shown!r} in {_where_searched(searched, config)}",
         code="not_found",
-        fix=("use one of: " + ", ".join(known))
-        if known
-        else "create packs/<name>/pack.toml, or add a pack folder under [roots] packs in cutscene.toml",
-        details={
-            "pack": text,
-            "searched": [config.display_path(d) for d in searched],
-            "known": known,
-        },
+        fix=fix,
+        details=details,
     )
 
 
@@ -213,10 +303,97 @@ def _parse_issue(where: tuple[str, ...], message: str, fix: str) -> Issue:
     return Issue(path=pointer(*where), rule="schema.parse", message=message, fix=fix)
 
 
-def _read_toml(path: Path, where: tuple[str, ...], issues: list[Issue]) -> dict[str, Any] | None:
+def _open_checked(real: Path, config: Config) -> BinaryIO:
+    """Open the pack file at the canonical path ``real``, and only that file.
+
+    ``config`` decides that ``real`` may be read (the read roots and the packs
+    that ship with cutscene). If ``real`` became a link since it was checked,
+    it now resolves elsewhere and is refused; the open itself follows no link
+    on the whole path, so a link swapped in after this test is refused too.
+    """
+    allowed = config.resolve_read(real, kind="file", builtin_packs=True)
+    if not safefs.same_location(allowed, real):
+        shown = short_path(config.display_path(real), FOLDER_SHOWN)
+        raise PathRefused(
+            f"{shown} changed after it was checked: it is now a link",
+            code="link_in_the_way",
+            fix="keep links out of the pack folder",
+            details={"path": shown},
+        )
+    return safefs.open_read(real)
+
+
+class _PackFiles:
+    """Reads the files of one pack folder, never outside it.
+
+    ``root`` is the pack folder's real path, already tested against the read
+    roots. A file is read only when its real path is inside ``root``: a link
+    that leads out of the pack (even to another readable folder) is reported
+    as a ``pack_file_outside`` issue and its content is never read. The read
+    itself goes through ``Config.read_text``, which opens the real path
+    without following a link swapped in after the test.
+    """
+
+    def __init__(self, root: Path, config: Config, issues: list[Issue]) -> None:
+        self.root = root
+        self.config = config
+        self.issues = issues
+
+    def present(self, *parts: str) -> bool:
+        """True when something (a file, a folder or a link) has this name inside the pack."""
+        return os.path.lexists(self.root.joinpath(*parts))
+
+    def _outside(self, parts: tuple[str, ...], why: str) -> None:
+        rel = "/".join(parts)
+        self.issues.append(
+            Issue(
+                path=pointer(*parts),
+                rule="pack_file_outside",
+                message=f"{rel} {why}, so it is not read",
+                fix=f"replace {rel} with the file itself, inside the pack folder",
+            )
+        )
+
+    def inside(self, *parts: str) -> Path | None:
+        """The real path of ``parts`` when it stays inside the pack; else an issue and None."""
+        real = safefs.canonical(Path(os.path.realpath(self.root.joinpath(*parts))))
+        if safefs.inside(real, self.root):
+            return real
+        self._outside(parts, f"is a link that leads out of pack folder {self.root.name}")
+        return None
+
+    def text(self, *parts: str) -> str | None:
+        """The UTF-8 text of a pack file, or None with an issue when it cannot be read."""
+        real = self.inside(*parts)
+        if real is None:
+            return None
+        rel = "/".join(parts)
+        try:
+            with _open_checked(real, self.config) as handle:
+                return handle.read().decode("utf-8")
+        except PathRefused:
+            self._outside(parts, "leads out of the allowed folders")
+        except NotFound:
+            self.issues.append(
+                _parse_issue(parts, f"{rel} is not a regular file", f"make {rel} a plain file")
+            )
+        except UnicodeDecodeError as exc:
+            self.issues.append(
+                _parse_issue(parts, f"{rel} is not UTF-8 text: {exc}", f"save {rel} as UTF-8")
+            )
+        except CutsceneError as exc:
+            self.issues.append(
+                _parse_issue(parts, f"{rel} cannot be read: {exc.message}", f"check {rel}")
+            )
+        return None
+
+
+def _parse_toml(text: str | None, where: tuple[str, ...], issues: list[Issue]) -> Any:
+    if text is None:
+        return None
     try:
-        data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
         issues.append(
             _parse_issue(
                 where,
@@ -225,13 +402,14 @@ def _read_toml(path: Path, where: tuple[str, ...], issues: list[Issue]) -> dict[
             )
         )
         return None
-    return data
 
 
-def _read_json(path: Path, where: tuple[str, ...], issues: list[Issue]) -> Any:
+def _parse_json(text: str | None, where: tuple[str, ...], issues: list[Issue]) -> Any:
+    if text is None:
+        return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
         issues.append(
             _parse_issue(
                 where,
@@ -240,6 +418,96 @@ def _read_json(path: Path, where: tuple[str, ...], issues: list[Issue]) -> Any:
             )
         )
         return None
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _fit(text: str, tokens: int) -> str:
+    """``text`` cut at the end until it measures at most ``tokens`` (``json_tokens``, as the budgets are measured)."""
+    while len(text) > 12 and json_tokens(text) > tokens:
+        text = _clip(text, max(12, len(text) * 3 // 4))
+    return text
+
+
+def _clipped(issue: Issue) -> dict[str, Any]:
+    """An issue as an error envelope lists it: cut until it measures at most :data:`ISSUE_TOKENS`.
+
+    Repetitive or non-Latin text can take a token per character or two, so
+    the cut is measured, not counted in characters. The longest of the
+    message, fix and pointer is shortened by a quarter at a time.
+    """
+    data = issue.to_json_dict()
+    data["path"] = short_path(issue.path, POINTER_CHARS)
+    data["rule"] = _clip(issue.rule, RULE_CHARS)
+    data["message"] = _clip(issue.message, MESSAGE_CHARS)
+    data["fix"] = _clip(issue.fix, FIX_CHARS)
+    while json_tokens(data) > ISSUE_TOKENS:
+        key = max(("message", "fix", "path"), key=lambda k: len(data[k]))
+        text = data[key]
+        if len(text) <= 12:
+            break
+        keep = max(12, len(text) * 3 // 4)
+        data[key] = short_path(text, keep) if key == "path" else _clip(text, keep)
+    return data
+
+
+def _error_message(head: str, first: Issue | None) -> str:
+    """A pack error's message: what is wrong and the first problem, within :data:`MESSAGE_TOKENS`."""
+    if first is None:
+        return head
+    line = f"{short_path(first.path, POINTER_CHARS)} {_clip(first.message, MESSAGE_CHARS)}"
+    return _fit(f"{head}; first: {line}", MESSAGE_TOKENS)
+
+
+def _error_fix(first: Issue | None, default: str) -> str:
+    return _fit(_clip(first.fix, FIX_CHARS), FIX_TOKENS) if first is not None else default
+
+
+class PackIssues(Model):
+    """``pack_issues/1``: every problem found in a pack, the detail file a capped error points to."""
+
+    schema_: Literal["pack_issues/1"] = Field(
+        default="pack_issues/1", alias="schema", description="Format name and major version."
+    )
+    pack: str = Field(description="The pack, as name@version or its folder's name.")
+    issues: list[Issue] = Field(description="Every problem, uncut, in the order found.")
+
+
+def _write_issue_file(pack: str, issues: Sequence[Issue], config: Config) -> Path:
+    doc = PackIssues(pack=pack, issues=list(issues))
+    text = doc.to_json(indent=2)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    path = config.cache_path(
+        "context", cache_key("pack_issues", pack, digest, ISSUES_FILE_VERSION), ".json"
+    )
+    return config.write_text(path, text)
+
+
+def issue_details(pack: str, issues: Sequence[Issue], config: Config | None) -> dict[str, Any]:
+    """``details`` for a ``pack_invalid`` or ``pack_assets`` error, within the error budget.
+
+    At most :data:`ISSUES_LISTED` issues are listed, each field cut to a few
+    lines' worth. When any issue is left out or cut and ``config`` is given,
+    every issue, uncut, goes to a ``pack_issues/1`` file in the cache
+    namespace ``context``, and ``details["detail"]`` names it. A detail file
+    that cannot be written is left out; the error itself still stands.
+    """
+    listed = [_clipped(i) for i in issues[:ISSUES_LISTED]]
+    details: dict[str, Any] = {"pack": _fit(short_path(pack, NAME_SHOWN), 24), "issues": listed}
+    left_out = len(issues) - len(listed)
+    if left_out:
+        details["issues_left_out"] = left_out
+    cut = left_out > 0 or any(
+        row != issue.to_json_dict() for row, issue in zip(listed, issues, strict=False)
+    )
+    if cut and config is not None:
+        try:
+            details["detail"] = config.display_path(_write_issue_file(pack, issues, config))
+        except (CutsceneError, OSError):
+            pass
+    return details
 
 
 def _validate(
@@ -268,8 +536,9 @@ def load_pack(name_or_path: str | Path, config: Config) -> PackBundle:
     """
     root = find_pack(str(name_or_path), config)
     issues: list[Issue] = []
+    files = _PackFiles(root, config, issues)
 
-    raw = _read_toml(root / "pack.toml", ("pack.toml",), issues)
+    raw = _parse_toml(files.text("pack.toml"), ("pack.toml",), issues)
     pack = _validate(Pack, raw, ("pack.toml",), issues)
     if pack is not None and pack.name != root.name:
         issues.append(
@@ -282,53 +551,50 @@ def load_pack(name_or_path: str | Path, config: Config) -> PackBundle:
         )
 
     style = StyleTargets()
-    if (root / "style.json").is_file():
+    if files.present("style.json"):
         found = _validate(
             StyleTargets,
-            _read_json(root / "style.json", ("style.json",), issues),
+            _parse_json(files.text("style.json"), ("style.json",), issues),
             ("style.json",),
             issues,
         )
         style = found if found is not None else style
 
     assets: list[AssetEntry] = []
-    if (root / "assets.json").is_file():
+    if files.present("assets.json"):
         manifest = _validate(
             AssetManifest,
-            _read_json(root / "assets.json", ("assets.json",), issues),
+            _parse_json(files.text("assets.json"), ("assets.json",), issues),
             ("assets.json",),
             issues,
         )
         assets = list(manifest.assets) if manifest is not None else []
 
     rules_md = ""
-    if (root / "rules.md").is_file():
-        try:
-            rules_md = (root / "rules.md").read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError) as exc:
-            issues.append(
-                _parse_issue(
-                    ("rules.md",), f"rules.md is not UTF-8 text: {exc}", "save rules.md as UTF-8"
-                )
-            )
+    if files.present("rules.md"):
+        rules_md = files.text("rules.md") or ""
 
     notes: list[Notes] = []
-    notes_dir = root / "notes"
-    if notes_dir.is_dir():
-        for path in sorted(notes_dir.glob("*.json")):
-            where = ("notes", path.name)
-            found = _validate(Notes, _read_json(path, where, issues), where, issues)
-            if found is not None:
-                notes.append(found)
+    if files.present("notes"):
+        notes_real = files.inside("notes")
+        if notes_real is not None and os.path.isdir(notes_real):
+            for name in sorted(n for n in os.listdir(notes_real) if n.endswith(".json")):
+                where = ("notes", name)
+                found = _validate(
+                    Notes, _parse_json(files.text(*where), where, issues), where, issues
+                )
+                if found is not None:
+                    notes.append(found)
 
     if issues or pack is None:
         first = issues[0] if issues else None
         raise InvalidInput(
-            f"pack {root.name} has {len(issues)} problem(s)"
-            + (f"; first: {first.path} {first.message}" if first else ""),
+            _error_message(
+                f"pack {short_path(root.name, NAME_SHOWN)} has {len(issues)} problem(s)", first
+            ),
             code="pack_invalid",
-            fix=first.fix if first else "add a pack.toml that matches pack/1",
-            details={"pack": root.name, "issues": [i.to_json_dict() for i in issues]},
+            fix=_error_fix(first, "add a pack.toml that matches pack/1"),
+            details=issue_details(root.name, issues, config),
         )
     return PackBundle(
         root=root, pack=pack, style=style, assets=assets, rules_md=rules_md, notes=notes
@@ -346,15 +612,24 @@ def pack_for(doc: Edl | Post, config: Config) -> PackBundle | None:
 # ---------------------------------------------------------------- checking
 
 
-def file_sha256(path: Path) -> str:
-    """sha256 of a file, remembered for this process by real path, size and modification time."""
-    st = path.stat()
-    key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
-    known = _HASH_MEMO.get(key)
-    if known is not None:
-        return known
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
+def file_sha256(path: Path, *, config: Config | None = None) -> str:
+    """sha256 of a pack file, remembered for this process by real path, size and modification time.
+
+    ``path`` is a real path :meth:`PackBundle.resolve` returned. With
+    ``config`` it must be inside the read roots or the packs that ship with
+    cutscene, and must not have become a link since it was resolved. Either
+    way no link on the path is followed when the file is opened, so the bytes
+    hashed are the bytes of the file that was checked.
+    """
+    real = safefs.canonical(Path(os.path.abspath(path)))
+    handle = _open_checked(real, config) if config is not None else safefs.open_read(real)
+    with handle:
+        st = os.fstat(handle.fileno())
+        key = (str(real), st.st_size, st.st_mtime_ns)
+        known = _HASH_MEMO.get(key)
+        if known is not None:
+            return known
+        digest = hashlib.sha256()
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     value = digest.hexdigest()
@@ -385,8 +660,11 @@ def _normal(rel: str) -> str:
     return text
 
 
-def check_pack(bundle: PackBundle) -> list[Issue]:
+def check_pack(bundle: PackBundle, *, config: Config | None = None) -> list[Issue]:
     """Compare ``assets.json`` with the pack's files.
+
+    With ``config``, each listed file is opened through ``Config.open_read``
+    (the read roots and the packs that ship with cutscene).
 
     Errors: a listed file that is missing (``asset_missing``), whose sha256
     differs (``asset_sha256``), whose license is blank or unknown
@@ -397,7 +675,7 @@ def check_pack(bundle: PackBundle) -> list[Issue]:
     (``asset_unlisted``). Issues come in manifest order, then the rest.
     """
     issues: list[Issue] = []
-    root = bundle.root.resolve()
+    root = safefs.canonical(Path(os.path.realpath(bundle.root)))
     listed: set[str] = set()
     for index, entry in enumerate(bundle.assets):
         where = ("assets.json", "assets", index)
@@ -435,17 +713,30 @@ def check_pack(bundle: PackBundle) -> list[Issue]:
                 )
             )
             continue
-        if not real.is_file():
+        missing = Issue(
+            path=pointer(*where, "path"),
+            rule="asset_missing",
+            message=f"{rel} is listed in assets.json but does not exist in pack {bundle.pack.name}",
+            fix=f"add {rel} to the pack folder, or remove its entry from assets.json",
+        )
+        if not os.path.isfile(real):
+            issues.append(missing)
+            continue
+        try:
+            actual = file_sha256(real, config=config)
+        except PathRefused as exc:
             issues.append(
                 Issue(
                     path=pointer(*where, "path"),
-                    rule="asset_missing",
-                    message=f"{rel} is listed in assets.json but does not exist in pack {bundle.pack.name}",
-                    fix=f"add {rel} to the pack folder, or remove its entry from assets.json",
+                    rule="asset_outside_pack",
+                    message=exc.message,
+                    fix="list files by their path inside the pack folder, such as sfx/tick.wav",
                 )
             )
             continue
-        actual = file_sha256(real)
+        except NotFound:
+            issues.append(missing)
+            continue
         if actual != entry.sha256:
             issues.append(
                 Issue(
@@ -465,25 +756,50 @@ def check_pack(bundle: PackBundle) -> list[Issue]:
                     fix=f"add {rel} to assets.json with its sha256, role and license",
                 )
             )
+    for rel in _asset_folder_files(root):
+        if rel not in listed:
+            issues.append(
+                Issue(
+                    path=pointer("assets.json", "assets"),
+                    rule="asset_unlisted",
+                    message=f"{rel} is in the pack folder but not in assets.json, so it may not be used",
+                    fix=f"add {rel} to assets.json with its sha256, role and license, or delete it",
+                    severity="warning",
+                )
+            )
+    return issues
+
+
+def _asset_folder_files(root: Path) -> list[str]:
+    """Paths, inside the pack, of the files under :data:`ASSET_FOLDERS`, sorted.
+
+    The walk never follows a link to a folder. A link to a file is counted
+    only when its real path stays inside the pack, and an asset folder that is
+    itself a link leading out of the pack is skipped, so no name from outside
+    the pack reaches a warning.
+    """
+    found: list[Path] = []
     for folder in ASSET_FOLDERS:
         base = root / folder
-        if not base.is_dir():
+        if not os.path.lexists(base):
             continue
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or path.name.startswith("."):
-                continue
-            rel = path.relative_to(root).as_posix()
-            if rel not in listed:
-                issues.append(
-                    Issue(
-                        path=pointer("assets.json", "assets"),
-                        rule="asset_unlisted",
-                        message=f"{rel} is in the pack folder but not in assets.json, so it may not be used",
-                        fix=f"add {rel} to assets.json with its sha256, role and license, or delete it",
-                        severity="warning",
-                    )
-                )
-    return issues
+        real_base = safefs.canonical(Path(os.path.realpath(base)))
+        if not safefs.inside(real_base, root) or not os.path.isdir(real_base):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(real_base, followlinks=False):
+            here = Path(dirpath)
+            for name in filenames:
+                if name.startswith("."):
+                    continue
+                path = here / name
+                if os.path.islink(path):
+                    target = safefs.canonical(Path(os.path.realpath(path)))
+                    if not safefs.inside(target, root) or not os.path.isfile(target):
+                        continue
+                elif not os.path.isfile(path):
+                    continue
+                found.append(Path(folder) / path.relative_to(real_base))
+    return [p.as_posix() for p in sorted(found)]
 
 
 # ---------------------------------------------------------------- the tool
@@ -550,16 +866,19 @@ def load_context_tool(args: LoadContextInput, ctx: ToolContext) -> ToolResult[Lo
     from cutscene.packs.brief import render_brief, write_context_file
 
     bundle = load_pack(args.pack, ctx.config)
-    issues = check_pack(bundle)
+    issues = check_pack(bundle, config=ctx.config)
     errors = [i for i in issues if i.severity == "error"]
     if errors:
         first = errors[0]
         raise InvalidInput(
-            f"pack {bundle.pack.name}: assets.json disagrees with the files in {len(errors)} place(s); "
-            f"first: {first.path} {first.message}",
+            _error_message(
+                f"pack {bundle.pack.name}: assets.json disagrees with the files "
+                f"in {len(errors)} place(s)",
+                first,
+            ),
             code="pack_assets",
-            fix=first.fix,
-            details={"pack": bundle.label, "issues": [i.to_json_dict() for i in errors]},
+            fix=_error_fix(first, ""),
+            details=issue_details(bundle.label, errors, ctx.config),
         )
     task = _resolve_task(args.task)
     warnings = _warning_lines(issues, bundle.pack.name)
