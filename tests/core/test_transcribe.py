@@ -203,7 +203,12 @@ def test_packed_text_fits_budget_and_marks_truncation(
     full, cut = tr.pack_text([t])
     assert not cut
     lines = full.splitlines()
-    assert lines[0] == "## clips/talk.mp4  7.32 s  14 words"
+    # The decoded length depends on the AAC encoder and decoder of the ffmpeg build
+    # (7.32 s with ffmpeg 8.1 on this Mac, 7.30 s on the macOS CI runner).
+    head = re.match(r"## clips/talk\.mp4  (\d+\.\d\d) s  14 words$", lines[0])
+    assert head is not None, lines[0]
+    assert abs(float(head.group(1)) - t.duration_s) < 0.006
+    assert abs(t.duration_s - 7.3) <= 0.05
     assert len(lines) == 5
     first = re.match(r"\[(\d+\.\d\d)-(\d+\.\d\d)\] every frame has$", lines[1])
     assert first is not None and abs(float(first.group(1)) - 0.30) <= 0.02
