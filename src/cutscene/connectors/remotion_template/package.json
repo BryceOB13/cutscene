@@ -1,0 +1,21 @@
+{
+  "name": "cutscene-remotion-export",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Remotion project written by cutscene from an edl/1 edit list. src/edit.json holds the edit; the components read it.",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "compositions": "remotion compositions src/index.ts",
+    "render": "remotion render src/index.ts"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.542",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "remotion": "4.0.542"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "typescript": "5.9.3"
+  }
+}
