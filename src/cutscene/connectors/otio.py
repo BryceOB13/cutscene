@@ -26,6 +26,11 @@ file. The captions go to an SRT sidecar. The round trip reads the file back
 with opentimelineio and compares the track layout, every clip's source range
 and the duration (within one frame).
 
+cutscene serializes the timeline itself and writes every file by temporary
+file and rename through the configuration's write roots, so a link at a
+file's name is refused and never followed; readbacks go through the read
+roots the same way.
+
 Error codes: ``unavailable`` with feature ``otio`` when opentimelineio is not
 installed, ``invalid_input`` for an option value or a file OTIO cannot read.
 """
@@ -33,6 +38,7 @@ installed, ``invalid_input`` for an option value or a file OTIO cannot read.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,11 +68,12 @@ from cutscene.connectors._plan import (
     lut_plan,
     media_url,
     read_cube_size,
+    read_text,
     write_luts,
     write_text,
 )
 from cutscene.core import edl as e
-from cutscene.errors import InvalidInput, Unavailable
+from cutscene.errors import InvalidInput, NotFound, PathRefused, Unavailable
 from cutscene.schemas.export import ExportRequest, ExportResult, RoundTrip
 
 if TYPE_CHECKING:
@@ -561,21 +568,31 @@ def export(request: ExportRequest) -> ExportResult:
     style = _url_style(request.options)
     plan = build_plan(request)
     edl, config, name = request.edl, request.config, request.name
-    luts = write_luts(edl, config=config, pack=request.pack, out_dir=request.out_dir, name=name)
+    overwrite = request.overwrite
+    luts = write_luts(
+        edl,
+        config=config,
+        pack=request.pack,
+        out_dir=request.out_dir,
+        name=name,
+        overwrite=overwrite,
+    )
     lut_names = {lid: o.path.name for lid, o in luts.items() if o.path is not None}
     built = _build(plan, name=name, url_style=style, lut_names=lut_names, pack=request.pack)
     path = request.out_dir / f"{name}.otio"
-    otio.adapters.write_to_file(built.timeline, str(path))
+    # Serialized here and written by cutscene, so the write never follows a link at the name.
+    document = otio.adapters.write_to_string(built.timeline, adapter_name="otio_json")
+    write_text(path, document, config, overwrite=overwrite)
     files = [exported_file(path, "timeline", config)]
 
     checks: list[str] = []
     problems: list[str] = []
     srt_path = request.out_dir / f"{name}.srt"
     if plan.cues:
-        write_text(srt_path, cues_to_srt(plan.cues))
+        write_text(srt_path, cues_to_srt(plan.cues), config, overwrite=overwrite)
         files.append(exported_file(srt_path, "captions", config))
         ok, found = compare_cues(
-            plan.cues, parse_srt(srt_path.read_text("utf-8")), e.format_fps(plan.fps)
+            plan.cues, parse_srt(read_text(srt_path, config)), e.format_fps(plan.fps)
         )
         checks.append("caption sidecar")
         if not ok:
@@ -584,13 +601,13 @@ def export(request: ExportRequest) -> ExportResult:
         if outcome.path is None:
             continue
         files.append(exported_file(outcome.path, "lut", config))
-        size, entries = read_cube_size(outcome.path)
+        size, entries = read_cube_size(outcome.path, config)
         if entries != size**3:
             problems.append(f"{outcome.path.name} holds {entries} entries for size {size}")
     if lut_names:
         checks.append("LUT files")
 
-    ok, detail, compared = _readback(otio, path, built, plan)
+    ok, detail, compared = _readback(otio, path, built, plan, config)
     round_trip = RoundTrip(
         ok=ok and not problems,
         detail=detail + (f" Also: {'; '.join(problems)}." if problems else ""),
@@ -616,9 +633,9 @@ def export(request: ExportRequest) -> ExportResult:
 
 
 def _readback(
-    otio: Any, path: Path, built: _Built, plan: ExportPlan
+    otio: Any, path: Path, built: _Built, plan: ExportPlan, config: Config
 ) -> tuple[bool, str, list[str]]:
-    read = otio.adapters.read_from_file(str(path))
+    read = otio.adapters.read_from_string(read_text(path, config), adapter_name="otio_json")
     tracks = list(read.tracks)
     names = [str(t.name) for t in tracks]
     want = [n for n, _ in built.expected]
@@ -804,15 +821,54 @@ def _first_size(config: Config, table: SourceTable) -> tuple[int, int] | None:
     from cutscene.core.probe import probe_file
 
     for real in table.ids:
-        if not real.exists():
-            continue
         try:
+            # probe_file reads through the roots; a missing or refused file gives no size.
             info = probe_file(real, config=config)
         except Exception:  # noqa: BLE001 - a file that does not probe gives no size
             continue
         if info.video is not None:
             return even_size(info.video.width, info.video.height)
     return None
+
+
+def _read_timeline_file(otio: Any, real: Path, config: Config) -> Any:
+    """What opentimelineio reads from ``real``, a file ``config.resolve_read`` returned.
+
+    An adapter that reads from a string (``.otio`` and most others) gets the
+    file's text, read by cutscene through the read roots without following a
+    link. An adapter that needs the file by name (a zipped ``.otioz`` bundle)
+    gets the path right after ``config.recheck``, which refuses it when a
+    link was swapped in since the first check.
+    """
+    adapter = otio.adapters.from_filepath(str(real))
+    if adapter.has_feature("read_from_string"):
+        return otio.adapters.read_from_string(read_text(real, config), adapter_name=adapter.name)
+    return otio.adapters.read_from_file(str(config.recheck(real)), adapter_name=adapter.name)
+
+
+def _sidecar_cues(sidecar: Path, config: Config, notes: list[str]) -> list[e.Cue]:
+    """The cues of the SRT beside an imported timeline; none when there is no such file.
+
+    The sidecar is read through the read roots. A sidecar that is a link out
+    of them, or that cannot be read, is left out and named in the notes; its
+    text never reaches the edit.
+    """
+    from cutscene.connectors.srt import parse_srt
+
+    if not os.path.lexists(sidecar):
+        return []
+    try:
+        text = read_text(sidecar, config)
+    except NotFound:
+        return []
+    except PathRefused:
+        notes.append(f"{sidecar.name} was not read: it is a link or lies outside the allowed roots")
+        return []
+    try:
+        return parse_srt(text)
+    except InvalidInput as exc:
+        notes.append(f"{sidecar.name} was not read: {exc.message[:120]}")
+        return []
 
 
 def read_otio(path: Path, *, config: Config) -> e.Edl:
@@ -832,14 +888,16 @@ def read_otio(path: Path, *, config: Config) -> e.Edl:
     Raises ``PathRefused`` for media outside the allowed roots,
     ``InvalidInput`` when the file holds no timeline or the result is not
     valid edl/1, and ``Unavailable`` (feature ``otio``) without opentimelineio.
+    The file and its sidecar are read through the read roots; a sidecar that
+    is a link out of them is left out and named in the notes.
     """
-    from cutscene.connectors.srt import parse_srt
-
     otio = _otio()
     real = config.resolve_read(path, kind="file")
     shown = config.display_path(real)
     try:
-        obj = otio.adapters.read_from_file(str(real))
+        obj = _read_timeline_file(otio, real, config)
+    except (NotFound, PathRefused):
+        raise
     except Exception as exc:  # noqa: BLE001 - adapters raise many kinds of errors
         raise InvalidInput(
             f"opentimelineio cannot read {shown}: {exc}",
@@ -992,21 +1050,18 @@ def read_otio(path: Path, *, config: Config) -> e.Edl:
     if audio_doc:
         data["audio"] = audio_doc
     sidecar = real.with_suffix(".srt")
-    if sidecar.is_file():
-        cues = parse_srt(sidecar.read_text(encoding="utf-8", errors="replace"))
-        if cues:
-            cap: dict[str, Any] = {
-                "cues": [
-                    c.model_dump(mode="json", by_alias=True, exclude_defaults=True) for c in cues
-                ]
-            }
-            cmd_caps = md.get("captions") or {}
-            if cmd_caps.get("style"):
-                cap["style"] = cmd_caps["style"]
-            if cmd_caps.get("burn_in") is False:
-                cap["burn_in"] = False
-            data["captions"] = cap
-            notes.append(f"captions read from {sidecar.name}")
+    cues = _sidecar_cues(sidecar, config, notes)
+    if cues:
+        cap: dict[str, Any] = {
+            "cues": [c.model_dump(mode="json", by_alias=True, exclude_defaults=True) for c in cues]
+        }
+        cmd_caps = md.get("captions") or {}
+        if cmd_caps.get("style"):
+            cap["style"] = cmd_caps["style"]
+        if cmd_caps.get("burn_in") is False:
+            cap["burn_in"] = False
+        data["captions"] = cap
+        notes.append(f"captions read from {sidecar.name}")
     return build_edl(
         {k: v for k, v in data.items() if v is not None}, notes, f"{shown} (OpenTimelineIO)"
     )

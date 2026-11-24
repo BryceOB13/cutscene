@@ -15,26 +15,50 @@ Targets and their modules (``cutscene.schemas.export.EXPORT_TARGETS``):
 ``remotion`` (module C2). Each module is imported when its target is asked
 for.
 
+Files. Every read and write goes through the configuration's file methods
+(``Config.write_bytes``, ``Config.open_read`` and the rest, which
+:mod:`cutscene.safefs` carries out): a file is written to a fresh temporary
+name and renamed onto its own, no link is followed at the file or on the way
+to it, and a planned name that is already a symbolic link or a hard link is
+refused before anything is written. The export deletes nothing. With
+``overwrite`` it replaces the files it plans to write and nothing else.
+
 Error codes: ``invalid_input`` (an unknown target or option, an edit that
 does not validate, with the issues in ``details["issues"]``), ``exists``
 (refused: a file the export would write is there and ``overwrite`` is
-false), ``readback_mismatch`` (contradiction: a written file is missing or
-changed, or the round trip disagrees), ``unavailable`` (a target whose extra
-or module is missing, or a pack loader that is missing), the path refusals
-of ``cutscene.config`` and the target modules' own codes.
+false; at most ``LINE_LIMIT`` names in ``details["paths"]``, the count of the
+rest in ``paths_left_out`` and the full list in the file ``details["detail"]``
+names), ``link_in_the_way`` (refused: a planned name is a symbolic link or a
+hard link), ``readback_mismatch`` (contradiction: a written file is missing,
+changed or replaced by a link, or the round trip disagrees), ``unavailable``
+(a target whose extra or module is missing, or a pack loader that is
+missing), the path refusals of ``cutscene.config`` and the target modules'
+own codes.
 """
 
 from __future__ import annotations
 
 import importlib
-from collections.abc import Mapping
+import json
+import os
+import stat
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from cutscene.connectors._plan import merge_lines, sha256_file
 from cutscene.core.edl import Edl, load_edl
-from cutscene.errors import Contradiction, InvalidInput, Refused, Unavailable
+from cutscene.errors import (
+    Contradiction,
+    CutsceneError,
+    InvalidInput,
+    NotFound,
+    PathRefused,
+    Refused,
+    Unavailable,
+)
+from cutscene.safefs import short_path
 from cutscene.schemas.export import EXPORT_TARGETS, ExportRequest, ExportResult
 from cutscene.schemas.tools import ISSUE_LIMIT, LINE_LIMIT, ExportInput, ExportOutput
 from cutscene.tools.registry import ToolContext, ToolResult, tool
@@ -48,6 +72,14 @@ __all__ = ["available_targets", "export", "export_tool", "output_name"]
 _INSTALL = {"otio": "pip install 'cutscene[otio]'"}
 _FULL_INSTALL = "install the complete cutscene package (pip install --upgrade cutscene)"
 _TOOL_NOTES = 3
+_OPTION_NAMES_SHOWN = 8
+"""Unknown option names an error names; the rest are counted."""
+_OPTION_NAME_CHARS = 40
+_NAME_CHARS = 80
+"""A file name in an error is cut to this many characters."""
+_NAMES_IN_MESSAGE = 4
+_DETAIL_VERSION = 1
+"""Raised when the layout of the ``export`` cache namespace's detail files changes."""
 
 
 def output_name(edl: Edl, name: str | None = None) -> str:
@@ -94,16 +126,25 @@ def available_targets() -> dict[str, str]:
     return out
 
 
+def _named(names: Sequence[str], shown: int, chars: int) -> str:
+    """At most ``shown`` names, each cut to ``chars`` characters, then a count of the rest."""
+    cut = [short_path(str(n), chars) for n in names[:shown]]
+    rest = len(names) - len(cut)
+    return ", ".join(cut) + (f" and {rest} more" if rest > 0 else "")
+
+
 def _check_options(module: ModuleType, target: str, options: Mapping[str, Any]) -> None:
     known = getattr(module, "OPTIONS", None)
     if not isinstance(known, Mapping):
         return
-    unknown = sorted(k for k in options if k not in known)
+    unknown = sorted(str(k) for k in options if k not in known)
     if unknown:
         allowed = ", ".join(sorted(known)) or "none"
+        named = _named(unknown, _OPTION_NAMES_SHOWN, _OPTION_NAME_CHARS)
         raise InvalidInput(
-            f"options {', '.join(unknown)} are not options of the {target} target",
-            fix=f"remove {', '.join(unknown)}; the {target} target takes: {allowed}",
+            f"{len(unknown)} option(s) are not options of the {target} target: {named}",
+            fix=f"remove {named}; the {target} target takes: {allowed}",
+            details={"unknown_options": len(unknown)},
         )
 
 
@@ -136,10 +177,24 @@ def _validate(edl: Edl, config: Config, pack: PackBundle | None) -> None:
     if report.ok:
         return
     first = report.errors[0]
+    details: dict[str, Any] = {
+        "issues": [i.to_json_dict() for i in report.errors[:ISSUE_LIMIT]],
+    }
+    left_out = len(report.errors) - len(details["issues"])
+    if left_out > 0:
+        details["issues_left_out"] = left_out
+    try:
+        from cutscene.core.validate import compact_output
+
+        detail = compact_output(report, config).detail
+    except (ImportError, CutsceneError, OSError, ValueError):
+        detail = None
+    if detail:
+        details["detail"] = detail
     raise InvalidInput(
         f"the edit has {len(report.errors)} error(s) and is not exported; first: {first.path or '/'} {first.rule}: {first.message}",
         fix=first.fix,
-        details={"issues": [i.to_json_dict() for i in report.errors[:ISSUE_LIMIT]]},
+        details=details,
     )
 
 
@@ -154,14 +209,37 @@ def _real(display: str, config: Config) -> Path:
     return path if path.is_absolute() else config.base_dir / path
 
 
+def _file_state(path: Path, sha256: str, config: Config) -> str:
+    """``ok``, ``missing`` or ``changed`` for one listed file, read through the read roots.
+
+    A file that became a symbolic link counts as changed and is not followed;
+    so does a file whose path now leads outside the roots.
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "changed"
+    if stat.S_ISLNK(st.st_mode):
+        return "changed"
+    try:
+        digest = sha256_file(path, config)
+    except NotFound:
+        return "missing"
+    except (PathRefused, OSError):
+        return "changed"
+    return "ok" if digest == sha256 else "changed"
+
+
 def _readback(result: ExportResult, report: Path, config: Config) -> dict[str, Any]:
     missing: list[str] = []
     changed: list[str] = []
     for f in result.files:
-        path = _real(f.path, config)
-        if not path.is_file():
+        state = _file_state(_real(f.path, config), f.sha256, config)
+        if state == "missing":
             missing.append(f.path)
-        elif sha256_file(path) != f.sha256:
+        elif state == "changed":
             changed.append(f.path)
     verified: dict[str, Any] = {
         "files": len(result.files),
@@ -170,18 +248,18 @@ def _readback(result: ExportResult, report: Path, config: Config) -> dict[str, A
         "round_trip": result.round_trip.ok,
     }
     try:
-        again = ExportResult.from_json(report.read_text(encoding="utf-8"))
+        again = ExportResult.from_json(config.read_text(report))
         report_ok = again == result
-    except (OSError, ValueError):
+    except (CutsceneError, OSError, ValueError):
         report_ok = False
     if missing or changed or not report_ok:
         what = []
         if missing:
-            what.append(f"missing: {', '.join(missing[:4])}")
+            what.append(f"missing: {_named(missing, _NAMES_IN_MESSAGE, _NAME_CHARS)}")
         if changed:
-            what.append(f"changed since written: {', '.join(changed[:4])}")
+            what.append(f"changed since written: {_named(changed, _NAMES_IN_MESSAGE, _NAME_CHARS)}")
         if not report_ok:
-            what.append(f"{config.display_path(report)} does not read back as written")
+            what.append(f"{short_path(config.display_path(report))} does not read back as written")
         raise Contradiction(
             f"the export finished but its files do not read back: {'; '.join(what)}",
             result=result,
@@ -232,9 +310,13 @@ def export(
     _validate(doc, config, pack)
     media = _media(doc, config, pack)
     out = config.resolve_write(out_dir)
-    if out.exists() and not out.is_dir():
+    try:
+        out_st: os.stat_result | None = os.lstat(out)
+    except FileNotFoundError:
+        out_st = None
+    if out_st is not None and not stat.S_ISDIR(out_st.st_mode):
         raise InvalidInput(
-            f"out_dir {config.display_path(out)} is a file, not a folder",
+            f"out_dir {short_path(config.display_path(out))} is a file, not a folder",
             fix="set out_dir to a folder inside the output root",
         )
     request = ExportRequest(
@@ -253,20 +335,96 @@ def export(
     for path in [*planned, report]:
         # A link planted where a file will go must not carry the write outside the output root.
         config.resolve_write(path)
-    existing = [p for p in planned if p.exists() or p.is_symlink()]
+    _refuse_links([*planned, report], out, config)
+    existing = [p for p in planned if os.path.lexists(p)]
     if existing and not overwrite:
-        shown = ", ".join(config.display_path(p) for p in existing[:4])
-        raise Refused(
-            f"{len(existing)} file(s) the {target} export would write are already there: {shown}",
-            code="exists",
-            fix="set overwrite to true to replace them, or choose another out_dir",
-            details={"paths": [config.display_path(p) for p in existing]},
-        )
-    out.mkdir(parents=True, exist_ok=True)
+        raise _exists(existing, out, target, config)
+    config.make_dirs(out)
     result: ExportResult = module.export(request)
-    report.write_bytes(result.to_json().encode("utf-8"))
+    # A second export into the same out_dir replaces export.json; a link there is refused.
+    config.write_text(report, result.to_json(), overwrite=True)
     _readback(result, report, config)
     return result
+
+
+def _shown_in(path: Path, folder: Path) -> str:
+    """``path`` relative to ``folder`` when inside it, cut to ``_NAME_CHARS`` characters."""
+    try:
+        text = path.relative_to(folder).as_posix()
+    except ValueError:
+        text = str(path)
+    return short_path(text, _NAME_CHARS)
+
+
+def _refuse_links(paths: Sequence[Path], out: Path, config: Config) -> None:
+    """Refuse, before anything is written, a planned name that is a symbolic link or a hard link.
+
+    The writes refuse these too (``cutscene.safefs``); checking first keeps
+    an export from stopping halfway with some of its files replaced.
+    """
+    for path in paths:
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        linked = stat.S_ISLNK(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_nlink > 1)
+        if linked:
+            shown = _shown_in(path, out)
+            kind = "a symbolic link" if stat.S_ISLNK(st.st_mode) else "a hard link to another file"
+            raise PathRefused(
+                f"{shown} in {short_path(config.display_path(out))} is {kind}; cutscene does not write through links",
+                code="link_in_the_way",
+                fix="delete it, then export again, or choose another out_dir",
+                details={"path": shown},
+            )
+
+
+def _exists(existing: Sequence[Path], out: Path, target: str, config: Config) -> Refused:
+    """The ``exists`` refusal: a few names in the message, at most ``LINE_LIMIT`` in details, all of them in a detail file."""
+    names = [_shown_in(p, out) for p in existing]
+    details: dict[str, Any] = {
+        "out_dir": short_path(config.display_path(out)),
+        "paths": names[:LINE_LIMIT],
+    }
+    if len(names) > LINE_LIMIT:
+        details["paths_left_out"] = len(names) - LINE_LIMIT
+        detail = _exists_detail(existing, out, target, config)
+        if detail is not None:
+            details["detail"] = detail
+    return Refused(
+        f"{len(existing)} file(s) the {target} export would write are already there: "
+        + _named(names, _NAMES_IN_MESSAGE, _NAME_CHARS),
+        code="exists",
+        fix="set overwrite to true to replace them, or choose another out_dir",
+        details=details,
+    )
+
+
+def _exists_detail(existing: Sequence[Path], out: Path, target: str, config: Config) -> str | None:
+    """Write every file in the way to ``<cache>/export/<key>.exists.json`` and return its display path.
+
+    The refusal still stands when the detail file cannot be written; it then
+    names no detail file.
+    """
+    from cutscene.config import cache_key
+
+    text = json.dumps(
+        {
+            "target": target,
+            "out_dir": config.display_path(out),
+            "existing": [config.display_path(p) for p in existing],
+        },
+        indent=1,
+        ensure_ascii=False,
+    )
+    try:
+        path = config.cache_path(
+            "export", cache_key("exists", text, _DETAIL_VERSION), ".exists.json"
+        )
+        config.write_text(path, text + "\n")
+    except (CutsceneError, OSError, ValueError):
+        return None
+    return config.display_path(path)
 
 
 def _relative(path: Path, folder: Path, shown: str) -> str:

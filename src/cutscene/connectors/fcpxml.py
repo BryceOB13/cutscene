@@ -38,7 +38,10 @@ Looks, caption styling and mix automation are dropped. Each look is written
 beside the file as a ``.cube`` file, and the captions as an SRT sidecar. The
 round trip parses the written XML with :func:`read_fcpxml` and compares the
 segment count, every segment's frames and source range, and every
-rendition's crops (within one pixel).
+rendition's crops (within one pixel). Every file is written by temporary
+file and rename through the configuration's write roots and read back
+through its read roots, so a link at a file's name is refused and never
+followed.
 
 Error codes: ``fcp_rate`` (a timeline rate the format cannot hold),
 ``invalid_input`` (an option value, or a file that is not FCP 7 XML),
@@ -82,6 +85,8 @@ from cutscene.connectors._plan import (
     lut_file_name,
     lut_plan,
     read_cube_size,
+    read_text,
+    write_bytes,
     write_luts,
     write_text,
 )
@@ -874,17 +879,25 @@ def export(request: ExportRequest) -> ExportResult:
     writer = _Writer(plan, name=name, renditions=renditions, pack=request.pack)
     written = writer.document()
     path = request.out_dir / f"{name}.xml"
-    path.write_bytes(written.data)
+    overwrite = request.overwrite
+    write_bytes(path, written.data, config, overwrite=overwrite)
     files = [exported_file(path, "timeline", config)]
-    luts = write_luts(edl, config=config, pack=request.pack, out_dir=request.out_dir, name=name)
+    luts = write_luts(
+        edl,
+        config=config,
+        pack=request.pack,
+        out_dir=request.out_dir,
+        name=name,
+        overwrite=overwrite,
+    )
     checks: list[str] = []
     problems: list[str] = []
     if plan.cues:
         srt_path = request.out_dir / f"{name}.srt"
-        write_text(srt_path, cues_to_srt(plan.cues))
+        write_text(srt_path, cues_to_srt(plan.cues), config, overwrite=overwrite)
         files.append(exported_file(srt_path, "captions", config))
         ok, found = compare_cues(
-            plan.cues, parse_srt(srt_path.read_text("utf-8")), e.format_fps(plan.fps)
+            plan.cues, parse_srt(read_text(srt_path, config)), e.format_fps(plan.fps)
         )
         checks.append("caption sidecar")
         if not ok:
@@ -893,7 +906,7 @@ def export(request: ExportRequest) -> ExportResult:
         if outcome.path is None:
             continue
         files.append(exported_file(outcome.path, "lut", config))
-        size, entries = read_cube_size(outcome.path)
+        size, entries = read_cube_size(outcome.path, config)
         if entries != size**3:
             problems.append(f"{outcome.path.name} holds {entries} entries for size {size}")
     if any(o.path for o in luts.values()):
@@ -1445,10 +1458,11 @@ def _file_size(file_el: ET.Element, config: Config, real: Path | None) -> tuple[
     w, h = _int(sc, "width", 0), _int(sc, "height", 0)
     if w > 0 and h > 0:
         return w, h
-    if real is not None and real.exists():
+    if real is not None:
         from cutscene.core.probe import probe_file
 
         try:
+            # probe_file reads through the roots; a missing or refused file gives no size.
             info = probe_file(real, config=config)
         except Exception:  # noqa: BLE001 - a file that does not probe gives no size
             return None
@@ -1476,7 +1490,7 @@ def read_fcpxml(path: Path, *, config: Config) -> e.Edl:
     """
     real = config.resolve_read(path, kind="file")
     shown = config.display_path(real)
-    data = real.read_bytes()
+    data = config.read_bytes(real)
     if b"<!ENTITY" in data:
         raise InvalidInput(
             f"{shown} declares XML entities, which cutscene does not expand",

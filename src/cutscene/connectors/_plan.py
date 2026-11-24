@@ -22,20 +22,29 @@ connector files each part under kept, approximated or dropped through
 filed twice. A line reads ``"<label> <ids>: <how>"``, for example
 ``"crops on v1, v2: kept in clip metadata"``; :func:`fidelity_index` reads the
 lines back.
+
+Files. :func:`write_bytes`, :func:`write_text`, :func:`read_text`,
+:func:`sha256_file`, :func:`exported_file` and :func:`write_luts` go through
+the configuration's file methods (:mod:`cutscene.safefs` underneath): a file
+is written to a fresh temporary name and renamed onto its own, and no
+symbolic link is followed at the file or on the way to it, for reads or
+writes. Without a configuration the path must already be a canonical real
+path inside the output root, as ``ExportRequest.out_dir`` is.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
-import shutil
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
+from cutscene import safefs
 from cutscene.core import edl as e
 from cutscene.errors import CutsceneError, InvalidInput, NotFound, ToolError
 from cutscene.schemas.export import ExportedFile, ExportRequest, Fidelity
@@ -72,8 +81,10 @@ __all__ = [
     "merge_lines",
     "overlay_label",
     "read_cube_size",
+    "read_text",
     "sha256_file",
     "snapped_cues",
+    "write_bytes",
     "write_luts",
     "write_text",
 ]
@@ -331,21 +342,43 @@ def compact_line(line: str, limit: int = 160) -> str:
 # ---------------------------------------------------------------- files
 
 
-def sha256_file(path: Path) -> str:
-    """sha256 of a file, read in 1 MiB blocks."""
+def _open_read(path: Path, config: Config | None) -> BinaryIO:
+    """``path`` opened to read: through ``config``'s read roots when given, else as a canonical real path.
+
+    Either way no component, the file included, is followed when it is a
+    symbolic link.
+    """
+    if config is not None:
+        return config.open_read(path)
+    return safefs.open_read(path)
+
+
+def _digest(handle: BinaryIO) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
+    for block in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(block)
     return digest.hexdigest()
 
 
+def sha256_file(path: Path, config: Config | None = None) -> str:
+    """sha256 of a file, read in 1 MiB blocks.
+
+    With ``config`` the file must be inside its read roots. A symbolic link
+    at the file or on the way to it is never followed.
+    """
+    with _open_read(path, config) as handle:
+        return _digest(handle)
+
+
 def exported_file(path: Path, role: str, config: Config) -> ExportedFile:
-    """The record of one written file, with its hash and size."""
+    """The record of one written file, with its hash and size, read through the configuration's roots."""
+    with config.open_read(path) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        digest = _digest(handle)
     return ExportedFile(
         path=config.display_path(path),
-        sha256=sha256_file(path),
-        size_bytes=path.stat().st_size,
+        sha256=digest,
+        size_bytes=size,
         role=role,
     )
 
@@ -355,9 +388,36 @@ def media_url(path: Path, style: str) -> str:
     return path.as_uri() if style == "file_url" else str(path)
 
 
-def write_text(path: Path, text: str) -> None:
-    """Write UTF-8 text with ``\\n`` line ends."""
-    path.write_bytes(text.encode("utf-8"))
+def write_bytes(
+    path: Path, data: bytes, config: Config | None = None, *, overwrite: bool = True
+) -> Path:
+    """Write ``data`` at ``path`` by temporary file and rename, never through a link.
+
+    With ``config`` (every C1 connector passes it) the path must be inside the
+    write roots. Without one, ``path`` must be a canonical real path, as
+    ``ExportRequest.out_dir`` is. A target that is a symbolic link or has
+    more than one hard link is refused (code ``link_in_the_way``), and so is
+    an existing target when ``overwrite`` is false (code ``exists``).
+    Returns the path written.
+    """
+    if config is not None:
+        return config.write_bytes(path, data, overwrite=overwrite)
+    with safefs.open_write(path, overwrite=overwrite) as handle:
+        handle.write(data)
+    return path
+
+
+def write_text(
+    path: Path, text: str, config: Config | None = None, *, overwrite: bool = True
+) -> Path:
+    """Write UTF-8 text with ``\\n`` line ends through :func:`write_bytes`."""
+    return write_bytes(path, text.encode("utf-8"), config, overwrite=overwrite)
+
+
+def read_text(path: Path, config: Config | None = None) -> str:
+    """The UTF-8 text of a file, read as :func:`sha256_file` reads; undecodable bytes become U+FFFD."""
+    with _open_read(path, config) as handle:
+        return handle.read().decode("utf-8", errors="replace")
 
 
 # ---------------------------------------------------------------- media
@@ -1152,13 +1212,23 @@ def bake_cube(
 
 
 def write_luts(
-    edl: e.Edl, *, config: Config, pack: PackBundle | None, out_dir: Path, name: str
+    edl: e.Edl,
+    *,
+    config: Config,
+    pack: PackBundle | None,
+    out_dir: Path,
+    name: str,
+    overwrite: bool = True,
 ) -> dict[str, LutOutcome]:
     """Write each look's LUT beside the timeline and say for each look what was written.
 
-    A look with only a LUT gets a copy of that file. A look with color
-    filters gets a baked LUT (:func:`bake_cube`). Spatial filters are named as
-    left out. A look whose LUT cannot be made keeps ``path`` ``None`` and the
+    A look with only a LUT gets a copy of that file, read through the
+    configuration's read roots (a pack's LUT may sit in a pack that ships
+    with cutscene). A look with color filters gets a baked LUT
+    (:func:`bake_cube`). Every LUT is written with ``config.write_bytes``, so
+    a link at the target is refused, never followed, and an existing target
+    is refused when ``overwrite`` is false. Spatial filters are named as left
+    out. A look whose LUT cannot be made keeps ``path`` ``None`` and the
     reason in ``how``.
     """
     out: dict[str, LutOutcome] = {}
@@ -1178,25 +1248,33 @@ def write_luts(
         try:
             if mode == "copy":
                 assert look.lut is not None
-                shutil.copyfile(resolve_asset(look.lut, config, pack), target)
+                source = resolve_asset(look.lut, config, pack)
+                data = config.read_bytes(source, builtin_packs=look.lut.startswith("pack:"))
                 how = "its LUT copied beside the timeline"
             else:
-                write_text(target, bake_cube(look, config=config, pack=pack, title=look_id))
+                data = bake_cube(look, config=config, pack=pack, title=look_id).encode("utf-8")
                 how = "baked into a .cube LUT beside the timeline"
         except (CutsceneError, OSError) as exc:
             message = exc.message if isinstance(exc, CutsceneError) else str(exc)
             out[look_id] = LutOutcome(None, f"not written: {message}")
             continue
+        # A link, a hard link or (without overwrite) a file where the LUT goes
+        # refuses the whole export; it is not a property of the look.
+        write_bytes(target, data, config, overwrite=overwrite)
         out[look_id] = LutOutcome(target, how + extra)
     return out
 
 
-def read_cube_size(path: Path) -> tuple[int, int]:
-    """``(LUT_3D_SIZE, entry count)`` of a ``.cube`` file. Raises ``InvalidInput`` when it is not one."""
+def read_cube_size(path: Path, config: Config | None = None) -> tuple[int, int]:
+    """``(LUT_3D_SIZE, entry count)`` of a ``.cube`` file. Raises ``InvalidInput`` when it is not one.
+
+    The file is read as :func:`read_text` reads: through ``config``'s read
+    roots when given, never through a link.
+    """
     size = 0
     entries = 0
     number = re.compile(r"^-?\d")
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in read_text(path, config).splitlines():
         text = line.strip()
         if text.startswith("LUT_3D_SIZE"):
             size = int(text.split()[1])

@@ -5,7 +5,9 @@ snapped to the timeline's frame grid (``edl.seconds_to_frame``), the grid the
 burn-in uses, and then written to the millisecond, so a player shows each
 cue on the same frames the render does. Emphasis becomes plain text and
 styling is dropped. The round trip parses the written file back and compares
-every cue's text, and its times within 1 ms.
+every cue's text, and its times within 1 ms. The file is written by
+temporary file and rename and read back through the configuration's read
+roots, so a link at its name is refused and never followed.
 
 Parsing reads files other tools wrote: a byte-order mark, CRLF line ends,
 missing cue numbers, VTT cue settings, ``NOTE``, ``STYLE`` and ``REGION``
@@ -28,6 +30,7 @@ from pathlib import Path
 from cutscene.connectors._plan import (
     FidelityBuilder,
     exported_file,
+    read_text,
     snapped_cues,
     write_text,
 )
@@ -249,9 +252,11 @@ def export(request: ExportRequest) -> ExportResult:
             fix=f"give the cues times from 0 to {lay.duration_s:.3f} s",
         )
     path = _path(request)
-    write_text(path, cues_to_vtt(cues) if vtt else cues_to_srt(cues))
+    config = request.config
+    text = cues_to_vtt(cues) if vtt else cues_to_srt(cues)
+    write_text(path, text, config, overwrite=request.overwrite)
     fps = format_fps(lay.fps)
-    read = (parse_vtt if vtt else parse_srt)(path.read_text(encoding="utf-8"))
+    read = (parse_vtt if vtt else parse_srt)(read_text(path, config))
     ok, found = compare_cues(cues, read, fps, vtt=vtt)
     round_trip = RoundTrip(
         ok=ok,
@@ -273,7 +278,7 @@ def export(request: ExportRequest) -> ExportResult:
     fidelity.put_rest("dropped", f"{_article(kind)} {kind} file holds caption cues only")
     return ExportResult(
         target="vtt" if vtt else "srt",
-        files=[exported_file(path, "captions", request.config)],
+        files=[exported_file(path, "captions", config)],
         fidelity=fidelity.build(),
         round_trip=round_trip,
         notes=notes,
