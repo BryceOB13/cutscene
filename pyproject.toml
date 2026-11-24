@@ -1,0 +1,176 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cutscene"
+version = "0.1.0.dev0"
+description = "Let a coding agent edit real video and photos without generating pixels, and measure the result."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Bryce Bailey" }]
+keywords = ["video", "editing", "ffmpeg", "mcp", "agents", "benchmark", "edl"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video :: Non-Linear Editor",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pydantic>=2.7,<3",
+    "jsonschema>=4.21",
+    "pillow>=10.3",
+    "numpy>=1.26",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+# The MCP server (cutscene mcp).
+mcp = ["mcp>=1.25,<2"]
+# OpenTimelineIO export and the Final Cut Pro 7 XML adapter.
+otio = ["opentimelineio>=0.17", "otio-fcp-adapter>=1.0"]
+# Speech recognition on any platform.
+asr = ["faster-whisper>=1.1"]
+# Speech recognition on Apple Silicon.
+asr-mlx = ["mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'"]
+# Reference-edit analysis (shot detection, template matching).
+reference = ["opencv-python-headless>=4.10"]
+# Optional downloader for reference videos given as URLs.
+fetch = ["yt-dlp>=2025.1.15"]
+# HEIC decode for the photo pipeline.
+photo = ["pillow-heif>=0.18"]
+# Everything a contributor needs to run make check and make test.
+dev = [
+    "pytest>=8.2",
+    "pytest-xdist>=3.6",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "tiktoken>=0.8",
+]
+
+[project.scripts]
+cutscene = "cutscene.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cutscene"]
+
+# Top-level data folders ship inside the wheel under cutscene/_data so that
+# "uvx cutscene demo" finds them. cutscene.config.data_dir() reads the checkout
+# first and falls back to these copies.
+[tool.hatch.build.targets.wheel.force-include]
+"schema" = "cutscene/_data/schema"
+"prices" = "cutscene/_data/prices"
+"packs/example-studio" = "cutscene/_data/packs/example-studio"
+"tasks" = "cutscene/_data/tasks"
+"examples" = "cutscene/_data/examples"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/schema",
+    "/prices",
+    "/packs",
+    "/tasks",
+    "/examples",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/AGENTS.md",
+    "/CLAUDE.md",
+    "/CONTRACTS.md",
+    "/Makefile",
+    "/pyproject.toml",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = [
+    ".build",
+    "out",
+    "local",
+    "runs",
+    "venv.nosync",
+    "src/cutscene/connectors/remotion_template",
+]
+
+[tool.ruff.format]
+# CONTRACTS.md and AGENTS.md hold signatures with "..." bodies, written for
+# people to read; the formatter leaves Markdown alone.
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+# The formatter owns line length for code. Long strings (messages, field
+# descriptions) are allowed to run past it.
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["cutscene"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src/cutscene"]
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+exclude = ["src/cutscene/connectors/remotion_template/"]
+
+# Optional dependencies and libraries without type information. A module that
+# imports one of these treats it as untyped and wraps it in typed functions.
+[[tool.mypy.overrides]]
+module = [
+    "jsonschema",
+    "jsonschema.*",
+    "opentimelineio",
+    "opentimelineio.*",
+    "otio_fcp_adapter",
+    "otio_fcp_adapter.*",
+    "faster_whisper",
+    "faster_whisper.*",
+    "mlx_whisper",
+    "mlx_whisper.*",
+    "cv2",
+    "cv2.*",
+    "yt_dlp",
+    "yt_dlp.*",
+    "pillow_heif",
+    "pillow_heif.*",
+    "tiktoken",
+    "tiktoken.*",
+    "tomli",
+    "tomli.*",
+    "mcp",
+    "mcp.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+# The tests import the package from the source tree and do not depend on the
+# editable install's .pth file. On macOS, a checkout inside an iCloud-synced
+# folder gets that file marked hidden, and Python 3.12 skips hidden .pth files.
+pythonpath = ["src"]
+addopts = "-q -ra --strict-markers"
+markers = [
+    "slow: takes more than 10 seconds; deselect with -m 'not slow'",
+    "needs_ffmpeg: requires ffmpeg and ffprobe on PATH",
+    "needs_chrome: requires a Chrome or Chromium binary",
+    "needs_node: requires node and npm",
+]
+filterwarnings = ["error::pydantic.warnings.PydanticDeprecatedSince20"]

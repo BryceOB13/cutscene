@@ -1,0 +1,33 @@
+# Environments and builds. A folder whose name ends in .nosync is one iCloud
+# leaves alone; on a Mac with Desktop sync the environment lives in
+# venv.nosync and .venv is a link to it (see AGENTS.md).
+.venv
+.venv/
+*.nosync/
+.build/
+build/
+dist/
+*.egg-info/
+
+# Outputs. Renders, run folders and private material never enter git.
+out/
+local/
+runs/
+
+# Caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.cutscene/
+.coverage
+htmlcov/
+node_modules/
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+*.swp
