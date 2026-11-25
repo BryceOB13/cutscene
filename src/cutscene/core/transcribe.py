@@ -43,7 +43,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 
@@ -956,14 +956,19 @@ def _no_speech_reason(t: Transcript) -> str:
 
 
 def pack_text(
-    transcripts: Sequence[Transcript], *, budget_tokens: int | None = None
+    transcripts: Sequence[Transcript],
+    *,
+    budget_tokens: int | None = None,
+    view: Literal["phrases", "words"] = "phrases",
 ) -> tuple[str, bool]:
     """The reading view of transcripts and whether it was cut to ``budget_tokens``.
 
     Per file a heading ``## <path>  <duration> s  <n> words`` (or ``no speech
     (digital silence)``), then one ``[<start>-<end>] <text>`` line per phrase,
-    source seconds to 2 decimals, with display spellings. Files are separated
-    by a blank line. With a budget the text is cut at a line break
+    source seconds to 2 decimals, with display spellings. With ``view``
+    ``"words"`` (the ``max`` profile) each phrase line gives every word its
+    start time instead: ``[<start>-<end>] 1.20 So 1.41 today``. Files are
+    separated by a blank line. With a budget the text is cut at a line break
     (``cutscene.tokens.truncate_to_tokens``).
     """
     blocks: list[str] = []
@@ -975,6 +980,11 @@ def pack_text(
             head = f"## {t.source}  {t.duration_s:.2f} s  {n_words} words"
         lines = [head]
         for seg in t.segments:
+            if view == "words":
+                timed = " ".join(f"{w.start:.2f} {w.shown}" for w in seg.words)
+                if timed:
+                    lines.append(f"[{seg.start:.2f}-{seg.end:.2f}] {timed}")
+                continue
             text = _phrase_text(seg)
             if text:
                 lines.append(f"[{seg.start:.2f}-{seg.end:.2f}] {text}")
@@ -1195,10 +1205,19 @@ def transcribe_tool(args: TranscribeInput, ctx: ToolContext) -> ToolResult[Trans
     if not done and first_error is not None:
         raise first_error
 
+    from cutscene.profiles import settings
+
+    row = settings(config)
+    budget_tokens = (
+        args.budget_tokens if args.budget_tokens is not None else row.transcript_budget_tokens
+    )
     transcripts = [t for _, t, _, _ in done]
-    packed_full, _ = pack_text(transcripts)
+    packed_full, _ = pack_text(transcripts, view=row.transcript_view)
     call_key = cache_key(
-        tuple((shown, entry.stem) for shown, _, _, entry in done), "packed", CACHE_VERSION
+        tuple((shown, entry.stem) for shown, _, _, entry in done),
+        "packed",
+        row.transcript_view,
+        CACHE_VERSION,
     )
     packed_path = config.cache_path("transcribe", call_key, ".packed.txt")
     _write_text(config, packed_path, packed_full)
@@ -1226,11 +1245,11 @@ def transcribe_tool(args: TranscribeInput, ctx: ToolContext) -> ToolResult[Trans
 
     lines = _cap_flag_lines(
         failed + [line for shown, t, _, _ in done if (line := _flag_line(shown, t))],
-        budget=max(FLAG_BUDGET_MIN, args.budget_tokens // 4),
+        budget=max(FLAG_BUDGET_MIN, budget_tokens // 4),
         index=config.display_path(index_path),
     )
     flag_tokens = sum(estimate_tokens(line) for line in lines)
-    text_budget = max(0, args.budget_tokens - flag_tokens)
+    text_budget = max(0, budget_tokens - flag_tokens)
     text, truncated = truncate_to_tokens(packed_full, text_budget)
 
     warnings: list[str] = []

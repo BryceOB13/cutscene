@@ -43,12 +43,11 @@ otio = ["opentimelineio>=0.17", "otio-fcp-adapter>=1.0"]
 asr = ["faster-whisper>=1.1"]
 # Speech recognition on Apple Silicon.
 asr-mlx = ["mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'"]
-# Reference-edit analysis (shot detection, template matching).
-reference = ["opencv-python-headless>=4.10"]
-# Optional downloader for reference videos given as URLs.
-fetch = ["yt-dlp>=2025.1.15"]
-# HEIC decode for the photo pipeline.
-photo = ["pillow-heif>=0.18"]
+# Reference-edit analysis (punch-in fits, the YuNet face route of the photo checks).
+# cutscene ships no downloader: a URL fetch uses the person's own yt-dlp.
+reference = ["opencv-python-headless>=5.1,<6"]
+# HEIC and raw decode for the photo pipeline.
+photo = ["pillow-heif>=0.18", "rawpy>=0.21"]
 # Everything a contributor needs to run make check and make test.
 dev = [
     "pytest>=8.2",
@@ -147,6 +146,8 @@ module = [
     "mlx_whisper.*",
     "huggingface_hub",
     "huggingface_hub.*",
+    "rawpy",
+    "rawpy.*",
     "cv2",
     "cv2.*",
     "yt_dlp",

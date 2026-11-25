@@ -47,12 +47,14 @@ __all__ = [
     "PROXY_SHORT_EDGE",
     "PROXY_VERSION",
     "SET_BT709",
+    "TRUE_PEAK_FALLBACK_CODER",
     "encode_settings",
     "encoder_args",
     "ensure_proxy",
     "proxy_size",
     "required_features",
     "segment_file_args",
+    "trial_true_peak",
 ]
 
 PROXY_SHORT_EDGE = 960
@@ -115,6 +117,7 @@ def encoder_args(
     out: ff.Arg,
     *,
     draft: bool,
+    aac_coder: str | None = None,
 ) -> list[ff.Arg]:
     """ffmpeg arguments that encode RGB frames from stdin, with ``audio`` muxed as AAC, into ``out``.
 
@@ -159,6 +162,7 @@ def encoder_args(
         args += [
             "-c:a",
             settings.audio_codec,
+            *(["-aac_coder", aac_coder] if aac_coder else []),
             "-b:a",
             settings.audio_bitrate,
             "-ar",
@@ -403,6 +407,36 @@ def segment_file_args(
         out,
     ]
     return args
+
+
+TRUE_PEAK_FALLBACK_CODER = "fast"
+"""The AAC coder used when ffmpeg's default coder pushes a mix over its true-peak ceiling.
+
+Measured on Nov 24, 2026 with ffmpeg 8.1 on an instrumental mastered at
+-14.2 LUFS and -2.0 dBTP: the default twoloop coder at 192k and at 256k gave
++3.4 dBTP, which decodes with clipping; the fast coder gave -1.8 dBTP and
+320k twoloop -1.7. The fast coder is chosen only for a mix that needs it.
+"""
+
+
+def trial_true_peak(mix: ff.Arg, probe_out: ff.Arg) -> list[ff.Arg]:
+    """ffmpeg arguments that encode ``mix`` alone with the default AAC settings into ``probe_out``."""
+    return [
+        "-nostats",
+        "-i",
+        mix,
+        "-vn",
+        "-c:a",
+        "aac",
+        "-b:a",
+        AUDIO_BITRATE,
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-y",
+        probe_out,
+    ]
 
 
 def required_features(names: Sequence[str] = ("libx264", "ffv1", "aac")) -> None:

@@ -874,7 +874,12 @@ def _log_call(ctx: ToolContext, name: str, envelope: Envelope, images: Sequence[
         "elapsed_ms": envelope.elapsed_ms,
         "result_bytes": len(text.encode("utf-8")),
         "result_tokens": estimate_tokens(text),
+        "profile": getattr(ctx.config, "profile", None),
     }
+    if envelope.status != "ok" and envelope.error is not None:
+        line["code"] = envelope.error.code
+    if isinstance(result.get("ok"), bool):
+        line["ok"] = result["ok"]
     if images:
         line["images"] = list(images)
     if isinstance(result.get("image_tokens"), dict):
@@ -1462,13 +1467,21 @@ def mcp_tools(
     for row in rows if rows is not None else TOOL_TABLE:
         if core_only and not row.core:
             continue
-        out.append(
-            {
-                "name": row.name,
-                "description": row.summary,
-                "inputSchema": input_schema(row.input),
-                "outputSchema": output_schema(row.output),
-                "annotations": tool_annotations(row),
-            }
-        )
+        entry: dict[str, Any] = {
+            "name": row.name,
+            "description": row.summary,
+            "inputSchema": input_schema(row.input),
+        }
+        if row.core:
+            # Rule 31: the tools of every edit pass load with the session, so a
+            # client with tool search never spends a turn finding them.
+            entry["outputSchema"] = output_schema(row.output)
+            entry["annotations"] = tool_annotations(row)
+            entry["_meta"] = {"anthropic/alwaysLoad": True}
+        else:
+            # The output schemas of tools outside the core give way first, so
+            # the whole list stays under ALL_TOOLS_BUDGET (TOKEN_EFFICIENCY.md
+            # section 2.3); their results still follow the models.
+            entry["annotations"] = tool_annotations(row)
+        out.append(entry)
     return out

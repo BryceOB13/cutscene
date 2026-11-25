@@ -77,10 +77,11 @@ On a Mac whose Desktop or Documents folder syncs to iCloud, files in dot-folders
 8. Privacy: tracked files contain no client, partner, event, brand or person names, no paths under a home folder or an external volume, and no email addresses. "Bryce Bailey" as the author is fine. Public task names are generic. `cutscene scan` enforces what it can.
 9. Writing in docstrings, comments, docs and messages: plain declarative sentences, specific numbers, no hype words, no em dashes, no emoji.
 10. Python 3.10+ syntax, type hints everywhere, Pydantic v2 models for tool inputs and outputs and for anything written to disk, ruff and mypy clean.
-11. Heavy optional packages (`mlx_whisper`, `faster_whisper`, `cv2`, `opentimelineio`, `yt_dlp`, `pillow_heif`, `mcp`) are imported inside the function that needs them. The base package imports with pydantic, jsonschema, pillow and numpy only.
+11. Heavy optional packages (`mlx_whisper`, `faster_whisper`, `cv2`, `opentimelineio`, `pillow_heif`, `rawpy`, `mcp`) are imported inside the function that needs them. The base package imports with pydantic, jsonschema, pillow and numpy only.
 12. Keep caches and renders small and delete scratch files; FFV1 intermediates run near 1 GB a minute at 1080x1920.
 13. Do not run `gh`. Run `git` only when your task says so.
+14. Do not open issues, pull requests or discussions on the yt-dlp repository, and do not interact with it in any other way; its CONTRIBUTING file asks projects that build on it not to. cutscene runs only the person's own yt-dlp, never one it installs.
 
 ## Extras
 
-`pip install 'cutscene[mcp]'` for the MCP server, `[otio]` for OpenTimelineIO export, `[asr]` or `[asr-mlx]` for speech recognition, `[reference]` for reference-edit analysis, `[fetch]` for the optional reference downloader, `[photo]` for HEIC, `[dev]` for the test and lint tools.
+`pip install 'cutscene[mcp]'` for the MCP server, `[otio]` for OpenTimelineIO export, `[asr]` or `[asr-mlx]` for speech recognition, `[reference]` for reference-edit analysis (OpenCV 5), `[photo]` for HEIC and raw photos, `[dev]` for the test and lint tools. cutscene ships no downloader extra: a reference given as a URL is fetched, when the person asks for it at a terminal, with their own yt-dlp.

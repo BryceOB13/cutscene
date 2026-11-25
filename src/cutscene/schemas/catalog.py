@@ -73,6 +73,12 @@ def _post() -> type[BaseModel]:
     return Post
 
 
+def _reference() -> type[BaseModel]:
+    from cutscene.reference.models import ReferenceProfile
+
+    return ReferenceProfile
+
+
 def _notes() -> type[BaseModel]:
     from cutscene.schemas.notes import Notes
 
@@ -139,6 +145,14 @@ SCHEMAS: tuple[SchemaEntry, ...] = (
         file="notes-1.schema.json",
         description="Review notes on a cut: each names a segment or a time range, a fix type and the reviewer's words. Answers are added when the cut is revised.",
         load=_notes,
+    ),
+    SchemaEntry(
+        name="reference",
+        schema_id="cutscene://schema/reference/1",
+        title="reference/1",
+        file="reference-1.schema.json",
+        description="A reference video's profile.json: every measurement with its method and confidence, the traits, and why any target could not be measured. It holds no URL text an agent wrote and no absolute path.",
+        load=_reference,
     ),
 )
 

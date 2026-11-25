@@ -425,6 +425,10 @@ class EncodeSettings(Model):
     )
     audio_codec: str = Field(default="aac", description="Audio encoder.")
     audio_bitrate: str = Field(default="192k", description="Audio bitrate.")
+    audio_coder: str | None = Field(
+        default=None,
+        description="AAC coder when not ffmpeg's default (twoloop): fast, chosen when a trial encode of the mix passed its true-peak ceiling.",
+    )
     bitexact: bool = Field(
         default=True,
         description="True when version strings and metadata were left out so bytes are stable.",

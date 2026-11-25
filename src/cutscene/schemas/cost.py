@@ -34,7 +34,10 @@ from cutscene.schemas.base import JsonObject, Model, unit
 
 __all__ = [
     "DEFAULT_PROFILE",
+    "AgentUsage",
+    "CreditRates",
     "PROFILES",
+    "PROFILE_NAMES",
     "TOKEN_TYPES",
     "CostBreakdown",
     "Estimate",
@@ -45,6 +48,7 @@ __all__ = [
     "P90",
     "PriceSnapshot",
     "Profile",
+    "ProfileName",
     "Range",
     "TokenCounts",
     "Usage",
@@ -80,6 +84,19 @@ tools themselves behave the same under every profile.
 
 DEFAULT_PROFILE: Profile = "quality_max"
 """The profile used when none is named."""
+
+ProfileName = Literal["lean", "quality", "max"]
+"""The short names people type: ``lean``, ``quality`` and ``max``."""
+
+PROFILE_NAMES: dict[str, Profile] = {
+    "lean": "token_min",
+    "quality": "quality_max",
+    "max": "token_max",
+    "token_min": "token_min",
+    "quality_max": "quality_max",
+    "token_max": "token_max",
+}
+"""Each of the six spellings of a profile, mapped to the canonical name records keep."""
 
 
 class TokenCounts(Model):
@@ -273,6 +290,10 @@ class Usage(Model):
     )
     permission_denials: int = Field(default=0, ge=0, description="Tool calls the sandbox refused.")
     subagents: int = Field(default=0, ge=0, description="Subagent runs started.")
+    agents: list[AgentUsage] = Field(
+        default_factory=list,
+        description="Each agent of the run with its tokens and turns, the main one first, where the transcript tells them apart.",
+    )
     cli_cost_usd: float | None = Field(
         default=None,
         ge=0.0,
@@ -343,6 +364,37 @@ class LongContextTier(Model):
     )
 
 
+class CreditRates(Model):
+    """A plan's credit rate card for one model: credits per million tokens of each type."""
+
+    input: float = Field(
+        ge=0.0, description="Fresh input.", json_schema_extra=unit("credits per million tokens")
+    )
+    cache_read: float = Field(
+        ge=0.0,
+        description="Input read from cache.",
+        json_schema_extra=unit("credits per million tokens"),
+    )
+    output: float = Field(
+        ge=0.0,
+        description="Output, reasoning included.",
+        json_schema_extra=unit("credits per million tokens"),
+    )
+
+
+class AgentUsage(Model):
+    """One agent of a run, the main one or a subagent, with what it used."""
+
+    role: str = Field(description="main, or the subagent's name or type.", examples=["main"])
+    model: str | None = Field(default=None, description="The model the agent ran on.")
+    tokens: int = Field(
+        default=0, ge=0, description="Every token it processed.", json_schema_extra=_TOKENS
+    )
+    turns: int | None = Field(
+        default=None, ge=0, description="Its turns, where the CLI counts them."
+    )
+
+
 class ModelPrice(Model):
     """List prices of one model, in dollars per million tokens. None means not published where it was checked."""
 
@@ -381,6 +433,10 @@ class ModelPrice(Model):
     long_context: LongContextTier | None = Field(
         default=None,
         description="The tier for requests above a context threshold, where the provider has one.",
+    )
+    credits: CreditRates | None = Field(
+        default=None,
+        description="The plan's credit rate card for this model, where the provider bills plan use in credits (Codex).",
     )
     source_url: str = Field(description="The page the numbers were read from.")
     read_on: str = Field(

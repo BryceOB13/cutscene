@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cutscene://schema/reference/1",
+  "title": "reference/1",
+  "description": "A reference video's profile.json: every measurement with its method and confidence, the traits, and why any target could not be measured. It holds no URL text an agent wrote and no absolute path.",
+  "$defs": {
+    "Measure": {
+      "additionalProperties": false,
+      "description": "One leaf of ``reference/1``: a value with how it was measured.",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The measured value."
+        },
+        "unit": {
+          "description": "Unit, fixed per leaf.",
+          "type": "string"
+        },
+        "method": {
+          "description": "Detector and version.",
+          "type": "string"
+        },
+        "confidence": {
+          "description": "Reliability weight, 0 to 1.",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "tolerance": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Window a new edit must land in."
+        },
+        "n": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Observations behind the value."
+        },
+        "spread": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "p10, p90, min, max and similar."
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A short remark."
+        }
+      },
+      "required": [
+        "value",
+        "unit",
+        "method",
+        "confidence"
+      ],
+      "type": "object"
+    },
+    "ProfileSource": {
+      "additionalProperties": false,
+      "description": "What was measured and with what. No absolute path is kept.",
+      "properties": {
+        "kind": {
+          "default": "file",
+          "enum": [
+            "file",
+            "recording",
+            "url"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "The file's name without its folder.",
+          "type": "string"
+        },
+        "own": {
+          "default": false,
+          "description": "True when measured with --own.",
+          "type": "boolean"
+        },
+        "show_agent": {
+          "default": false,
+          "description": "True when the person passed --show-agent: the sheet may reach the agent.",
+          "type": "boolean"
+        },
+        "platform": {
+          "default": "local",
+          "description": "local, or the --platform value.",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fetched references only."
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ytdlp_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "duration_s": {
+          "type": "number"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "active_box": {
+          "description": "x, y, w, h of the picture inside letterbox bars.",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "fps": {
+          "type": "string"
+        },
+        "vfr": {
+          "default": false,
+          "type": "boolean"
+        },
+        "color_transfer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "analyzed_span_s": {
+          "description": "Start and end of the analyzed span.",
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "analyzer": {
+          "type": "string"
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "members": {
+          "description": "Member reference ids of a merged profile.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "duration_s",
+        "width",
+        "height",
+        "active_box",
+        "fps",
+        "analyzed_span_s",
+        "analyzer"
+      ],
+      "type": "object"
+    },
+    "UnmeasuredReason": {
+      "additionalProperties": false,
+      "description": "Targets the analyzer did not measure, grouped by one reason.",
+      "properties": {
+        "reason": {
+          "description": "Why, in a few words.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many targets.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groups": {
+          "description": "The groups they belong to.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "targets": {
+          "description": "The target names.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "reference/1",
+      "default": "reference/1",
+      "description": "Format name and version.",
+      "type": "string"
+    },
+    "ref": {
+      "description": "The 16-character reference id.",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/ProfileSource"
+    },
+    "groups": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "$ref": "#/$defs/Measure"
+        },
+        "type": "object"
+      },
+      "description": "format, pacing, transitions, punch_ins, framing, captions, graphics, titles, hook, color, audio, ending.",
+      "type": "object"
+    },
+    "traits": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Measurements that are not numbers.",
+      "type": "object"
+    },
+    "unmeasured": {
+      "items": {
+        "$ref": "#/$defs/UnmeasuredReason"
+      },
+      "type": "array"
+    },
+    "targets": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "description": "Confidence of every target written or demoted, by name, including those under 0.3.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "ref",
+    "source"
+  ],
+  "type": "object"
+}

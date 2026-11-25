@@ -653,3 +653,24 @@ def test_cancelled_call_returns_cancelled(synth_set: SynthSet, tool_config: Conf
     env = call_tool("transcribe", {"paths": ["clips/talk.mp4"], "engine": "fixture"}, ctx)
     assert env.status == "error" and env.error is not None
     assert env.error.code == "cancelled"
+
+
+def test_an_mlx_import_that_fails_is_unavailable_not_internal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B1 contract note 13: inside macOS's sandbox MLX finds no Metal device and
+    # its import raises; the engine must say unavailable, not internal.
+    import sys
+
+    from cutscene.core.asr import mlx_whisper as engine_mod
+    from cutscene.errors import Unavailable
+
+    monkeypatch.setattr(engine_mod.MlxWhisperEngine, "installed", lambda self: True)
+    monkeypatch.setattr(engine_mod, "_local_folder", lambda model: tmp_path)
+    monkeypatch.setitem(sys.modules, "mlx_whisper", None)
+    cfg = explicit_config([tmp_path], tmp_path / "out", base_dir=tmp_path, env={})
+    with pytest.raises(Unavailable) as caught:
+        engine_mod.MlxWhisperEngine().transcribe(
+            tmp_path / "a.wav", model=None, language=None, config=cfg
+        )
+    assert caught.value.feature == "asr" and "faster-whisper" in (caught.value.fix or "")

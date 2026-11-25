@@ -213,6 +213,13 @@ def test_latest_attempts_keeps_the_highest_attempt_per_rep() -> None:
     ]
 
 
+def test_latest_attempts_keeps_two_pool_sizes_apart() -> None:
+    # B2 contract note 2: a rep at 8 clips and the same rep at 30 clips are two reps.
+    small = record(rep=1, attempt=1, pool_clips=8)
+    large = record(rep=1, attempt=1, pool_clips=30, run_id="large")
+    assert {r.pool_clips for r in latest_attempts([small, large])} == {8, 30}
+
+
 # ---------------------------------------------------------------- cells
 
 

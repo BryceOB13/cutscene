@@ -70,7 +70,7 @@ from cutscene.schemas.audio import BeatGrid
 from cutscene.schemas.base import pointer
 from cutscene.schemas.issues import fit_issue
 from cutscene.schemas.media import MediaInfo
-from cutscene.schemas.pack import PackBundle
+from cutscene.schemas.pack import PackBundle, StyleTargets
 from cutscene.schemas.task import Spec, load_spec
 from cutscene.schemas.tools import ISSUE_LIMIT, ValidateEdlInput, ValidateEdlOutput
 from cutscene.schemas.validation import Issue, ValidationReport
@@ -486,12 +486,62 @@ def validate(
     caption_rules.run(ctx)
     copy_rules.run(ctx)
     feature_rules.run(ctx)
+    _style_rules(ctx, beats)
     ctx.issues.extend(skips.issues())
     stages = ["schema", "rules"]
     if spec is not None and not any(i.severity == "error" for i in ctx.issues):
         spec_rules.run(ctx)
         stages.append("spec")
     return _report(ctx.issues, stages, lay.total_frames, lay.duration_s)
+
+
+def _style_rules(ctx: RuleContext, beats: BeatGrid | None) -> None:
+    """R1's ``style.*`` rules (CONTRACTS.md 8.0 item 9).
+
+    ``style.source_is_reference`` (an error) runs whenever the cache holds a
+    reference measured without ``--own``. The other ``style.*`` rules run
+    against the pack's reference-measured targets, those with a ``method``;
+    targets derived from past edits stay with M8's ``style_<target>`` checks,
+    as before. Sources are handed to R1 as absolute paths, resolved through
+    the roots, because ``style_issues`` takes no configuration. The issues are
+    warnings unless the pack marks a target hard; a target under confidence
+    0.3 makes no rule (R1).
+    """
+    style_issues, _why = _attr("cutscene.reference.rules", "style_issues")
+    hashes_of, _ = _attr("cutscene.reference.rules", "reference_hashes")
+    if style_issues is None:
+        return
+    pack = ctx.pack
+    measured = [t for t in pack.style.targets if t.method is not None] if pack is not None else []
+    try:
+        hashes = hashes_of(ctx.config) if hashes_of is not None else frozenset()
+    except CutsceneError:
+        hashes = frozenset()
+    if not measured and not hashes:
+        return
+    sources = {}
+    for sid, src in ctx.edl.sources.items():
+        resolved = ctx.resolved.get(pointer("sources", sid, "path"))
+        sources[sid] = src.model_copy(update={"path": resolved}) if resolved is not None else src
+    edl = ctx.edl.model_copy(update={"sources": sources})
+    style = StyleTargets(
+        targets=measured,
+        sources=list(pack.style.sources) if pack is not None and measured else [],
+    )
+    try:
+        found = style_issues(edl, ctx.lay, style, pack=pack, beats=beats, reference_hashes=hashes)
+    except CutsceneError as exc:
+        ctx.issues.append(
+            Issue(
+                path="",
+                rule="rule_skipped",
+                message=f"the style rules did not run: {exc.message}"[:240],
+                fix=exc.fix or "check the pack's style.json with cutscene pack brief",
+                severity="warning",
+            )
+        )
+        return
+    ctx.issues.extend(found)
 
 
 # ---------------------------------------------------------------- the tool

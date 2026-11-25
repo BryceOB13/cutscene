@@ -50,7 +50,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -63,11 +63,13 @@ from cutscene.core.provenance import count_rows, read_provenance, write_provenan
 from cutscene.core.render import _seams
 from cutscene.core.render.compose import Job, compose_rendition, produce_all, produce_segment
 from cutscene.core.render.encode import (
+    TRUE_PEAK_FALLBACK_CODER,
     encode_settings,
     encoder_args,
     ensure_proxy,
     required_features,
     segment_file_args,
+    trial_true_peak,
 )
 from cutscene.core.render.plan import (
     MIN_REAL_FPS,
@@ -106,7 +108,14 @@ from cutscene.schemas.render import (
     SourceReceipt,
     Timings,
 )
-from cutscene.schemas.tools import LINE_LIMIT, RenderedFile, RenderInput, RenderOutput
+from cutscene.schemas.tools import (
+    LINE_LIMIT,
+    RenderChecks,
+    RenderedFile,
+    RenderInput,
+    RenderOutput,
+    RenderProblem,
+)
 from cutscene.tools.registry import ToolContext, ToolResult, tool
 
 if TYPE_CHECKING:
@@ -410,6 +419,33 @@ def _stale_checks(target: Path) -> bool:
     return stat.S_ISREG(st.st_mode)
 
 
+def _aac_coder(
+    mix: Path, ceiling_db: float, work_dir: Path, config: Config, log: WriteLog
+) -> str | None:
+    """The AAC coder for this mix: ``None`` (ffmpeg's default) unless a trial encode passes ``ceiling_db``.
+
+    The mix is encoded alone with the default coder and its true peak
+    measured; when it lands over the master's ceiling the fallback coder is
+    used for every rendition (``TRUE_PEAK_FALLBACK_CODER``). A trial that
+    cannot be measured keeps the default.
+    """
+    trial = work_dir / "aac_trial.m4a"
+    with (
+        config.open_arg(mix) as mix_arg,
+        config.staged_arg(trial, overwrite=True, log=log) as out,
+    ):
+        ff.run_ffmpeg(trial_true_peak(mix_arg, out), timeout_s=600.0)
+    try:
+        with config.open_arg(trial) as trial_arg:
+            peak = _seams.measure_loudness(trial_arg).true_peak_db
+    except CutsceneError:
+        return None
+    finally:
+        with contextlib.suppress(CutsceneError):
+            config.remove(trial, log)
+    return TRUE_PEAK_FALLBACK_CODER if peak is not None and peak > ceiling_db else None
+
+
 def _drop_work_file(job: Job, path: Path) -> None:
     """Delete an FFV1 intermediate this render wrote into its own work folder, and nothing else.
 
@@ -564,6 +600,7 @@ def render(
                 f"the audio graph reported a mix at {audio.mix}, and no file is there",
                 code="internal",
             )
+        coder = _aac_coder(mix, doc.audio.master.true_peak_db, work_dir, config, log)
         t_audio = time.monotonic() - t_audio0
         step("audio mixed")
 
@@ -593,7 +630,13 @@ def render(
             ):
                 encoder = Proc(
                     encoder_args(
-                        planned.width, planned.height, job.fps, mix_arg, partial, draft=draft
+                        planned.width,
+                        planned.height,
+                        job.fps,
+                        mix_arg,
+                        partial,
+                        draft=draft,
+                        aac_coder=coder,
                     ),
                     stdin=True,
                 )
@@ -683,7 +726,7 @@ def render(
             pack=pack.label if pack is not None else None,
             ffmpeg=ffmpeg_build(),
             machine=machine(),
-            encode=encode_settings(draft),
+            encode=encode_settings(draft).model_copy(update={"audio_coder": coder}),
             routes=routes,
             plan=plan,
             sources=sources,
@@ -1012,9 +1055,185 @@ def _render_output(result: RenderResult, plan_path: str, config: Config) -> Rend
     )
 
 
+COMPOUND_PROBLEMS = 20
+"""Most problems a render called with a task or spec lists (CONTRACTS.md 8.0 item 5)."""
+
+REVIEW_TILES = 64
+"""Most frames on a review sheet: the first, the frame after each cut and the last."""
+
+
+def _review_times(result: RenderResult) -> list[float]:
+    """Source seconds of the review sheet's frames on the first rendered file.
+
+    The first frame, the first frame after each cut and the last frame, each
+    placed half a frame into its frame so the decoder lands on it.
+    """
+    plan = result.plan
+    fps = float(Fraction(plan.fps))
+    half = 0.5 / fps
+    last = max(0, plan.total_frames - 1)
+    frames = [0, *[f for f in plan.cut_frames if 0 < f <= last], last]
+    if len(frames) > REVIEW_TILES:
+        keep = frames[1:-1]
+        step = len(keep) / (REVIEW_TILES - 2)
+        frames = [0, *[keep[int(i * step)] for i in range(REVIEW_TILES - 2)], last]
+    return sorted({round(f / fps + half, 4) for f in frames})
+
+
+def _review_sheet(result: RenderResult, config: Config) -> tuple[str, str] | None:
+    """Draw the review sheet of the first rendered file; return (display path, absolute path)."""
+    from cutscene.core.sheets import contact_sheet
+
+    if not result.files:
+        return None
+    first = config.resolve_read(result.files[0].path, kind="file")
+    sheet = contact_sheet([first], config=config, times=_review_times(result), cols=4)
+    absolute = config.resolve_read(sheet.png, kind="file")
+    return sheet.png, absolute.as_posix()
+
+
+def _stopped(
+    args: RenderInput,
+    stage: Literal["validate", "render", "checks"],
+    problems: Sequence[RenderProblem],
+    warnings: list[str],
+) -> ToolResult[RenderOutput]:
+    """The ``ok`` envelope of a compound render that stopped at ``stage``."""
+    if len(problems) > COMPOUND_PROBLEMS:
+        warnings.append(f"{len(problems) - COMPOUND_PROBLEMS} more problems were left out")
+    return ToolResult(
+        result=RenderOutput(
+            draft=args.draft,
+            frames=0,
+            duration_s=0.0,
+            cuts=0,
+            ok=False,
+            stage=stage,
+            problems=list(problems[:COMPOUND_PROBLEMS]),
+        ),
+        warnings=warnings,
+    )
+
+
+def _compound(args: RenderInput, ctx: ToolContext) -> ToolResult[RenderOutput]:
+    """Validate, render, run the task's checks and draw the review sheet, in one call.
+
+    A failed validation or check is an ``ok`` envelope whose result says
+    ``ok: false``, the ``stage`` that stopped and what to fix. An invalid
+    edit writes no file. When the review sheet's image is attached follows
+    the profile's ``review_sheet`` setting.
+    """
+    from cutscene.core.checks import problems_of, report_path, run_checks
+    from cutscene.core.validate import validate
+    from cutscene.profiles import settings
+    from cutscene.schemas.task import find_task, load_spec, load_task
+
+    config = ctx.config
+    task = load_task(find_task(args.task)) if args.task else None
+    spec = load_spec(args.spec, config) if args.spec is not None else None
+    if spec is None and task is not None:
+        spec = task.spec
+    warnings: list[str] = []
+
+    report = validate(args.edl, config=config, spec=spec)
+    if report.errors:
+        return _stopped(
+            args,
+            "validate",
+            [
+                RenderProblem(name=i.rule, path=i.path, detail=i.message, fix=i.fix)
+                for i in report.errors
+            ],
+            warnings,
+        )
+    ctx.check_cancelled()
+    try:
+        result = render(
+            args.edl,
+            Path(args.out_dir),
+            config=config,
+            draft=args.draft,
+            renditions=args.renditions,
+            overwrite=args.overwrite,
+            progress=ctx.report,
+            cancelled=ctx.cancelled,
+        )
+    except InvalidInput as exc:
+        return _stopped(
+            args,
+            "render",
+            [RenderProblem(name=exc.code, detail=exc.message, fix=exc.fix)],
+            warnings,
+        )
+    base = config.resolve_write(args.out_dir)
+    target = base / "draft" if args.draft else base
+    plan_path = config.display_path(target / "plan.json")
+    out = _render_output(result, plan_path, config)
+    warnings.extend(result.warnings)
+    ctx.check_cancelled()
+    checks = run_checks(
+        target,
+        config=config,
+        spec=spec,
+        task=task,
+        progress=ctx.report,
+        cancelled=ctx.cancelled,
+    )
+    problems = [
+        RenderProblem(
+            name=p.name,
+            detail=p.detail,
+            fix=None if p.wanted is None else f"wanted {p.wanted}",
+            soft=p.soft,
+        )
+        for p in problems_of(checks)
+        if not p.soft
+    ]
+    sheet = _review_sheet(result, config)
+    when = settings(config).review_sheet
+    attach = sheet is not None and (
+        when == "every_round"
+        or (when == "final" and (not args.draft or not checks.ok))
+        or (when == "on_failure" and not checks.ok)
+    )
+    if len(problems) > COMPOUND_PROBLEMS:
+        warnings.append(
+            f"{len(problems) - COMPOUND_PROBLEMS} more problems are listed in "
+            f"{config.display_path(report_path(target, config))}"
+        )
+    out = out.model_copy(
+        update={
+            "ok": checks.ok,
+            "stage": None if checks.ok else "checks",
+            "problems": [] if checks.ok else problems[:COMPOUND_PROBLEMS],
+            "review_sheet": sheet[0] if sheet is not None else None,
+            "checks": RenderChecks(
+                passed=checks.passed,
+                total=checks.total,
+                check_set=checks.check_set,
+                report=config.display_path(report_path(target, config)),
+            ),
+        }
+    )
+    return ToolResult(
+        result=out,
+        verified=result.verified.model_dump(mode="json") if result.verified else None,
+        receipt=result.receipt,
+        warnings=warnings,
+        images=[sheet[1]] if attach and sheet is not None else [],
+    )
+
+
 @tool(name="render")
 def render_tool(args: RenderInput, ctx: ToolContext) -> ToolResult[RenderOutput]:
-    """Render an edit list, read every file back, and return the compact result with the receipt's path."""
+    """Render an edit list, read every file back, and return the compact result with the receipt's path.
+
+    With ``task`` or ``spec`` (and not ``plan``) the call is the compound
+    render of CONTRACTS.md 8.0 item 5: validate, render, run the task's check
+    set and draw a review sheet.
+    """
+    if (args.task is not None or args.spec is not None) and not args.plan:
+        return _compound(args, ctx)
     config = ctx.config
     base = config.resolve_write(args.out_dir)
     target = base / "draft" if args.draft else base

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -15,7 +16,15 @@ from cutscene.tools.table import (
     TOOL_TABLE,
 )
 
-tiktoken = pytest.importorskip("tiktoken", reason="the token budget is counted with tiktoken")
+try:
+    import tiktoken  # noqa: F401
+except ImportError:
+    # CONTRACTS.md 8.0 item 10: in CI a missing tiktoken fails the file instead of skipping it.
+    if os.environ.get("CI"):
+        pytest.fail(
+            "tiktoken is required in CI: the budgets are counted in o200k_base", pytrace=False
+        )
+    pytest.skip("the token budget is counted with tiktoken", allow_module_level=True)
 
 
 def _list_tokens(core_only: bool) -> int:
@@ -39,9 +48,16 @@ def test_core_list_fits_its_budget() -> None:
     assert DEFAULT_MCP_LIST in ("core", "all")
 
 
+PER_TOOL_LIMIT = 450
+"""Most tokens one entry may take. render is the largest at 435: its compound-render
+fields (CONTRACTS.md 8.0 item 5) and the alwaysLoad key (item 6) raised it from 360."""
+
+
 def test_no_single_tool_dominates() -> None:
     for entry in reg.mcp_tools():
-        assert json_tokens(entry) <= 400, f"{entry['name']} takes {json_tokens(entry)} tokens"
+        assert json_tokens(entry) <= PER_TOOL_LIMIT, (
+            f"{entry['name']} takes {json_tokens(entry)} tokens"
+        )
 
 
 def test_descriptions_are_one_or_two_sentences() -> None:

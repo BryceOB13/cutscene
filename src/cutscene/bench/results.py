@@ -75,9 +75,14 @@ _REP_IDENTITY: tuple[str, ...] = (
     "variant",
     "profile",
     "pack",
+    "pool_clips",
     "rep",
 )
-"""Fields that name one rep. Two attempts that agree on all of them are attempts at the same rep."""
+"""Fields that name one rep. Two attempts that agree on all of them are attempts at the same rep.
+
+``pool_clips`` (CONTRACTS.md 8.0 item 7) keeps runs at two footage pool sizes
+apart when they share a suite and rep number (B2 contract note 2).
+"""
 
 _IDENTITY_COLUMNS: tuple[str, ...] = (
     "run_id",
@@ -221,7 +226,7 @@ def latest_attempts(records: Iterable[RunRecord]) -> list[RunRecord]:
     """The latest attempt of every rep, one record per rep.
 
     A rep is named by suite, task and task version, family, model, harness,
-    effort, variant, profile, pack and rep number. Of its attempts the one with
+    effort, variant, profile, pack, footage pool size and rep number. Of its attempts the one with
     the highest ``attempt`` is kept (the last one read when two share a
     number). The result is sorted by those fields, so it does not depend on
     the order of the input.

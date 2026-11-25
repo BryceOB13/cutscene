@@ -156,5 +156,14 @@ RULES: dict[str, RuleInfo] = {
     "spec_loudness": RuleInfo(
         "warning", "spec", "audio.master differs from the spec's loudness target or peak ceiling."
     ),
+    # rules stage, from R1 when the pack holds style targets (CONTRACTS.md 8.0 item 9)
+    "style.source_is_reference": RuleInfo(
+        "error", "rules", "A source file is a reference video, which is measured and never cut in."
+    ),
+    "style.*": RuleInfo(
+        "warning",
+        "rules",
+        "The edit is outside a measured style target of its pack; an error when the pack marks the target hard.",
+    ),
 }
 """Every rule the validator reports, with its severity, stage and a one-line description."""

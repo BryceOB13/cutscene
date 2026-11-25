@@ -62,8 +62,8 @@ _OPTIONAL_PACKAGES: tuple[tuple[str, str, str], ...] = (
     ("faster_whisper", "asr", "speech recognition on any platform"),
     ("mlx_whisper", "asr-mlx", "speech recognition on Apple Silicon"),
     ("cv2", "reference", "reference-edit analysis"),
-    ("yt_dlp", "fetch", "reference videos given as URLs"),
     ("pillow_heif", "photo", "HEIC photos"),
+    ("rawpy", "photo", "raw photos"),
 )
 
 _CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")

@@ -99,6 +99,9 @@ SHEET_CACHE_VERSION = 1
 GAP = 4
 BACKGROUND = (18, 18, 18)
 MIN_TILE_WIDTH = 16
+
+MAX_DEFAULT_TILE_WIDTH = 960
+"""Widest tile a default sheet starts from before the profile's image budget narrows it."""
 FRAME_TIMEOUT_S = 120.0
 SHEET_WORKERS = 4
 SHEET_EXTENSIONS: frozenset[str] = VIDEO_EXTENSIONS | IMAGE_EXTENSIONS
@@ -581,9 +584,13 @@ def _times_for(
 
 
 def _layout(
-    tile_heights: Callable[[int], list[int]], n: int, cols: int, tile_width: int
+    tile_heights: Callable[[int], list[int]],
+    n: int,
+    cols: int,
+    tile_width: int,
+    max_edge: int = MAX_LONG_EDGE,
 ) -> tuple[int, int, int, int, list[int]]:
-    """Columns, rows, tile width, cell height and tile heights that keep the long edge within MAX_LONG_EDGE.
+    """Columns, rows, tile width, cell height and tile heights that keep the long edge within ``max_edge``.
 
     The tile width shrinks first. When even the smallest tile width cannot
     fit the asked columns (one column of 64 portrait tiles, say), the sheet
@@ -600,13 +607,13 @@ def _layout(
             cell = max(heights)
             sheet_w = c * w + (c + 1) * GAP
             sheet_h = r * cell + (r + 1) * GAP
-            if max(sheet_w, sheet_h) <= MAX_LONG_EDGE:
+            if max(sheet_w, sheet_h) <= max_edge:
                 return c, r, w, cell, heights
             if w <= MIN_TILE_WIDTH:
                 break
             factor = min(
-                (MAX_LONG_EDGE - (c + 1) * GAP) / (c * w),
-                (MAX_LONG_EDGE - (r + 1) * GAP) / (r * cell),
+                (max_edge - (c + 1) * GAP) / (c * w),
+                (max_edge - (r + 1) * GAP) / (r * cell),
             )
             shrunk = int(w * factor) // 2 * 2
             w = max(MIN_TILE_WIDTH, min(shrunk, w - 2))
@@ -718,7 +725,7 @@ def _make_sheet(
     start: float | None,
     end: float | None,
     cols: int,
-    tile_width: int,
+    tile_width: int | None,
     progress: ProgressFn | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> ContactSheet:
@@ -753,7 +760,7 @@ def _make_sheet(
         )
     if cols < 1:
         raise InvalidInput("cols must be at least 1", fix="use cols 4")
-    if tile_width < MIN_TILE_WIDTH:
+    if tile_width is not None and tile_width < MIN_TILE_WIDTH:
         raise InvalidInput(
             f"tile_width must be at least {MIN_TILE_WIDTH}", fix="use tile_width 320"
         )
@@ -793,7 +800,23 @@ def _make_sheet(
     def heights_at(width: int) -> list[int]:
         return [_tile_height(infos[p.file], width) for p in planned]
 
-    c, r, w, cell, heights = _layout(heights_at, len(planned), cols, tile_width)
+    from cutscene.profiles import settings, sheet_tokens
+
+    profile_row = settings(config)
+    max_edge = profile_row.sheet_max_edge_px
+    if tile_width is not None:
+        c, r, w, cell, heights = _layout(heights_at, len(planned), cols, tile_width, max_edge)
+    else:
+        # The profile's image budget picks the width: the widest tiles whose
+        # sheet costs at most sheet_image_budget tokens by Claude's rule.
+        w = MAX_DEFAULT_TILE_WIDTH
+        while True:
+            c, r, w, cell, heights = _layout(heights_at, len(planned), cols, w, max_edge)
+            cost = sheet_tokens(c * w + (c + 1) * GAP, r * cell + (r + 1) * GAP)
+            if cost <= profile_row.sheet_image_budget or w <= MIN_TILE_WIDTH:
+                break
+            shrunk = int(w * math.sqrt(profile_row.sheet_image_budget / cost)) // 2 * 2
+            w = max(MIN_TILE_WIDTH, min(shrunk, w - 2))
     sheet_w = c * w + (c + 1) * GAP
     sheet_h = r * cell + (r + 1) * GAP
 
@@ -890,7 +913,7 @@ def contact_sheet(
     start: float | None = None,
     end: float | None = None,
     cols: int = 4,
-    tile_width: int = 320,
+    tile_width: int | None = None,
 ) -> ContactSheet:
     """Draw one PNG of labeled frames from ``paths`` (videos or photos) and return what is on it.
 

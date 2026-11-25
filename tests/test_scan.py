@@ -161,3 +161,38 @@ def test_git_runs_without_the_repository_hooks(
     assert source == "git"
     assert Path("a.txt") in files
     assert not marker.exists()
+
+
+def test_reference_evidence_is_never_public(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CONTRACTS.md 8.0 item 8: evidence/, a reference's sheet.jpg and a
+    # profile.json with a URL or an absolute path fail the scan.
+    monkeypatch.delenv(scan.ENV_TERMS, raising=False)
+    root = tmp_path / "repo"
+    ref = root / "refs" / "a1b2c3"
+    (ref / "evidence").mkdir(parents=True)
+    profile = {"schema": "reference/1", "source": {"url": "https://example.org/v/1"}}
+    (ref / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+    (ref / "evidence" / "shots.json").write_text("{}", encoding="utf-8")
+    (ref / "sheet.jpg").write_bytes(b"\xff\xd8\xff")
+    clean = root / "refs" / "d4e5f6"
+    clean.mkdir()
+    (clean / "profile.json").write_text(
+        json.dumps({"schema": "reference/1", "source": {"name": "clip.mp4"}}), encoding="utf-8"
+    )
+    pathy = root / "refs" / "g7h8i9"
+    pathy.mkdir()
+    (pathy / "profile.json").write_text(
+        json.dumps({"schema": "reference/1", "source": {"name": "/tmp/clip.mp4"}}),
+        encoding="utf-8",
+    )
+    (root / "photos").mkdir()
+    (root / "photos" / "sheet.jpg").write_bytes(b"\xff\xd8\xff")
+    found = {(f.path, f.rule) for f in scan.scan_tree(root).findings}
+    assert found == {
+        ("refs/a1b2c3/evidence/shots.json", "reference_evidence"),
+        ("refs/a1b2c3/sheet.jpg", "reference_evidence"),
+        ("refs/a1b2c3/profile.json", "reference_evidence"),
+        ("refs/g7h8i9/profile.json", "reference_evidence"),
+    }

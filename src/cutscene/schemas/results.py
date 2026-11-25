@@ -25,12 +25,13 @@ from pydantic import Field, ValidationError, model_validator
 from cutscene import safefs
 from cutscene.errors import InvalidInput, NotFound
 from cutscene.schemas.base import JsonObject, Model, Sha256, unit
-from cutscene.schemas.cost import DEFAULT_PROFILE, Profile, TokenCounts
+from cutscene.schemas.cost import DEFAULT_PROFILE, AgentUsage, Profile, TokenCounts
 
 if TYPE_CHECKING:
     from cutscene.config import Config
 
 __all__ = [
+    "AgentUsage",
     "CheckOutcome",
     "CheckSetRef",
     "EstimateRef",
@@ -51,8 +52,8 @@ _TOKENS = unit("tokens")
 _USD = unit("USD")
 _MINUTES = unit("minutes")
 
-Outcome = Literal["finished", "timeout", "turn_limit", "crashed", "aborted_outage"]
-CappedBy = Literal["time", "turns", "none"]
+Outcome = Literal["finished", "timeout", "turn_limit", "token_limit", "crashed", "aborted_outage"]
+CappedBy = Literal["time", "turns", "tokens", "none"]
 
 
 class CheckSetRef(Model):
@@ -87,7 +88,9 @@ class CheckOutcome(Model):
     hard: bool = Field(
         default=True, description="Whether the check decides the pass.", examples=[True]
     )
-    ok: bool | None = Field(description="True, false, or None for skipped.", examples=[True])
+    ok: bool | None = Field(
+        default=None, description="True, false, or None for skipped.", examples=[True]
+    )
     rendition: str | None = Field(
         default=None,
         description="The rendition measured, for per-rendition checks.",
@@ -246,6 +249,13 @@ class RunLimits(Model):
         description="Dollar reserve for a user's own run. None in comparison runs, which carry no dollar cap.",
         examples=[25.0],
         json_schema_extra=_USD,
+    )
+    tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="Token budget (--budget-tokens). The run stops within one usage event of it. None: no token limit.",
+        examples=[2000000],
+        json_schema_extra=_TOKENS,
     )
 
 
@@ -409,12 +419,12 @@ class RunRecord(Model):
         json_schema_extra=_MINUTES,
     )
     outcome: Outcome = Field(
-        description="How the attempt ended. timeout and turn_limit are runs the harness stopped at a limit. aborted_outage: a usage cap, rate limit, lost login or outage; retried and never scored.",
+        description="How the attempt ended. timeout, turn_limit and token_limit are runs the harness stopped at a limit. aborted_outage: a usage cap, rate limit, lost login or outage; retried and never scored.",
         examples=["finished"],
     )
     capped_by: CappedBy = Field(
         default="none",
-        description="Which harness limit ended the run: time for a timeout, turns for a turn_limit, none otherwise.",
+        description="Which harness limit ended the run: time for a timeout, turns for a turn_limit, tokens for a token_limit, none otherwise.",
         examples=["none"],
     )
     limits: RunLimits = Field(
@@ -587,6 +597,128 @@ class RunRecord(Model):
         description="The failure, for attempts that did not finish.",
         examples=["timeout after 60.0 minutes"],
     )
+    requests: int | None = Field(
+        default=None, ge=0, description="Model requests the run made.", examples=[34]
+    )
+    first_request_input_tokens: int | None = Field(
+        default=None,
+        ge=0,
+        description="Input tokens of the first request: the system prompt, the tool list and the brief.",
+        examples=[20934],
+        json_schema_extra=_TOKENS,
+    )
+    guide_sha256: Sha256 | None = Field(
+        default=None,
+        description="sha256 of the agent guide handed over. None: the guide was off.",
+        examples=["83ca68be6227af2feb15f227485ed18aff8ecae99416a4bd6df3be1b5e8059b4"],
+    )
+    codex_credits: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Plan credits the run used, from the snapshot's Codex rate card. None for other CLIs or an unknown rate.",
+        examples=[12.4],
+        json_schema_extra=unit("credits"),
+    )
+    plan_window: Literal["five_hour", "seven_day", "weekly"] | None = Field(
+        default=None,
+        description="The plan window plan_share_pct was read from.",
+        examples=["seven_day"],
+    )
+    plan_resolution_pct: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="The smallest change of the plan window the CLI reports.",
+        examples=[1.0],
+        json_schema_extra=unit("percentage points"),
+    )
+    plan_overlap: bool | None = Field(
+        default=None,
+        description="True when another run on the same CLI overlapped, so plan_share_pct is not this run's alone.",
+        examples=[False],
+    )
+    subagents: list[AgentUsage] = Field(
+        default_factory=list,
+        description="Each agent of the run with its tokens and turns.",
+        examples=[[{"role": "main", "model": "claude-opus-5-5", "tokens": 812345, "turns": 41}]],
+    )
+    pool_clips: int | None = Field(
+        default=None, ge=0, description="Clips in the footage pool handed over.", examples=[8]
+    )
+    pool_minutes: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Minutes of footage in the pool.",
+        examples=[1.29],
+        json_schema_extra=_MINUTES,
+    )
+    outputs_planned: int | None = Field(
+        default=None, ge=0, description="Outputs the task asked for (Task.outputs).", examples=[1]
+    )
+    outputs_finished: int | None = Field(
+        default=None, ge=0, description="Outputs the run delivered.", examples=[1]
+    )
+    outputs_passing: int | None = Field(
+        default=None,
+        ge=0,
+        description="Delivered outputs that pass every hard check.",
+        examples=[1],
+    )
+    render_calls: int | None = Field(
+        default=None, ge=0, description="Render calls made.", examples=[3]
+    )
+    fix_rounds: int | None = Field(
+        default=None,
+        ge=0,
+        description="Render or check calls that followed a call whose ok was false.",
+        examples=[1],
+    )
+    readbacks: int | None = Field(
+        default=None, ge=0, description="Reads of files a cutscene result named.", examples=[1]
+    )
+    readback_tokens: int | None = Field(
+        default=None,
+        ge=0,
+        description="Estimated tokens of those reads.",
+        examples=[1499],
+        json_schema_extra=_TOKENS,
+    )
+    invalid_input_errors: int | None = Field(
+        default=None, ge=0, description="Tool results with code invalid_input.", examples=[0]
+    )
+    budget_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="The run's token budget, when one was set.",
+        examples=[2000000],
+        json_schema_extra=_TOKENS,
+    )
+    style_within: int | None = Field(
+        default=None,
+        ge=0,
+        description="Style targets the outputs are within (reference edits).",
+        examples=[27],
+    )
+    style_applicable: int | None = Field(
+        default=None,
+        ge=0,
+        description="Style targets that could be measured on the outputs.",
+        examples=[31],
+    )
+    style_closeness: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Mean closeness of the outputs to the style, 0 to 100.",
+        examples=[86.7],
+    )
+    style_worst_group: str | None = Field(
+        default=None, description="The style group farthest from its targets.", examples=["color"]
+    )
+    style_weights: str | None = Field(
+        default=None,
+        description="Name of the group weight set closeness was computed with (reference.match.WEIGHTS).",
+        examples=["prior-1"],
+    )
     extra: JsonObject = Field(
         default_factory=dict,
         description="Anything else worth keeping. Reports do not rely on it.",
@@ -595,7 +727,9 @@ class RunRecord(Model):
 
     @model_validator(mode="after")
     def _consistent(self) -> RunRecord:
-        wanted = {"timeout": "time", "turn_limit": "turns"}.get(self.outcome, "none")
+        wanted = {"timeout": "time", "turn_limit": "turns", "token_limit": "tokens"}.get(
+            self.outcome, "none"
+        )
         if self.capped_by != wanted:
             raise ValueError(
                 f'outcome "{self.outcome}" goes with capped_by "{wanted}", not "{self.capped_by}"'

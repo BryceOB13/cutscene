@@ -445,9 +445,23 @@ def test_annotations_match_the_design() -> None:
 def test_mcp_tools_entries_are_complete() -> None:
     tools = reg.mcp_tools()
     assert [t["name"] for t in tools] == [row.name for row in TOOL_TABLE]
+    core = {row.name for row in TOOL_TABLE if row.core}
     for t in tools:
-        assert set(t) == {"name", "description", "inputSchema", "outputSchema", "annotations"}
-        assert t["outputSchema"]["properties"]["result"]["properties"], t["name"]
+        if t["name"] in core:
+            # Core tools load with the session and carry their output schema.
+            assert set(t) == {
+                "name",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+                "_meta",
+            }
+            assert t["_meta"] == {"anthropic/alwaysLoad": True}
+            assert t["outputSchema"]["properties"]["result"]["properties"], t["name"]
+        else:
+            # Outside the core, output schemas give way first (CONTRACTS.md 8.0 item 6).
+            assert set(t) == {"name", "description", "inputSchema", "annotations"}
     assert len(reg.mcp_tools(core_only=True)) == 9
 
 

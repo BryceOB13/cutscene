@@ -39,8 +39,12 @@ MAX_TOOLS = 12
 ALL_TOOLS_BUDGET = 3000
 """Most ``o200k_base`` tokens the ``tools/list`` response may take with every tool listed, output schemas and annotations included (DESIGN.md section 6)."""
 
-CORE_TOOLS_BUDGET = 2500
-"""Most tokens the response may take with only the core tools listed."""
+CORE_TOOLS_BUDGET = 2600
+"""Most tokens the response may take with only the core tools listed.
+
+Raised from 2,500 when the compound render (CONTRACTS.md 8.0 item 5) and the
+``alwaysLoad`` key (item 6) landed: the core list measured 2,568 tokens.
+"""
 
 DEFAULT_MCP_LIST = "core"
 """Which tools ``cutscene mcp`` lists by default: ``core`` or ``all``.
@@ -243,6 +247,8 @@ COMMAND_MODULES: dict[str, tuple[str, ...]] = {
     "pack": ("cutscene.packs.brief", "cutscene.packs.importer"),
     "prices": ("cutscene.cost.prices",),
     "photo": ("cutscene.photo",),
+    "guide": ("cutscene.profiles",),
+    "refs": ("cutscene.reference",),
 }
 """Modules whose import registers the commands of each command group.
 

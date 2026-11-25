@@ -31,7 +31,7 @@ from cutscene.config import Config, cache_key
 from cutscene.errors import Contradiction
 from cutscene.schemas.base import Model
 from cutscene.schemas.cost import DEFAULT_PROFILE, PROFILES, Profile
-from cutscene.schemas.pack import STYLE_TARGETS, AssetEntry, PackBundle, StyleTarget
+from cutscene.schemas.pack import STYLE_TARGETS, AssetEntry, PackBundle, StyleTarget, StyleTargets
 from cutscene.tokens import estimate_tokens, truncate_to_tokens
 from cutscene.tools.registry import ToolContext, command
 
@@ -415,6 +415,26 @@ def _targets_lines(targets: Sequence[StyleTarget]) -> list[str]:
     return lines
 
 
+REFERENCE_SECTION_BUDGET = 600
+"""Most tokens of the style section a pack's reference targets add (R1's render_style_section)."""
+
+
+def _reference_style_lines(pack: PackBundle, targets: Sequence[StyleTarget]) -> list[str]:
+    """The style section of targets measured from reference videos, rendered by R1 (CONTRACTS.md 8.0 item 9)."""
+    if not targets:
+        return []
+    try:
+        from cutscene.reference.brief import render_style_section
+    except ImportError:
+        return _targets_lines(targets)
+    refs = [src for src in pack.style.sources if src.file.startswith("reference:")]
+    section = render_style_section(
+        StyleTargets(targets=list(targets), sources=refs), budget_tokens=REFERENCE_SECTION_BUDGET
+    )
+    body = section.strip("\n").splitlines()
+    return ["", *body] if body else []
+
+
 def _asset_line(entry: AssetEntry) -> str:
     parts = [entry.role.replace("_", " ")]
     if entry.hit_s is not None:
@@ -490,7 +510,8 @@ def render_brief(
     if task is not None:
         lines += _task_lines(task)
     lines += _rules_lines(pack)
-    lines += _targets_lines(targets)
+    lines += _targets_lines([t for t in targets if t.method is None])
+    lines += _reference_style_lines(pack, [t for t in targets if t.method is not None])
     lines += _assets_lines(assets)
     if frames:
         lines += ["", "### Reference frames", *(f"- pack:{f.path}" for f in frames)]
@@ -600,7 +621,9 @@ def pack_brief_command(argv: list[str], ctx: ToolContext) -> int:
     parser.add_argument("--task", help="Task id, to tailor the brief.")
     parser.add_argument("--budget", type=int, default=1500, help="Most tokens. Default: 1500.")
     parser.add_argument(
-        "--profile", choices=list(PROFILES), default=DEFAULT_PROFILE, help="Run profile."
+        "--profile",
+        default=None,
+        help="Run profile: lean, quality or max (or a canonical name). Default: the configured profile.",
     )
     parser.add_argument("--json", action="store_true", help="Print the brief as JSON.")
     ns = _parse(parser, argv)
@@ -608,7 +631,10 @@ def pack_brief_command(argv: list[str], ctx: ToolContext) -> int:
         return ns
     bundle = load_pack(ns.pack, ctx.config)
     task = load_task(find_task(ns.task)) if ns.task else None
-    brief = render_brief(bundle, task=task, budget_tokens=ns.budget, profile=ns.profile)
+    from cutscene.profiles import canonical, current
+
+    profile = canonical(ns.profile) if ns.profile else current(ctx.config)
+    brief = render_brief(bundle, task=task, budget_tokens=ns.budget, profile=profile)
     if ns.json:
         sys.stdout.write(json.dumps(brief.to_json_dict(), indent=2, ensure_ascii=False) + "\n")
     else:

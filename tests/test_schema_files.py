@@ -12,6 +12,7 @@ import jsonschema
 import pytest
 
 from cutscene.schemas import catalog
+from cutscene.tools.table import TOOL_TABLE
 
 DOCUMENT_SCHEMAS = ("edl", "results", "pack", "style", "assets", "post", "notes")
 
@@ -181,4 +182,7 @@ def test_tools_document_lists_every_tool(repo_root: Path) -> None:
     assert document["$id"] == "cutscene://schema/tools"
     names = [tool["name"] for tool in document["tools"]]
     assert len(names) == 12 and "render" in names
-    assert all("outputSchema" in tool and "annotations" in tool for tool in document["tools"])
+    assert all("annotations" in tool for tool in document["tools"])
+    # Core tools carry their output schema; outside the core it gives way (CONTRACTS.md 8.0 item 6).
+    core = {row.name for row in TOOL_TABLE if row.core}
+    assert all("outputSchema" in tool for tool in document["tools"] if tool["name"] in core)

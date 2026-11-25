@@ -29,8 +29,21 @@ A config file::
     engine = "faster-whisper"
     model = "large-v3-turbo"
 
+    [run]
+    profile = "quality"            # lean, quality or max (or token_min, quality_max, token_max)
+
+    [budget]
+    total_tokens = 2000000         # a run's token budget; none by default
+
+    [reference]
+    ytdlp = "/usr/local/bin/yt-dlp"  # the person's own yt-dlp; default: the one on PATH
+    max_height = 720
+    max_seconds = 60
+
 Relative paths in the file resolve against the file's folder. The
-``CUTSCENE_CACHE_DIR`` environment variable overrides the cache folder.
+``CUTSCENE_CACHE_DIR`` environment variable overrides the cache folder. The
+profile is ``[run] profile`` when the file sets it, else ``CUTSCENE_PROFILE``,
+else ``quality``.
 
 The MCP server and the benchmark do not use the defaults. They build a
 configuration from explicit roots with :func:`explicit_config` (``cutscene mcp
@@ -96,6 +109,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 from cutscene import safefs
 from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused, Refused, ToolError
 from cutscene.safefs import ClearResult, WriteLog, short_path
+from cutscene.schemas.cost import DEFAULT_PROFILE, PROFILE_NAMES, Profile
 from cutscene.tokens import estimate_tokens
 
 if sys.version_info >= (3, 11):
@@ -109,9 +123,11 @@ __all__ = [
     "DATA_NAMES",
     "ENV_CACHE_DIR",
     "ENV_CONFIG",
+    "ENV_PROFILE",
     "ROOTS_LISTED",
     "ClearResult",
     "Config",
+    "ReferenceSettings",
     "WriteLog",
     "cache_key",
     "data_dir",
@@ -123,6 +139,7 @@ __all__ = [
 
 ENV_CONFIG = "CUTSCENE_CONFIG"
 ENV_CACHE_DIR = "CUTSCENE_CACHE_DIR"
+ENV_PROFILE = "CUTSCENE_PROFILE"
 CONFIG_FILENAME = "cutscene.toml"
 
 DATA_NAMES: tuple[str, ...] = ("schema", "prices", "packs", "tasks", "examples")
@@ -240,6 +257,46 @@ class _Asr(BaseModel):
     model: str | None = None
 
 
+class _Run(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile: str | None = None
+
+
+class _Budget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    total_tokens: int | None = Field(default=None, gt=0)
+
+
+class ReferenceSettings(BaseModel):
+    """The ``[reference]`` table: the person's own yt-dlp and the limits of a reference analysis."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    ytdlp: Path | None = Field(
+        default=None,
+        description="The yt-dlp binary the person installed. None: the one on PATH.",
+    )
+    max_height: int = Field(
+        default=720, ge=144, le=4320, description="Tallest picture a fetch asks for, in pixels."
+    )
+    max_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=3600,
+        description="Longest span of a reference that is analyzed, in seconds.",
+    )
+
+
+class _Reference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ytdlp: str | None = None
+    max_height: int = Field(default=720, ge=144, le=4320)
+    max_seconds: int = Field(default=60, ge=1, le=3600)
+
+
 class _ConfigFile(BaseModel):
     """The shape of ``cutscene.toml``. Unknown tables and keys are errors."""
 
@@ -250,6 +307,22 @@ class _ConfigFile(BaseModel):
     ffmpeg: _Ffmpeg = Field(default_factory=_Ffmpeg)
     chrome: _Chrome = Field(default_factory=_Chrome)
     asr: _Asr = Field(default_factory=_Asr)
+    run: _Run = Field(default_factory=_Run)
+    budget: _Budget = Field(default_factory=_Budget)
+    reference: _Reference = Field(default_factory=_Reference)
+
+
+def _profile(text: str | None, origin: str) -> Profile | None:
+    """The canonical profile for one of its six spellings, ``None`` for an empty value."""
+    if text is None or not str(text).strip():
+        return None
+    key = str(text).strip().lower()
+    if key in PROFILE_NAMES:
+        return PROFILE_NAMES[key]
+    raise InvalidInput(
+        f"{origin} names an unknown profile {_cut(str(text), 40, 20)!r}",
+        fix="use lean, quality or max (or token_min, quality_max, token_max)",
+    )
 
 
 def _absolute(path: PathLike, base: Path) -> Path:
@@ -346,6 +419,19 @@ class Config(BaseModel):
     )
     asr_engine: str | None = Field(default=None, description="Speech recognition engine to prefer.")
     asr_model: str | None = Field(default=None, description="Speech recognition model to prefer.")
+    profile: Profile = Field(
+        default=DEFAULT_PROFILE,
+        description="The run profile, chosen once at start: token_min, quality_max (default) or token_max.",
+    )
+    budget_tokens: int | None = Field(
+        default=None,
+        gt=0,
+        description="A run's token budget from [budget] total_tokens. None: no budget.",
+    )
+    reference: ReferenceSettings = Field(
+        default_factory=ReferenceSettings,
+        description="The [reference] table: yt-dlp and the limits of a reference analysis.",
+    )
 
     _pins: _Pins | None = PrivateAttr(default=None)
 
@@ -370,9 +456,18 @@ class Config(BaseModel):
         return (self.output_root, self.cache_dir)
 
     def pack_search_dirs(self) -> tuple[Path, ...]:
-        """Folders searched for a pack by name: the configured ones, then the packs that ship with cutscene."""
+        """Folders searched for a pack by name, in order.
+
+        The configured pack folders, then ``<output root>/packs`` (where a
+        session pack lands), then the packs that ship with cutscene.
+        """
+        found: list[Path] = list(self.pack_dirs)
+        if self.output_root is not None and self.output_root / "packs" not in found:
+            found.append(self.output_root / "packs")
         builtin = data_dir("packs")
-        return (*self.pack_dirs, builtin) if builtin not in self.pack_dirs else self.pack_dirs
+        if builtin not in found:
+            found.append(builtin)
+        return tuple(found)
 
     def _cache_is_derived(self) -> bool:
         return self.output_root is not None and self.cache_dir == self.output_root / ".cache"
@@ -904,7 +999,7 @@ class Config(BaseModel):
         """
         path = self.cache_path("manifest", "key")
         try:
-            data = self.read_bytes(path, limit=256)
+            data = self._read_key(path)
         except NotFound:
             data = b""
         if len(data) == _MANIFEST_KEY_BYTES:
@@ -918,9 +1013,11 @@ class Config(BaseModel):
         try:
             self.write_bytes(path, secrets.token_bytes(_MANIFEST_KEY_BYTES), overwrite=False)
         except Refused as exc:
-            if exc.code != "exists":
+            # Another call made the key first: "exists", or "link_in_the_way"
+            # while that call is still between its link and its unlink.
+            if exc.code not in ("exists", "link_in_the_way"):
                 raise
-        data = self.read_bytes(path, limit=256)
+        data = self._read_key(path)
         if len(data) != _MANIFEST_KEY_BYTES:
             raise ToolError(
                 f"{_cut(self.display_path(path))} is not a manifest key cutscene wrote",
@@ -928,6 +1025,26 @@ class Config(BaseModel):
                 fix="delete that file; cutscene makes a new key",
             )
         return data
+
+    def _read_key(self, path: Path) -> bytes:
+        """Read the manifest key, waiting out another call that is publishing it.
+
+        A file written without overwrite is published by a hard link and then
+        the temporary name is removed, so for a moment it has two links and a
+        read refuses it (``link_in_the_way``). Two calls that make the key at
+        once (three profiles of one session) meet in that moment; the read is
+        tried again for up to 0.5 s before the refusal stands.
+        """
+        import time
+
+        for _ in range(50):
+            try:
+                return self.read_bytes(path, limit=256)
+            except Refused as exc:
+                if exc.code != "link_in_the_way":
+                    raise
+                time.sleep(0.01)
+        return self.read_bytes(path, limit=256)
 
     def write_manifest(self, folder: PathLike, log: WriteLog) -> Path:
         """Record in ``<folder>/.cutscene-written.json`` every file ``log`` created in ``folder``.
@@ -1039,6 +1156,10 @@ def _build(
         return _absolute(text, base)
 
     output_root = under_base(file.roots.output)
+    origin = f"[run] profile in {source.name}" if source is not None else "[run] profile"
+    profile = _profile(file.run.profile, origin) or _profile(
+        env.get(ENV_PROFILE), f"${ENV_PROFILE}"
+    )
     env_cache = env.get(ENV_CACHE_DIR, "").strip()
     if env_cache:
         cache_dir = _absolute(env_cache, base)
@@ -1058,6 +1179,13 @@ def _build(
         chrome=file.chrome.path,
         asr_engine=file.asr.engine,
         asr_model=file.asr.model,
+        profile=profile or DEFAULT_PROFILE,
+        budget_tokens=file.budget.total_tokens,
+        reference=ReferenceSettings(
+            ytdlp=under_base(file.reference.ytdlp) if file.reference.ytdlp else None,
+            max_height=file.reference.max_height,
+            max_seconds=file.reference.max_seconds,
+        ),
     )
     if config.ffmpeg or config.ffprobe:
         from cutscene.core import ffmpeg as ff
@@ -1086,6 +1214,7 @@ def explicit_config(
     cache_dir: PathLike | None = None,
     pack_dirs: Sequence[PathLike] = (),
     env: Mapping[str, str] | None = None,
+    profile: str | None = None,
 ) -> Config:
     """A configuration from explicit roots, with no config file read.
 
@@ -1095,9 +1224,14 @@ def explicit_config(
     message that names the flag to add. Relative paths resolve against
     ``base_dir`` (the working directory by default) and ``~`` is expanded. The
     cache is ``cache_dir``, else ``CUTSCENE_CACHE_DIR``, else
-    ``<output_root>/.cache``, else the per-user cache folder.
+    ``<output_root>/.cache``, else the per-user cache folder. The profile is
+    ``profile`` (any of its six spellings), else ``CUTSCENE_PROFILE``, else
+    ``quality``.
     """
     environ = os.environ if env is None else env
+    chosen = _profile(profile, "the profile") or _profile(
+        environ.get(ENV_PROFILE), f"${ENV_PROFILE}"
+    )
     base = Path(os.fspath(base_dir)).expanduser().absolute() if base_dir is not None else Path.cwd()
     out = _absolute(output_root, base) if output_root is not None else None
     env_cache = environ.get(ENV_CACHE_DIR, "").strip()
@@ -1116,6 +1250,7 @@ def explicit_config(
         output_root=out,
         cache_dir=cache,
         pack_dirs=tuple(_absolute(p, base) for p in pack_dirs),
+        profile=chosen or DEFAULT_PROFILE,
     )
 
 
@@ -1202,7 +1337,8 @@ def load_config(
         raise InvalidInput(
             f"{name} has {len(found)} problem(s), the first: {first}",
             fix="known tables are [roots] (footage, output, packs), [cache] (dir), "
-            "[ffmpeg] (ffmpeg, ffprobe), [chrome] (path) and [asr] (engine, model)"
+            "[ffmpeg] (ffmpeg, ffprobe), [chrome] (path), [asr] (engine, model), [run] (profile), "
+            "[budget] (total_tokens) and [reference] (ytdlp, max_height, max_seconds)"
             + ("; fix the listed problems and run again to see the rest" if left_out else ""),
             details=details,
         ) from None

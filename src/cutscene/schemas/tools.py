@@ -31,7 +31,7 @@ implements a tool imports its models from this file and does not redefine them.
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -43,10 +43,13 @@ from cutscene.schemas.validation import Issue
 __all__ = [
     "ISSUE_LIMIT",
     "LINE_LIMIT",
+    "MISS_LIMIT",
+    "UNMEASURED_LIMIT",
     "PROBE_COLUMNS",
     "PROBE_LOUDNESS_COLUMNS",
     "BeatGridInput",
     "BeatGridOutput",
+    "CheckPassed",
     "CheckProblem",
     "ContactSheetInput",
     "ContactSheetOutput",
@@ -62,7 +65,9 @@ __all__ = [
     "ReferenceAnalyzeInput",
     "ReferenceAnalyzeOutput",
     "RenderInput",
+    "RenderChecks",
     "RenderOutput",
+    "RenderProblem",
     "RenderedFile",
     "RunChecksInput",
     "RunChecksOutput",
@@ -86,7 +91,13 @@ ISSUE_LIMIT = 50
 """Most issues ``validate_edl`` returns inline. The full list goes to the detail file when there are more."""
 
 LINE_LIMIT = 20
-"""Most one-line entries a result list carries (review flags, fidelity lines, check problems, style misses)."""
+"""Most one-line entries a result list carries (review flags, fidelity lines, check problems)."""
+
+MISS_LIMIT = 8
+"""Most style misses ``style_match`` lists, farthest first; match/1 holds every target."""
+
+UNMEASURED_LIMIT = 12
+"""Most lines saying why a style target could not be measured; the reference's profile.json holds all."""
 
 PROBE_COLUMNS: tuple[str, ...] = (
     "path",
@@ -158,8 +169,11 @@ class TranscribeInput(Model):
     )
     model: str | None = Field(default=None, description="Engine model name.")
     language: str | None = Field(default=None, description="Language code. Default: detected.")
-    budget_tokens: int = Field(
-        default=4000, ge=200, le=11900, description="Most tokens of text to return."
+    budget_tokens: int | None = Field(
+        default=None,
+        ge=200,
+        le=11900,
+        description="Most tokens of text to return. Default: the profile's value.",
     )
 
 
@@ -211,7 +225,12 @@ class ContactSheetInput(Model):
     start: float | None = Field(default=None, ge=0, description="Skip the file before this second.")
     end: float | None = Field(default=None, gt=0, description="Skip the file after this second.")
     cols: int = Field(default=4, ge=1, le=12, description="Tiles per row.")
-    tile_width: int = Field(default=320, ge=64, le=960, description="Tile width in pixels.")
+    tile_width: int | None = Field(
+        default=None,
+        ge=64,
+        le=960,
+        description="Tile width in pixels. Default: the profile's value.",
+    )
 
 
 class ContactSheetOutput(Model):
@@ -290,7 +309,8 @@ class LoadContextOutput(Model):
     targets: int = Field(default=0, ge=0, description="Numeric style targets in the pack.")
     assets: int = Field(default=0, ge=0, description="Licensed files the agent may use.")
     reference_frames: list[str] = Field(
-        default_factory=list, description="Paths of two or three frames from past work."
+        default_factory=list,
+        description="Paths of evidence sheets the person allowed the agent to see.",
     )
     detail: str = Field(
         description="Path of the context/1 file: every target with its tolerance and every asset with its role, license and sha256."
@@ -355,11 +375,14 @@ class RenderInput(Model):
     draft: bool = Field(
         default=True, description="Half size from proxies, fast. Set false for the final."
     )
-    renditions: list[str] | None = Field(
-        default=None, description="Rendition ids to render. Default: all."
-    )
+    renditions: list[str] | None = Field(default=None, description="Rendition ids. Default: all.")
     overwrite: bool = Field(default=False, description="Replace existing outputs.")
-    plan: bool = Field(default=False, description="Write the cut plan and render nothing.")
+    plan: bool = Field(default=False, description="Only write the cut plan.")
+    task: str | None = Field(
+        default=None,
+        description="Task id: also validate, check and draw a review sheet.",
+    )
+    spec: SpecRef | None = Field(default=None, description="Or a spec file or inline spec.")
 
 
 class RenderedFile(Model):
@@ -369,6 +392,27 @@ class RenderedFile(Model):
     path: str = Field(description="The file.", examples=["out/talking_head_9x16.mp4"])
     width: int = Field(description="Decoded width.", json_schema_extra=unit("pixels"))
     height: int = Field(description="Decoded height.", json_schema_extra=unit("pixels"))
+
+
+class RenderProblem(Model):
+    """One problem that stopped a render called with a task or spec."""
+
+    name: str = Field(description="The check or rule that failed.", examples=["true_peak"])
+    path: str | None = Field(
+        default=None, description="JSON pointer into the edit, for a validation problem."
+    )
+    detail: str = Field(description="What is wrong, in one sentence.")
+    fix: str | None = Field(default=None, description="A change that would pass.")
+    soft: bool = Field(default=False, description="True for a check that does not fail the run.")
+
+
+class RenderChecks(Model):
+    """The check run of a render called with a task or spec."""
+
+    passed: int = Field(ge=0, description="Checks that passed.")
+    total: int = Field(ge=0, description="All checks in the set.")
+    check_set: str = Field(description="The set that ran, as name@version.")
+    report: str = Field(description="Path of checks.json.")
 
 
 class RenderOutput(Model):
@@ -394,8 +438,9 @@ class RenderOutput(Model):
     provenance: str | None = Field(
         default=None, description="Path of provenance.csv: one row per output frame."
     )
-    plan: str = Field(
-        description="Path of the plan/1 file: every segment's frames, cut times, beat offsets and real frame rates."
+    plan: str | None = Field(
+        default=None,
+        description="Path of the plan/1 file: every segment's frames, cut times, beat offsets and real frame rates. None when validation stopped the call.",
     )
     cuts: int = Field(ge=0, description="Cuts between segments.")
     on_beat: int | None = Field(
@@ -409,6 +454,24 @@ class RenderOutput(Model):
     slow: list[tuple[str, float]] = Field(
         default_factory=list,
         description="Segments that show fewer real frames per second than the floor (23.976 unless the spec says otherwise) at their slowest point, as [segment id, real frames per second].",
+    )
+    ok: bool | None = Field(
+        default=None,
+        description="With task or spec: true when the edit validated and every hard check passed.",
+    )
+    stage: Literal["validate", "render", "checks"] | None = Field(
+        default=None, description="With task or spec, when ok is false: the step that stopped."
+    )
+    problems: list[RenderProblem] = Field(
+        default_factory=list,
+        description="With task or spec, when ok is false: what to fix, hard problems first, at most 20.",
+    )
+    review_sheet: str | None = Field(
+        default=None,
+        description="With task or spec: a sheet of the first frame, the frame after each cut and the last frame.",
+    )
+    checks: RenderChecks | None = Field(
+        default=None, description="With task or spec: the check run's counts and report."
     )
 
 
@@ -449,6 +512,16 @@ class CheckProblem(Model):
     )
 
 
+class CheckPassed(Model):
+    """One check that passed, listed under the max profile."""
+
+    name: str = Field(description="The check's name.", examples=["true_peak"])
+    ok: bool = Field(description="Always true here.")
+    rendition: str | None = Field(default=None, description="The rendition measured.")
+    measured: Any = Field(default=None, description="What was measured.", examples=[-1.9])
+    wanted: Any = Field(default=None, description="What would pass.", examples=["<= -1.0 dBTP"])
+
+
 class RunChecksOutput(Model):
     ok: bool = Field(
         description="True when every hard check that ran passed and none of them was skipped."
@@ -463,6 +536,10 @@ class RunChecksOutput(Model):
         description="The checks that failed or were skipped, hard ones first, at most LINE_LIMIT. Passed checks are in report.",
     )
     report: str = Field(description="Path of checks.json: every check with what it measured.")
+    checks: list[CheckPassed] = Field(
+        default_factory=list,
+        description="Under the max profile: every passing check with its measured and wanted value.",
+    )
 
 
 # ---------------------------------------------------------------- export
@@ -515,11 +592,13 @@ class ExportOutput(Model):
 
 
 class ReferenceAnalyzeInput(Model):
-    video: str = Field(
-        description="A reference video file, or a URL when the fetch extra is installed."
-    )
+    video: str = Field(description="A reference video file you have the right to use.")
     out_dir: str | None = Field(
         default=None, description="Folder for style.json. Default: the cache."
+    )
+    pack: str | None = Field(
+        default=None,
+        description="Session pack to add the reference to, written under the output root's packs folder.",
     )
 
 
@@ -532,11 +611,20 @@ class ReferenceAnalyzeOutput(Model):
     shots: int = Field(ge=0, description="Shots found.")
     targets: int = Field(ge=0, description="Targets written to style.")
     summary: str = Field(description="The style in at most ten lines for a brief.")
+    ref: str | None = Field(
+        default=None, description="The reference id, usable as style in style_match."
+    )
+    unmeasured: list[str] = Field(
+        default_factory=list,
+        description="Why targets could not be measured, one line per reason with its count, at most UNMEASURED_LIMIT.",
+    )
+    pack: str | None = Field(default=None, description="The session pack the reference joined.")
+    cached: bool = Field(default=False, description="True when the analysis came from the cache.")
 
 
 class StyleMatchInput(Model):
     video: str = Field(description="The edit to score: a rendered video file.")
-    style: str = Field(description="A style.json path, or a pack name.")
+    style: str = Field(description="A style.json path, a pack name, or a reference id.")
 
 
 class TargetMiss(Model):
@@ -560,6 +648,19 @@ class StyleMatchOutput(Model):
     total: int = Field(ge=0, description="Targets in the style.")
     misses: list[TargetMiss] = Field(
         default_factory=list,
-        description="Targets the edit is outside of, farthest first, at most LINE_LIMIT.",
+        description="Targets the edit is outside of, farthest first, at most MISS_LIMIT.",
+    )
+    closeness: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Weighted closeness to the style, 0 to 100, over the groups that could be measured.",
+    )
+    worst_group: str | None = Field(
+        default=None, description="The group of targets farthest from the style."
+    )
+    unmeasured: list[str] = Field(
+        default_factory=list,
+        description="Why targets could not be measured on the edit, at most UNMEASURED_LIMIT lines.",
     )
     detail: str = Field(description="Path of the match/1 file: every target with the edit's value.")

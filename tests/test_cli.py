@@ -135,6 +135,34 @@ def test_flags_are_generated_from_the_input_model(
     assert seen["span"] == [1.5, 4.0]
     assert seen["options"] == {"template": "x", "depth": 2}
     assert seen["edl"] == {"schema": "edl/1"}
+    # stdout is a pipe here: a passing result prints once, compact, with nothing on stderr.
+    assert err == ""
+    assert "\n" not in out_text(capsys, demo_tool, monkeypatch, piped=True)
+
+
+def out_text(
+    capsys: pytest.CaptureFixture[str],
+    demo_tool: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    piped: bool,
+) -> str:
+    """The stdout of one passing call, with stdout taken as a pipe or a terminal."""
+    monkeypatch.setattr(cli, "_piped", lambda: piped)
+    cli.main([demo_tool, "a.mov"])
+    return capsys.readouterr().out.strip()
+
+
+def test_a_terminal_gets_the_summary_line_on_stderr(
+    demo_tool: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_piped", lambda: False)
+    code, out, err = run(capsys, [demo_tool, "a.mov"])
+    assert code == 0 and out["status"] == "ok"
     assert err.startswith("cutscene zz-demo: ok")
 
 

@@ -7,6 +7,11 @@ same thing on both sides. Audio targets are measured on the delivered file
 with ``measure_loudness``; ``music_under_voice_db`` on the stems,
 ``tempo_bpm`` with the music's beat grid, ``opening_luma`` on the first half
 second of the picture and ``duration_s`` from the container.
+
+A target measured from a reference video (one with a ``method``, CONTRACTS.md
+8.0 item 9) is measured on the delivered file with R1's ``measure_style`` and
+judged with R1's ``compare``, the same functions ``style_match`` uses, so the
+check and a later ``style_match`` agree and share one cached measurement.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ def _target(ctx: CheckContext, entry: CheckSetEntry) -> StyleTarget:
             unit=str(params.get("unit", STYLE_TARGETS.get(name, ""))),
             n=int(params.get("n", 1)),
             hard=entry.hard,
+            method=str(params["method"]) if params.get("method") else None,
         )
     if ctx.pack is not None:
         found = ctx.pack.style.get(name)
@@ -108,10 +114,35 @@ def measure_target(ctx: CheckContext, name: str) -> float | None:
     return measured.get(name)
 
 
+def reference_value(ctx: CheckContext, name: str) -> float | None:
+    """The delivered file's value of a reference-measured target, from R1's ``measure_style``.
+
+    ``None`` when the analyzer could not measure it on this file. Raises
+    ``Skip`` when there is no delivered file or the ``reference`` module or
+    its OpenCV extra is missing.
+    """
+    from cutscene.errors import CutsceneError
+
+    first = next(iter(ctx.files.values()), None)
+    if first is None:
+        raise Skip("no delivered file to measure")
+    try:
+        from cutscene.reference.measure import measure_style
+    except ImportError as exc:
+        raise Skip(f"the reference module did not load: {exc}", hard=False) from None
+    try:
+        values = measure_style(first, config=ctx.config)
+    except CutsceneError as exc:
+        raise Skip(f"{name} could not be measured: {exc.message}", hard=False) from None
+    return values.get(name)
+
+
 def _check_style(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResult]:
     target = _target(ctx, entry)
     if target.name not in STYLE_TARGETS:
         raise Skip(f"{target.name} is not a target cutscene measures", hard=False)
+    if target.method is not None:
+        return _check_reference_style(ctx, entry, target)
     value = measure_target(ctx, target.name)
     if value is None:
         raise Skip(f"{target.name} cannot be measured on this deliverable")
@@ -123,6 +154,28 @@ def _check_style(ctx: CheckContext, entry: CheckSetEntry) -> list[CheckResult]:
         f"{target.name} is {value:.3g} {unit}, within {target.tolerance:g} of the pack's {target.value:g}."
         if ok
         else f"{target.name} is {value:.3g} {unit}, {off:.3g} from the pack's {target.value:g} (tolerance {target.tolerance:g})."
+    )
+    hard = entry.hard if "target" in entry.params else target.hard
+    return [outcome(entry, ok, measured=value, wanted=wanted, detail=detail, hard=hard)]
+
+
+def _check_reference_style(
+    ctx: CheckContext, entry: CheckSetEntry, target: StyleTarget
+) -> list[CheckResult]:
+    from cutscene.reference.match import compare
+
+    value = reference_value(ctx, target.name)
+    if value is None:
+        raise Skip(f"{target.name} cannot be measured on this deliverable")
+    judged = compare(target, value)
+    unit = target.unit or STYLE_TARGETS[target.name]
+    ok = bool(judged.within)
+    off = abs(value - target.value)
+    wanted = f"{target.value:g} +/- {target.tolerance:g} {unit}"
+    detail = (
+        f"{target.name} is {value:.3g} {unit}, within {target.tolerance:g} of the reference's {target.value:g}."
+        if ok
+        else f"{target.name} is {value:.3g} {unit}, {off:.3g} from the reference's {target.value:g} (tolerance {target.tolerance:g})."
     )
     hard = entry.hard if "target" in entry.params else target.hard
     return [outcome(entry, ok, measured=value, wanted=wanted, detail=detail, hard=hard)]

@@ -38,7 +38,7 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from pydantic.fields import FieldInfo
 
 from cutscene import __version__, safefs
-from cutscene.config import Config, data_dir, load_config
+from cutscene.config import Config, data_dir, default_config, load_config
 from cutscene.errors import CutsceneError, InvalidInput
 from cutscene.tools.registry import (
     EXIT_CODES,
@@ -67,7 +67,12 @@ _GROUP_HELP: dict[str, str] = {
     "pack": "Context packs: brief, import.",
     "prices": "Price snapshots: show, update.",
     "photo": "Photo carousels in post/1: validate, render, check.",
+    "guide": "Print the agent guide of the configured profile.",
+    "refs": "Reference videos: add, list, show, forget, analyze (person-only).",
 }
+
+_PROFILE: list[str] = []
+"""The global ``--profile`` value of this run, when one was given (at most one entry)."""
 
 
 # ---------------------------------------------------------------- flags from a model
@@ -516,8 +521,27 @@ def _logger(verbose: bool) -> logging.Logger:
     return logger
 
 
+def _with_profile(config: Config) -> Config:
+    """``config`` with the global ``--profile`` applied, when one was given."""
+    if not _PROFILE:
+        return config
+    from cutscene.profiles import canonical
+
+    return config.model_copy(update={"profile": canonical(_PROFILE[0])})
+
+
 def _context(config_path: str | None, verbose: bool) -> ToolContext:
-    return ToolContext.create(load_config(config_path), logger=_logger(verbose), surface="cli")
+    return ToolContext.create(
+        _with_profile(load_config(config_path)), logger=_logger(verbose), surface="cli"
+    )
+
+
+def _piped() -> bool:
+    """True when stdout is not a terminal (an agent or a pipe reads it)."""
+    try:
+        return not sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return True
 
 
 def _run_tool(
@@ -541,8 +565,13 @@ def _run_tool(
             envelope = envelope_for_exception(exc)
         else:
             envelope = call_tool(spec.name, payload, ctx)
-    _print_envelope(envelope, compact=bool(ns._compact), full=bool(ns._full))
-    if not quiet:
+    # An agent reading a pipe gets a passing ok result once, as one compact
+    # line, and nothing on stderr (TOKEN_EFFICIENCY.md rule 16). A failure
+    # keeps its one-line summary on stderr.
+    passed = envelope.status == "ok" and (envelope.result or {}).get("ok") is not False
+    piped_ok = _piped() and passed
+    _print_envelope(envelope, compact=bool(ns._compact) or piped_ok, full=bool(ns._full))
+    if not quiet and not piped_ok:
         sys.stderr.write(summarize(spec.cli_name, envelope) + "\n")
         if ctx is not None and spec.name == "render" and payload.get("plan"):
             _print_plan(envelope, ctx)
@@ -700,7 +729,14 @@ def _run_group(group: str, argv: list[str], *, config_path: str | None, verbose:
             sys.stderr.write(f"  {module}: {reason}\n")
         return EXIT_CODES["unavailable"]
     try:
-        ctx = _context(config_path, verbose)
+        if group == "mcp" and "--no-user-config" in rest:
+            # The server builds its configuration from its flags alone, so a
+            # broken ./cutscene.toml in the client's folder must not stop it.
+            ctx = ToolContext.create(
+                _with_profile(default_config()), logger=_logger(verbose), surface="cli"
+            )
+        else:
+            ctx = _context(config_path, verbose)
         return int(spec.fn(list(rest), ctx))
     except CutsceneError as exc:
         sys.stderr.write(
@@ -729,7 +765,7 @@ def _help() -> str:
     lines = [
         f"cutscene {__version__}: let a coding agent edit real video and photos without generating pixels.",
         "",
-        "usage: cutscene [--config PATH] [-q] [-v] <command> [options]",
+        "usage: cutscene [--config PATH] [--profile NAME] [-q] [-v] <command> [options]",
         "",
         "tools (each prints a JSON result envelope; add --help for its flags):",
     ]
@@ -747,6 +783,7 @@ def _help() -> str:
         "",
         "options:",
         "  --config PATH  Config file to use in place of ./cutscene.toml (or set CUTSCENE_CONFIG).",
+        "  --profile NAME lean, quality (default) or max; chosen once for the run (or set CUTSCENE_PROFILE).",
         "  -q, --quiet    Do not print summaries on stderr.",
         "  -v, --verbose  Log more to stderr.",
         "  -V, --version  Print the version.",
@@ -759,6 +796,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     config_path: str | None = None
     quiet = verbose = False
+    _PROFILE.clear()
     while args and args[0].startswith("-"):
         opt = args.pop(0)
         if opt in ("-h", "--help"):
@@ -775,6 +813,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             config_path = args.pop(0)
         elif opt.startswith("--config="):
             config_path = opt.split("=", 1)[1]
+        elif opt == "--profile" and args:
+            _PROFILE[:] = [args.pop(0)]
+        elif opt.startswith("--profile="):
+            _PROFILE[:] = [opt.split("=", 1)[1]]
         else:
             sys.stderr.write(f"cutscene: unknown option {opt}\n\n{_help()}")
             return USAGE_ERROR
@@ -782,6 +824,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(_help())
         return 0
     name, rest = args[0], args[1:]
+    if _PROFILE:
+        from cutscene.profiles import canonical
+
+        try:
+            canonical(_PROFILE[0])
+        except CutsceneError as exc:
+            sys.stderr.write(
+                f"cutscene: {exc.message}\n" + (f"fix: {exc.fix}\n" if exc.fix else "")
+            )
+            return USAGE_ERROR
     try:
         if name == "doctor":
             return _run_doctor(rest, config_path=config_path, verbose=verbose)

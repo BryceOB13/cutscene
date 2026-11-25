@@ -422,6 +422,12 @@ class Task(Model):
         description="Handoff variants the task supports.",
     )
     limits: Limits = Field(default_factory=Limits, description="Caps on one run.")
+    outputs: int = Field(
+        default=1,
+        ge=1,
+        le=100,
+        description="Deliverables one run makes: 1, or more for a batch task.",
+    )
     expert_time_estimate_min: float | None = Field(
         default=None,
         ge=0.0,

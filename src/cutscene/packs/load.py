@@ -893,21 +893,60 @@ def load_context_tool(args: LoadContextInput, ctx: ToolContext) -> ToolResult[Lo
     sample_detail = ctx.config.display_path(
         ctx.config.cache_path("context", cache_key("context", bundle.label), ".json")
     )
+    from cutscene.profiles import current
+
+    profile = current(ctx.config)
+    evidence = [ctx.config.display_path(p) for p in evidence_sheets(bundle, ctx.config)]
     while True:
-        brief = render_brief(bundle, task=task, budget_tokens=budget)
-        frames = [ctx.config.display_path(p) for p in brief.reference_frames]
+        brief = render_brief(bundle, task=task, budget_tokens=budget, profile=profile)
+        frames = [ctx.config.display_path(p) for p in brief.reference_frames] + evidence
         probe = _output(brief, usable, frames, detail=sample_detail)
         if budget <= MIN_BRIEF_BUDGET or _envelope_tokens(probe, warnings) <= limit - GUARD_SLACK:
             break
         budget = max(MIN_BRIEF_BUDGET, budget - max(25, budget // 20))
     full = (
-        render_brief(bundle, task=task, budget_tokens=FULL_BRIEF_BUDGET)
+        render_brief(bundle, task=task, budget_tokens=FULL_BRIEF_BUDGET, profile=profile)
         if brief.truncated
         else brief
     )
     detail = write_context_file(brief, ctx.config, full_text=full.text)
     result = _output(brief, usable, frames, detail=ctx.config.display_path(detail))
     return ToolResult(result=result, warnings=warnings)
+
+
+def evidence_sheets(bundle: PackBundle, config: Config) -> list[Path]:
+    """Evidence sheets of the pack's references that the person allowed the agent to see.
+
+    A reference joins a pack as a ``reference:<id>`` source of its
+    ``style.json``. Its sheet is listed only when the reference was measured
+    with ``--own`` or ``--show-agent`` (CONTRACTS.md 8.0 item 9) and the sheet
+    is still in the cache; otherwise it never reaches a result.
+    """
+    refs = [
+        s.file.split(":", 1)[1] for s in bundle.style.sources if s.file.startswith("reference:")
+    ]
+    if not refs:
+        return []
+    try:
+        from cutscene.reference.measure import reference_dir
+        from cutscene.reference.models import ReferenceProfile
+    except ImportError:
+        return []
+    out: list[Path] = []
+    for ref in refs:
+        folder = reference_dir(config, ref)
+        sheet = folder / "evidence" / "sheet.jpg"
+        try:
+            profile = ReferenceProfile.from_json(config.read_text(folder / "profile.json"))
+        except (CutsceneError, OSError, ValueError):
+            continue
+        if (profile.source.own or profile.source.show_agent) and sheet.is_file():
+            out.append(sheet)
+    return out[:_MAX_EVIDENCE_SHEETS]
+
+
+_MAX_EVIDENCE_SHEETS = 4
+"""Most evidence sheets one load_context result lists."""
 
 
 def _output(brief: Any, assets: int, frames: list[str], *, detail: str) -> LoadContextOutput:

@@ -94,12 +94,45 @@ STYLE_TARGETS: dict[str, str] = {
     "caption_chars_per_line_median": "characters",
     "caption_cue_length_median_s": "seconds",
     "caption_coverage_share": "fraction",
+    "pause_max_s": "seconds",
+    "punch_in_share": "fraction",
+    "hard_cut_share": "fraction",
+    "dip_share": "fraction",
+    "other_transition_share": "fraction",
+    "captions_present": "boolean",
+    "caption_words_per_cue_median": "words",
+    "caption_gap_median_s": "seconds",
+    "caption_center_y_share": "fraction",
+    "caption_center_x_share": "fraction",
+    "caption_line_height_share": "fraction",
+    "caption_lines_per_cue_median": "lines",
+    "caption_emphasis_share": "fraction",
+    "graphic_present": "boolean",
+    "graphic_x_share": "fraction",
+    "graphic_y_share": "fraction",
+    "graphic_w_share": "fraction",
+    "face_center_y_share": "fraction",
+    "face_height_share": "fraction",
+    "luma_p5": "fraction",
+    "luma_p50": "fraction",
+    "luma_p95": "fraction",
+    "chroma_mean": "C*ab",
+    "neutral_a": "a*",
+    "neutral_b": "b*",
+    "music_present": "boolean",
+    "time_to_first_cut_s": "seconds",
+    "caption_on_first_frame": "boolean",
+    "graphic_on_first_frame": "boolean",
+    "end_card_present": "boolean",
+    "last_word_to_end_card_s": "seconds",
 }
 """Names and units of the style targets cutscene knows how to measure.
 
 ``packs.derive`` (from past timelines) and ``reference`` (from a reference
 video) both write these names, so a target means the same thing whichever
-produced it. A pack may carry other names; they are reported and not checked.
+produced it. The first 23 come from edit lists and renders; the rest are the
+names of REFERENCE_EDITS.md section 3.3 that the reference analyzer measures on
+a rendered file. A pack may carry other names; they are reported and not checked.
 """
 
 
@@ -507,7 +540,7 @@ class StyleTarget(Model):
     n: int = Field(
         default=1,
         ge=1,
-        description="How many edits the target was derived from.",
+        description="The observations behind the value, or the member references once styles merge.",
         examples=[3],
         json_schema_extra=_u("count"),
     )
@@ -516,6 +549,20 @@ class StyleTarget(Model):
         description="True makes the compiled check a hard check.",
         examples=[False],
         json_schema_extra=_u("boolean"),
+    )
+    method: str | None = Field(
+        default=None,
+        description="How the value was measured, such as hard_cuts/shot_lengths. None for a target from a past timeline.",
+        examples=["hard_cuts/shot_lengths"],
+        json_schema_extra=_TEXT,
+    )
+    confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="How far the measurement can be trusted, 0 to 1. Under 0.3 it makes no rule. None counts as 1.0.",
+        examples=[0.9],
+        json_schema_extra=_u("fraction"),
     )
 
 

@@ -255,17 +255,82 @@ def import_timeline(
     return new
 
 
+REF_ID_LENGTH = 16
+"""Characters of a reference id (R1): 16 hexadecimal characters of its cache key."""
+
+
+def _reference_style(ref_or_file: str, config: Config) -> StyleTargets:
+    """A reference's style: from the cache for a reference id, else by analyzing the file with R1."""
+    try:
+        from cutscene.reference.measure import analyze, reference_dir
+    except ImportError as exc:
+        raise Unavailable(
+            f"the reference module did not load: {exc}",
+            feature="reference",
+            fix="pip install 'cutscene[reference]'",
+        ) from None
+    text = ref_or_file.strip()
+    if len(text) == REF_ID_LENGTH and all(c in "0123456789abcdef" for c in text):
+        style_path = reference_dir(config, text) / "style.json"
+        if style_path.is_file():
+            return StyleTargets.from_json(config.read_text(style_path))
+    return analyze(text, config=config).style
+
+
+def import_reference(
+    pack: str | Path, ref_or_file: str, *, config: Config, write: bool = True
+) -> StyleTargets:
+    """Merge a reference video's measured style into a pack (CONTRACTS.md 8.0 item 9).
+
+    ``ref_or_file`` is a reference id from ``cutscene refs list`` or a video
+    file in the read roots, which R1's ``analyze`` measures. The pack's
+    reference targets (those with a ``method``) and the new ones are merged
+    with R1's ``merge``; targets derived from past edits are kept as they are.
+    Returns the merged reference targets. The same refusals as
+    :func:`import_timeline` apply to writing.
+    """
+    from cutscene.reference.match import merge
+
+    bundle = load_pack(pack, config)
+    target_path = _writable(bundle, config) if write else None
+    new = _reference_style(ref_or_file, config)
+    if not new.targets:
+        raise ToolError(
+            "the reference gave no style target",
+            code="nothing_measured",
+            fix="analyze a reference with picture changes, sound or text",
+        )
+    edits = [t for t in bundle.style.targets if t.method is None]
+    earlier = StyleTargets(
+        targets=[t for t in bundle.style.targets if t.method is not None],
+        sources=[src for src in bundle.style.sources if src.file.startswith("reference:")],
+    )
+    merged = merge([earlier, new]) if earlier.targets else new
+    if target_path is not None:
+        kept_sources = [s for s in bundle.style.sources if not s.file.startswith("reference:")]
+        combined = StyleTargets(
+            targets=[*edits, *merged.targets], sources=[*kept_sources, *merged.sources]
+        )
+        _write_style(target_path, combined, config)
+    return merged
+
+
 @command(
     "pack import",
     summary="Measure a past timeline, SRT or render and merge its style targets into a pack's style.json.",
 )
 def pack_import_command(argv: list[str], ctx: ToolContext) -> int:
-    """``cutscene pack import PACK (--otio|--fcpxml|--capcut|--srt|--render) FILE [--dry-run] [--json]``."""
+    """``cutscene pack import PACK (--otio|--fcpxml|--capcut|--srt|--render FILE | --reference FILE_OR_REF) [--dry-run] [--json]``."""
     parser = argparse.ArgumentParser(prog="cutscene pack import")
     parser.add_argument("pack", help="Pack name, or the path of a pack folder.")
     group = parser.add_mutually_exclusive_group(required=True)
     for kind, what in IMPORT_KINDS.items():
         group.add_argument(f"--{kind}", metavar="FILE", help=f"Import {what}.")
+    group.add_argument(
+        "--reference",
+        metavar="FILE_OR_REF",
+        help="Merge a reference video's measured style: a reference id or a video file.",
+    )
     parser.add_argument(
         "--dry-run", action="store_true", help="Measure and print; do not change style.json."
     )
@@ -274,17 +339,21 @@ def pack_import_command(argv: list[str], ctx: ToolContext) -> int:
         ns = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    kind = cast(ImportKind, next(k for k in IMPORT_KINDS if getattr(ns, k) is not None))
-    found = import_timeline(
-        ns.pack, Path(getattr(ns, kind)), kind, config=ctx.config, write=not ns.dry_run
-    )
+    if ns.reference is not None:
+        found = import_reference(ns.pack, ns.reference, config=ctx.config, write=not ns.dry_run)
+    else:
+        kind = cast(ImportKind, next(k for k in IMPORT_KINDS if getattr(ns, k) is not None))
+        found = import_timeline(
+            ns.pack, Path(getattr(ns, kind)), kind, config=ctx.config, write=not ns.dry_run
+        )
     if ns.json:
         sys.stdout.write(json.dumps(found.to_json_dict(), indent=2, ensure_ascii=False) + "\n")
     else:
         for t in found.targets:
             sys.stdout.write(f"{t.name}: {t.value:g} +/- {t.tolerance:g} {t.unit}\n")
         sys.stdout.write(
-            f"{len(found.targets)} targets from {found.sources[0].file}"
+            f"{len(found.targets)} targets from "
+            + (found.sources[0].file if found.sources else "the reference")
             + ("; style.json unchanged (dry run)\n" if ns.dry_run else "; merged into style.json\n")
         )
     return 0

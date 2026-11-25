@@ -179,19 +179,23 @@ def style_entries(pack: PackBundle) -> list[CheckSetEntry]:
     for target in pack.style.targets:
         if target.name not in STYLE_TARGETS:
             continue
-        out.append(
-            CheckSetEntry(
-                name=f"style_{target.name}",
-                hard=target.hard,
-                params={
-                    "target": target.value,
-                    "tolerance": target.tolerance,
-                    "unit": target.unit,
-                    "n": target.n,
-                },
-            )
-        )
+        if target.confidence is not None and target.confidence < USED_CONFIDENCE:
+            # A reference target under 0.3 is recorded, never checked (R1).
+            continue
+        params: dict[str, Any] = {
+            "target": target.value,
+            "tolerance": target.tolerance,
+            "unit": target.unit,
+            "n": target.n,
+        }
+        if target.method is not None:
+            params["method"] = target.method
+        out.append(CheckSetEntry(name=f"style_{target.name}", hard=target.hard, params=params))
     return out
+
+
+USED_CONFIDENCE = 0.3
+"""Least confidence of a reference-measured target that a check uses (CONTRACTS.md R1)."""
 
 
 def _effective(entry: CheckSetEntry, spec: Spec, field: str) -> Any:

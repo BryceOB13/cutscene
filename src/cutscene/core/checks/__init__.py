@@ -60,7 +60,13 @@ from cutscene.safefs import short_path
 from cutscene.schemas.checks import CheckReport, CheckResult
 from cutscene.schemas.results import CheckOutcome
 from cutscene.schemas.task import CheckSet, CheckSetEntry, Spec, Task, check_set_sha256
-from cutscene.schemas.tools import LINE_LIMIT, CheckProblem, RunChecksInput, RunChecksOutput
+from cutscene.schemas.tools import (
+    LINE_LIMIT,
+    CheckPassed,
+    CheckProblem,
+    RunChecksInput,
+    RunChecksOutput,
+)
 from cutscene.tokens import estimate_tokens, truncate_to_tokens
 from cutscene.tools.registry import ToolContext, ToolResult, tool
 
@@ -613,6 +619,25 @@ def problems_of(report: CheckReport) -> list[CheckProblem]:
     return out
 
 
+PASSING_LIMIT = 120
+"""Most passing checks one result lists under the max profile (a set holds at most about 60)."""
+
+
+def passing_of(report: CheckReport) -> list[CheckPassed]:
+    """Every check that passed, with its measured and wanted value, for the max profile's ``checks`` list."""
+    return [
+        CheckPassed(
+            name=r.name,
+            ok=True,
+            rendition=r.rendition,
+            measured=_capped_value(r.measured),
+            wanted=_capped_value(r.wanted),
+        )
+        for r in report.checks
+        if r.ok is True
+    ][:PASSING_LIMIT]
+
+
 def _folded(reason: str, names: list[str]) -> CheckProblem:
     """One problem for soft skips that share ``reason``: the reason, the count and up to FOLD_NAMES names.
 
@@ -735,6 +760,9 @@ def run_checks_tool(args: RunChecksInput, ctx: ToolContext) -> ToolResult[RunChe
         warnings.append(
             f"{len(problems) - LINE_LIMIT} more problems are listed in {_short(config, path)}"
         )
+    from cutscene.profiles import settings
+
+    passing = passing_of(report) if settings(config).checks_detail == "all" else []
     return ToolResult(
         result=RunChecksOutput(
             ok=report.ok,
@@ -745,6 +773,7 @@ def run_checks_tool(args: RunChecksInput, ctx: ToolContext) -> ToolResult[RunChe
             check_set=report.check_set,
             problems=problems[:LINE_LIMIT],
             report=config.display_path(path),
+            checks=passing,
         ),
         warnings=warnings,
     )

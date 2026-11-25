@@ -435,6 +435,9 @@ def test_every_rule_has_a_fixture() -> None:
         fx = _fixture(path)
         covered.update(item["rule"] for item in fx["expect"])
         covered.update(item["rule"] for item in fx.get("expect_warnings", []))
+    # The style rules need a pack with measured targets, which the fixtures'
+    # fake pack does not hold; tests/test_reference_integration.py covers them.
+    covered.update({"style.source_is_reference", "style.shot_length_median"})
     for rule in RULES:
         if rule.endswith(".*"):
             prefix = rule[:-1]

@@ -61,11 +61,12 @@ else:  # Python 3.10
 from cutscene import safefs
 from cutscene.config import Config, cache_key, data_dir
 from cutscene.errors import InvalidInput, NotFound, PathRefused, Refused
-from cutscene.schemas.cost import CostBreakdown, ModelPrice, PriceSnapshot, TokenCounts
+from cutscene.schemas.cost import CostBreakdown, ModelPrice, PriceSnapshot, TokenCounts, Usage
 from cutscene.tools.registry import ToolContext, command
 
 __all__ = [
     "PROBLEMS_SHOWN",
+    "credits_for",
     "format_snapshot",
     "list_snapshots",
     "load_snapshot",
@@ -444,6 +445,29 @@ def price(
 
 
 # ---------------------------------------------------------------- show and update
+
+
+def credits_for(usage: Usage, snapshot: PriceSnapshot) -> float | None:
+    """Plan credits a run used, from the Codex rate card in ``snapshot``.
+
+    Fresh input and cache writes are billed at the input rate, cache reads at
+    the cached rate, and output with reasoning at the output rate, all per
+    million tokens. ``None`` when the run names no model, the snapshot has no
+    entry for it, or the entry has no credit rate card (every Claude model).
+    """
+    if not usage.model:
+        return None
+    entry = snapshot.find(usage.model)
+    if entry is None or entry.credits is None:
+        return None
+    t = usage.tokens
+    rates = entry.credits
+    total = (
+        (t.input + t.cache_write) * rates.input
+        + t.cache_read * rates.cache_read
+        + _billed_output(t) * rates.output
+    ) / _PER_MILLION
+    return round(total, _DIGITS)
 
 
 def _rate_text(value: float | None) -> str:

@@ -96,7 +96,7 @@
         },
         "n": {
           "default": 1,
-          "description": "How many edits the target was derived from.",
+          "description": "The observations behind the value, or the member references once styles merge.",
           "examples": [
             3
           ],
@@ -112,6 +112,40 @@
           ],
           "type": "boolean",
           "x-unit": "boolean"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the value was measured, such as hard_cuts/shot_lengths. None for a target from a past timeline.",
+          "examples": [
+            "hard_cuts/shot_lengths"
+          ],
+          "x-unit": "text"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How far the measurement can be trusted, 0 to 1. Under 0.3 it makes no rule. None counts as 1.0.",
+          "examples": [
+            0.9
+          ],
+          "x-unit": "fraction"
         }
       },
       "required": [

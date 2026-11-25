@@ -612,9 +612,10 @@ def test_an_unknown_pack_among_many_fits_the_error_budget(tmp_path: Path) -> Non
     details = envelope.error.details
     assert 1 <= len(details["known"]) <= 20
     assert details["known_left_out"] + len(details["known"]) == 151, "150 here, 1 shipped"
-    assert details["searched"] == 32
+    # 31 configured folders, the output root's packs folder (8.0 item 1) and the shipped packs.
+    assert details["searched"] == 33
     assert f"and {details['known_left_out']} more" in (envelope.error.fix or "")
-    assert "and 31 other pack folder(s)" in envelope.error.message
+    assert "and 32 other pack folder(s)" in envelope.error.message
     long_name = call_tool("load_context", {"pack": "x" * 5000}, ToolContext.create(cfg))
     assert json_tokens(long_name.to_compact_dict()) <= 500
 

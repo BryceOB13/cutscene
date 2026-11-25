@@ -612,3 +612,44 @@ def test_sample_manifest() -> None:
         edits=["../demo/lineup_reel.json"],
     )
     assert json.loads(manifest.to_json())["schema"] == "sample/1"
+
+
+def test_a_record_with_a_skipped_check_reads_back_from_the_ledger(tmp_path: Path) -> None:
+    # B1 and B2 contract notes: a skipped check's ok is null, the compact line
+    # leaves it out, and the line must still read back.
+    ledger = tmp_path / "ledger.jsonl"
+    record = results.RunRecord.model_validate(
+        _record(
+            checks=[
+                {"name": "true_peak", "layer": "delivery", "ok": True},
+                {"name": "provenance", "layer": "delivery", "ok": None, "hard": False},
+            ],
+            checks_passed=1,
+            checks_total=2,
+        )
+    )
+    results.append_ledger(ledger, record)
+    assert '"ok":null' not in ledger.read_text(encoding="utf-8")
+    (back,) = results.read_ledger(ledger)
+    assert back == record and back.checks[1].ok is None
+
+
+def test_new_run_record_fields_round_trip(tmp_path: Path) -> None:
+    # CONTRACTS.md 8.0 item 7: token_limit, RunLimits.tokens and the new fields.
+    record = results.RunRecord.model_validate(
+        _record(
+            outcome="token_limit",
+            capped_by="tokens",
+            limits={"tokens": 2_000_000},
+            requests=34,
+            first_request_input_tokens=20934,
+            subagents=[{"role": "main", "model": "model-a", "tokens": 100, "turns": 3}],
+            pool_clips=8,
+            style_weights="prior-1",
+        )
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    results.append_ledger(ledger, record)
+    assert results.read_ledger(ledger) == [record]
+    with pytest.raises(ValidationError):
+        results.RunRecord.model_validate(_record(outcome="token_limit", capped_by="time"))

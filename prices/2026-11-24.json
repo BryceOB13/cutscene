@@ -129,9 +129,14 @@
         "cache_read": 2.0,
         "output": 75.0
       },
+      "credits": {
+        "input": 250.0,
+        "cache_read": 25.0,
+        "output": 1250.0
+      },
       "source_url": "https://developers.openai.com/api/docs/pricing.md",
       "read_on": "2026-11-24",
-      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate."
+      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate. Codex plan credits per million tokens (input, cached input, output) from the Codex rate card."
     },
     {
       "id": "gpt-6.1-sol",
@@ -155,9 +160,14 @@
         "cache_read": 0.2,
         "output": 15.0
       },
+      "credits": {
+        "input": 50.0,
+        "cache_read": 2.5,
+        "output": 250.0
+      },
       "source_url": "https://developers.openai.com/api/docs/pricing.md",
       "read_on": "2026-11-24",
-      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate."
+      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate. Codex plan credits per million tokens (input, cached input, output) from the Codex rate card."
     },
     {
       "id": "gpt-6-luna",
@@ -181,9 +191,14 @@
         "cache_read": 0.02,
         "output": 0.75
       },
+      "credits": {
+        "input": 2.5,
+        "cache_read": 0.25,
+        "output": 12.5
+      },
       "source_url": "https://developers.openai.com/api/docs/pricing.md",
       "read_on": "2026-11-24",
-      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate."
+      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate. Codex plan credits per million tokens (input, cached input, output) from the Codex rate card."
     },
     {
       "id": "claude-opus-5-5 (fast)",

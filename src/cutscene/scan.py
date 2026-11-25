@@ -20,6 +20,11 @@ would track, holds any of the following:
 ``large_file``
     a file over 5 MB that the sample set's manifest
     (``examples/media/manifest.json``) does not list.
+``reference_evidence``
+    what a reference analysis writes about someone else's video: a file
+    inside an ``evidence/`` folder, a ``sheet.jpg`` beside a reference's
+    ``profile.json``, or a reference ``profile.json`` that holds a URL or an
+    absolute path (CONTRACTS.md 8.0 item 8).
 
 A line that ends with ``scan: allow`` is skipped by the first three rules; use
 it for a test that needs a sample of what the scan looks for. ``make check``
@@ -71,7 +76,9 @@ _EMAIL = re.compile(
     r"(?<![A-Za-z0-9._%+/-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
 )
 
-Rule = Literal["private_path", "email", "deny_term", "pack_file", "large_file"]
+Rule = Literal[
+    "private_path", "email", "deny_term", "pack_file", "large_file", "reference_evidence"
+]
 
 
 class Finding(Model):
@@ -273,6 +280,47 @@ def scan_text(path: str, text: str, terms: list[str] | None = None) -> list[Find
     return out
 
 
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_ABSOLUTE = re.compile(r'"(/|[A-Za-z]:\\\\)[^"]*"')
+
+
+def _reference_evidence(root: Path, rel: Path) -> str | None:
+    """Why a tracked file is reference evidence, or None.
+
+    A reference folder is one that holds a ``profile.json`` whose schema is
+    ``reference/1``. Its ``evidence/`` files and its ``sheet.jpg`` are never
+    public, and its ``profile.json`` may not hold a URL or an absolute path.
+    """
+    parts = rel.parts
+    if "evidence" in parts[:-1]:
+        folder = root.joinpath(*parts[: parts.index("evidence")])
+        if _is_reference(folder / "profile.json"):
+            return "a reference's evidence file; evidence stays in the cache"
+    if rel.name == "sheet.jpg":
+        for folder in (root / rel.parent, root / rel.parent.parent):
+            if _is_reference(folder / "profile.json"):
+                return "a reference's evidence sheet"
+    if rel.name == "profile.json" and _is_reference(root / rel):
+        text = _read_text(root / rel) or ""
+        if _URL.search(text):
+            return "a reference profile that holds a URL"
+        if _ABSOLUTE.search(text):
+            return "a reference profile that holds an absolute path"
+    return None
+
+
+def _is_reference(path: Path) -> bool:
+    """Whether ``path`` is a ``reference/1`` profile."""
+    text = _read_text(path, limit=64 * 1024 * 1024)
+    if not text or "reference/1" not in text:
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("schema") == "reference/1"
+
+
 def _sample_manifest(root: Path) -> set[str]:
     """Paths the sample set's manifest lists, relative to the repository folder."""
     text = _read_text(root / "examples" / "media" / "manifest.json")
@@ -326,6 +374,9 @@ def scan_tree(root: Path) -> ScanReport:
             findings.append(
                 Finding(path=name, rule="pack_file", detail="only packs/example-studio is public")
             )
+        evidence = _reference_evidence(root, rel)
+        if evidence is not None:
+            findings.append(Finding(path=name, rule="reference_evidence", detail=evidence))
         if rel.name in _GENERATED or size > _TEXT_LIMIT:
             continue
         # Opened without following a link at any step, so a tracked folder swapped

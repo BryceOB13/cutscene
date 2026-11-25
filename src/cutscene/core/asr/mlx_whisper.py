@@ -138,10 +138,20 @@ class MlxWhisperEngine:
                 feature="asr-model",
                 fix="cutscene doctor --fetch-models",
             )
+        try:
+            import mlx_whisper
+        except (ImportError, RuntimeError, OSError) as exc:
+            # Under macOS's sandbox MLX finds no Metal device and its import
+            # fails: the engine is unavailable here, not broken.
+            raise Unavailable(
+                f"mlx-whisper cannot start on this machine ({type(exc).__name__}: "
+                f"{str(exc)[:80]}); a sandbox that blocks the GPU does this",
+                feature="asr",
+                fix="pass engine: faster-whisper, or run outside the sandbox",
+            ) from None
         samples = load_audio(audio)
         if progress is not None:
             progress(0.0)
-        import mlx_whisper
 
         options: dict[str, Any] = {
             "path_or_hf_repo": str(folder),

@@ -4,6 +4,55 @@
   "title": "results/1",
   "description": "One record per benchmark attempt: what ran, what it cost, how it ended and what the checks found. A ledger file holds one record per line.",
   "$defs": {
+    "AgentUsage": {
+      "additionalProperties": false,
+      "description": "One agent of a run, the main one or a subagent, with what it used.",
+      "properties": {
+        "role": {
+          "description": "main, or the subagent's name or type.",
+          "examples": [
+            "main"
+          ],
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model the agent ran on."
+        },
+        "tokens": {
+          "default": 0,
+          "description": "Every token it processed.",
+          "minimum": 0,
+          "type": "integer",
+          "x-unit": "tokens"
+        },
+        "turns": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its turns, where the CLI counts them."
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
     "CheckOutcome": {
       "additionalProperties": false,
       "description": "One check's result, kept so a regrade can be compared check by check.",
@@ -55,6 +104,7 @@
               "type": "null"
             }
           ],
+          "default": null,
           "description": "True, false, or None for skipped.",
           "examples": [
             true
@@ -78,8 +128,7 @@
       },
       "required": [
         "name",
-        "layer",
-        "ok"
+        "layer"
       ],
       "type": "object"
     },
@@ -712,6 +761,23 @@
             25.0
           ],
           "x-unit": "USD"
+        },
+        "tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Token budget (--budget-tokens). The run stops within one usage event of it. None: no token limit.",
+          "examples": [
+            2000000
+          ],
+          "x-unit": "tokens"
         }
       },
       "type": "object"
@@ -1147,11 +1213,12 @@
       "x-unit": "minutes"
     },
     "outcome": {
-      "description": "How the attempt ended. timeout and turn_limit are runs the harness stopped at a limit. aborted_outage: a usage cap, rate limit, lost login or outage; retried and never scored.",
+      "description": "How the attempt ended. timeout, turn_limit and token_limit are runs the harness stopped at a limit. aborted_outage: a usage cap, rate limit, lost login or outage; retried and never scored.",
       "enum": [
         "finished",
         "timeout",
         "turn_limit",
+        "token_limit",
         "crashed",
         "aborted_outage"
       ],
@@ -1162,10 +1229,11 @@
     },
     "capped_by": {
       "default": "none",
-      "description": "Which harness limit ended the run: time for a timeout, turns for a turn_limit, none otherwise.",
+      "description": "Which harness limit ended the run: time for a timeout, turns for a turn_limit, tokens for a token_limit, none otherwise.",
       "enum": [
         "time",
         "turns",
+        "tokens",
         "none"
       ],
       "examples": [
@@ -1608,6 +1676,399 @@
       "description": "The failure, for attempts that did not finish.",
       "examples": [
         "timeout after 60.0 minutes"
+      ]
+    },
+    "requests": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Model requests the run made.",
+      "examples": [
+        34
+      ]
+    },
+    "first_request_input_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Input tokens of the first request: the system prompt, the tool list and the brief.",
+      "examples": [
+        20934
+      ],
+      "x-unit": "tokens"
+    },
+    "guide_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "sha256 of the agent guide handed over. None: the guide was off.",
+      "examples": [
+        "83ca68be6227af2feb15f227485ed18aff8ecae99416a4bd6df3be1b5e8059b4"
+      ]
+    },
+    "codex_credits": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Plan credits the run used, from the snapshot's Codex rate card. None for other CLIs or an unknown rate.",
+      "examples": [
+        12.4
+      ],
+      "x-unit": "credits"
+    },
+    "plan_window": {
+      "anyOf": [
+        {
+          "enum": [
+            "five_hour",
+            "seven_day",
+            "weekly"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The plan window plan_share_pct was read from.",
+      "examples": [
+        "seven_day"
+      ]
+    },
+    "plan_resolution_pct": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The smallest change of the plan window the CLI reports.",
+      "examples": [
+        1.0
+      ],
+      "x-unit": "percentage points"
+    },
+    "plan_overlap": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "True when another run on the same CLI overlapped, so plan_share_pct is not this run's alone.",
+      "examples": [
+        false
+      ]
+    },
+    "subagents": {
+      "description": "Each agent of the run with its tokens and turns.",
+      "examples": [
+        [
+          {
+            "model": "claude-opus-5-5",
+            "role": "main",
+            "tokens": 812345,
+            "turns": 41
+          }
+        ]
+      ],
+      "items": {
+        "$ref": "#/$defs/AgentUsage"
+      },
+      "type": "array"
+    },
+    "pool_clips": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Clips in the footage pool handed over.",
+      "examples": [
+        8
+      ]
+    },
+    "pool_minutes": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Minutes of footage in the pool.",
+      "examples": [
+        1.29
+      ],
+      "x-unit": "minutes"
+    },
+    "outputs_planned": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Outputs the task asked for (Task.outputs).",
+      "examples": [
+        1
+      ]
+    },
+    "outputs_finished": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Outputs the run delivered.",
+      "examples": [
+        1
+      ]
+    },
+    "outputs_passing": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Delivered outputs that pass every hard check.",
+      "examples": [
+        1
+      ]
+    },
+    "render_calls": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Render calls made.",
+      "examples": [
+        3
+      ]
+    },
+    "fix_rounds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Render or check calls that followed a call whose ok was false.",
+      "examples": [
+        1
+      ]
+    },
+    "readbacks": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Reads of files a cutscene result named.",
+      "examples": [
+        1
+      ]
+    },
+    "readback_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Estimated tokens of those reads.",
+      "examples": [
+        1499
+      ],
+      "x-unit": "tokens"
+    },
+    "invalid_input_errors": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Tool results with code invalid_input.",
+      "examples": [
+        0
+      ]
+    },
+    "budget_tokens": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The run's token budget, when one was set.",
+      "examples": [
+        2000000
+      ],
+      "x-unit": "tokens"
+    },
+    "style_within": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Style targets the outputs are within (reference edits).",
+      "examples": [
+        27
+      ]
+    },
+    "style_applicable": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Style targets that could be measured on the outputs.",
+      "examples": [
+        31
+      ]
+    },
+    "style_closeness": {
+      "anyOf": [
+        {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mean closeness of the outputs to the style, 0 to 100.",
+      "examples": [
+        86.7
+      ]
+    },
+    "style_worst_group": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The style group farthest from its targets.",
+      "examples": [
+        "color"
+      ]
+    },
+    "style_weights": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Name of the group weight set closeness was computed with (reference.match.WEIGHTS).",
+      "examples": [
+        "prior-1"
       ]
     },
     "extra": {

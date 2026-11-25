@@ -75,6 +75,9 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -104,8 +107,7 @@
             "type": "string"
           },
           "budget_tokens": {
-            "default": 4000,
-            "description": "Most tokens of text to return.",
+            "description": "Most tokens of text to return. Default: the profile's value.",
             "maximum": 11900,
             "minimum": 200,
             "type": "integer"
@@ -165,6 +167,9 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -217,8 +222,7 @@
             "type": "integer"
           },
           "tile_width": {
-            "default": 320,
-            "description": "Tile width in pixels.",
+            "description": "Tile width in pixels. Default: the profile's value.",
             "maximum": 960,
             "minimum": 64,
             "type": "integer"
@@ -275,6 +279,9 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -336,6 +343,9 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -405,6 +415,9 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -478,6 +491,9 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -521,52 +537,6 @@
         ],
         "type": "object"
       },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string"
-          },
-          "result": {
-            "type": "object",
-            "properties": {
-              "basis": {
-                "type": "string"
-              },
-              "label": {
-                "type": "string"
-              },
-              "runs": {
-                "type": "integer"
-              },
-              "total_tokens": {
-                "type": "object"
-              },
-              "tokens": {
-                "type": "object"
-              },
-              "list_usd": {
-                "type": "object"
-              },
-              "minutes": {
-                "type": "object"
-              },
-              "p90": {
-                "type": "object"
-              },
-              "price_snapshot": {
-                "type": "string"
-              },
-              "over_cap": {
-                "type": "boolean"
-              },
-              "notes": {
-                "type": "array"
-              }
-            }
-          }
-        }
-      },
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
@@ -599,7 +569,7 @@
             "type": "boolean"
           },
           "renditions": {
-            "description": "Rendition ids to render. Default: all.",
+            "description": "Rendition ids. Default: all.",
             "items": {
               "type": "string"
             },
@@ -612,8 +582,23 @@
           },
           "plan": {
             "default": false,
-            "description": "Write the cut plan and render nothing.",
+            "description": "Only write the cut plan.",
             "type": "boolean"
+          },
+          "task": {
+            "description": "Task id: also validate, check and draw a review sheet.",
+            "type": "string"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Or a spec file or inline spec."
           }
         },
         "required": [
@@ -666,6 +651,21 @@
               },
               "slow": {
                 "type": "array"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "problems": {
+                "type": "array"
+              },
+              "review_sheet": {
+                "type": "string"
+              },
+              "checks": {
+                "type": "object"
               }
             }
           }
@@ -676,6 +676,9 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -749,6 +752,9 @@
               },
               "report": {
                 "type": "string"
+              },
+              "checks": {
+                "type": "array"
               }
             }
           }
@@ -759,6 +765,9 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -856,6 +865,9 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
       }
     },
     {
@@ -865,11 +877,15 @@
         "additionalProperties": false,
         "properties": {
           "video": {
-            "description": "A reference video file, or a URL when the fetch extra is installed.",
+            "description": "A reference video file you have the right to use.",
             "type": "string"
           },
           "out_dir": {
             "description": "Folder for style.json. Default: the cache.",
+            "type": "string"
+          },
+          "pack": {
+            "description": "Session pack to add the reference to, written under the output root's packs folder.",
             "type": "string"
           }
         },
@@ -877,37 +893,6 @@
           "video"
         ],
         "type": "object"
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string"
-          },
-          "result": {
-            "type": "object",
-            "properties": {
-              "style": {
-                "type": "string"
-              },
-              "source": {
-                "type": "string"
-              },
-              "duration_s": {
-                "type": "number"
-              },
-              "shots": {
-                "type": "integer"
-              },
-              "targets": {
-                "type": "integer"
-              },
-              "summary": {
-                "type": "string"
-              }
-            }
-          }
-        }
       },
       "annotations": {
         "readOnlyHint": false,
@@ -927,7 +912,7 @@
             "type": "string"
           },
           "style": {
-            "description": "A style.json path, or a pack name.",
+            "description": "A style.json path, a pack name, or a reference id.",
             "type": "string"
           }
         },
@@ -936,34 +921,6 @@
           "style"
         ],
         "type": "object"
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string"
-          },
-          "result": {
-            "type": "object",
-            "properties": {
-              "score": {
-                "type": "number"
-              },
-              "measured": {
-                "type": "integer"
-              },
-              "total": {
-                "type": "integer"
-              },
-              "misses": {
-                "type": "array"
-              },
-              "detail": {
-                "type": "string"
-              }
-            }
-          }
-        }
       },
       "annotations": {
         "readOnlyHint": true,
