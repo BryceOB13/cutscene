@@ -1,0 +1,9 @@
+{
+  "format": "grade",
+  "fps_allowed": ["30000/1001"],
+  "renditions": [{"id": "16x9", "width": 1080, "height": 608}],
+  "duration_min_s": 3.0,
+  "duration_max_s": 3.2,
+  "lufs": -16.0,
+  "true_peak_max_db": -1.0
+}

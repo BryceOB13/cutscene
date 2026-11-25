@@ -1,0 +1,117 @@
+{
+  "schema": "edl/1",
+  "title": "Grade match",
+  "notes": "Runs on the sample media in examples/media, with paths relative to the repository root. One render is the before and after: the base segment is the ungraded S-Log3 clip, and a clip overlay of the same frames, cropped to the right half and graded, covers the right half of the frame. The grade is the sample set's reference answer, S-Log3 / S-Gamut3.Cine to Rec.709 at a +1.00 EV step, as a LUT computed from the published curve and matrix by make_lut.py in this folder. The master is the clip's own 1080x608, so nothing is scaled. The sound is the sample beat at -16 LUFS under a -6 dBTP master ceiling: this beat gains about 4.4 dB of true peak in the AAC encode, and at -14 LUFS the limiter could not hold a ceiling low enough to keep the file under -1 dBTP (-5.5 failed with master_unreachable, -5.2 measured exactly -1.0 dBTP).",
+  "timeline": {
+    "fps": "30000/1001",
+    "width": 1080,
+    "height": 608,
+    "background": "#101418"
+  },
+  "renditions": [
+    {
+      "id": "16x9",
+      "width": 1080,
+      "height": 608
+    }
+  ],
+  "sources": {
+    "log": {
+      "path": "examples/media/clips/slog3_ungraded.mp4"
+    }
+  },
+  "looks": {
+    "rec709": {
+      "intent": "Camera log to a Rec.709 picture at the sample set's reference exposure step of +1.00 EV.",
+      "lut": "docs/assets/grade_match/slog3_to_rec709.cube"
+    }
+  },
+  "video": [
+    {
+      "id": "g1",
+      "kind": "clip",
+      "source": "log",
+      "in": 0.0,
+      "out": 3.1,
+      "crop": [
+        0,
+        0,
+        1080,
+        608
+      ],
+      "audio": "none",
+      "reason": "The clip as the camera recorded it, flat and grey."
+    }
+  ],
+  "overlays": [
+    {
+      "id": "after",
+      "kind": "clip",
+      "source": "log",
+      "in": 0.0,
+      "from": 0,
+      "to": "end",
+      "crop": [
+        540,
+        0,
+        540,
+        608
+      ],
+      "look": "rec709",
+      "x": 540,
+      "y": 0,
+      "w": 540,
+      "reason": "The right half of the same frames, graded, so the split runs through the subject."
+    },
+    {
+      "id": "divider",
+      "kind": "image",
+      "image": "docs/assets/grade_match/divider.png",
+      "from": 0,
+      "to": "end",
+      "x": 538,
+      "y": 0,
+      "w": 4,
+      "reason": "A thin line on the split."
+    },
+    {
+      "id": "label_before",
+      "kind": "text",
+      "text": "Camera log",
+      "style": "plate",
+      "from": 0,
+      "to": "end",
+      "x": 40,
+      "y": 500,
+      "w": 440,
+      "align": "left",
+      "reason": "Names the left half."
+    },
+    {
+      "id": "label_after",
+      "kind": "text",
+      "text": "Graded to Rec.709",
+      "style": "plate",
+      "from": 0,
+      "to": "end",
+      "x": 600,
+      "y": 500,
+      "w": 440,
+      "align": "right",
+      "reason": "Names the right half."
+    }
+  ],
+  "audio": {
+    "music": {
+      "file": "examples/media/audio/beat_125bpm.m4a",
+      "in": 0.0,
+      "gain_db": 0,
+      "fade_out": 0.3,
+      "reason": "The sample beat under the comparison, from its first downbeat."
+    },
+    "master": {
+      "lufs": -16,
+      "true_peak_db": -6.0
+    }
+  }
+}

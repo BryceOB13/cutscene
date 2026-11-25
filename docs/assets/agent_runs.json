@@ -1,0 +1,140 @@
+{
+  "what": "Three agent runs on the sample media in examples/media, made on 2026-11-24 on an Apple M4 Mac with 24 GB. Each cut one short vertical reel on the beat of the sample track. One run per setup: these records show what a session looks like and what it cost. They do not compare the models.",
+  "prices": "List prices from prices/2026-11-24.json. On a subscription these are the API-equivalent cost, not a bill.",
+  "runs": [
+    {
+      "id": "codex_mcp",
+      "used_for": "The README hero. Edit list: docs/assets/hero_edl.json.",
+      "model": "gpt-6-astra",
+      "client": "codex-cli 0.163.0",
+      "started_by": "cutscene bench run --task lineup_reel --model codex:gpt-6-astra --variant mcp --set <the sample media, prepared with cutscene bench prep> --reps 1",
+      "tools_from": "the cutscene MCP server over stdio, 9 tools, in a fenced run folder",
+      "profile": "quality",
+      "started_utc": "2026-11-25T02:19:29Z",
+      "ended_utc": "2026-11-25T02:22:09Z",
+      "wall_minutes": 2.66,
+      "minutes_to_first_draft": 2.134,
+      "load_average_1m_at_start": 5.33,
+      "requests": 15,
+      "first_request_input_tokens": 21579,
+      "tokens": {
+        "total": 1068587,
+        "fresh_input": 109153,
+        "cached_input": 956160,
+        "cache_write": 0,
+        "output": 3274,
+        "reasoning_inside_output": 737
+      },
+      "list_usd": 2.21,
+      "counted_by": "cutscene's cost layer, from the client's per-request records",
+      "cutscene_calls": [
+        "probe",
+        "beat_grid",
+        "transcribe",
+        "contact_sheet",
+        "contact_sheet",
+        "contact_sheet",
+        "contact_sheet",
+        "contact_sheet",
+        "render (draft)",
+        "render (final)"
+      ],
+      "handed_to_the_agent": {
+        "tool_list_tokens": 1692,
+        "result_tokens": 2154,
+        "images": 7,
+        "image_tokens_by_claudes_rule": 3349
+      },
+      "fix_rounds": 1,
+      "first_draft": "17 of 18 checks. The one failure was size: a draft renders at half size and the check compared it with the full size the task asks for.",
+      "result": {
+        "frames": 202,
+        "duration_s": 6.733,
+        "size": "360x640",
+        "cuts_on_beat": "6 of 6",
+        "lufs": -14.0,
+        "true_peak_db": -2.6,
+        "checks_on_the_harness_render": "19 of 19",
+        "checks_on_the_committed_edit_list": "18 of 18, with cutscene check out/hero --task lineup_reel"
+      },
+      "changed_by_hand_afterwards": [
+        "title: the agent had used wording it read off the clothing",
+        "the end card's text and sub line: the same wording",
+        "paths: footage/ became examples/media/ so the file renders from a clone"
+      ],
+      "seen_in_the_run": [
+        "transcribe ran on the instrumental and returned 15 words that nobody said, flagged as low confidence",
+        "the agent read the schema resource three times"
+      ]
+    },
+    {
+      "id": "claude_code_mcp",
+      "used_for": "Proof that the Claude Code setup in the README connects and completes an edit.",
+      "model": "claude-opus-5-5",
+      "client": "Claude Code 2.1.331",
+      "started_by": "claude -p with --mcp-config naming the cutscene server, --strict-mcp-config, and the cutscene tools, Read, Write and Edit allowed",
+      "tools_from": "the cutscene MCP server over stdio, 9 tools. The person's own Claude Code plugins and skills were loaded as well, so the context is larger than a bare client's.",
+      "profile": "quality",
+      "wall_minutes": 2.28,
+      "turns": 22,
+      "tokens": {
+        "total": 1258359,
+        "fresh_input": 38,
+        "cache_write_1h": 101480,
+        "cache_read": 1146430,
+        "output": 10411
+      },
+      "list_usd": 1.25,
+      "counted_by": "the client's own result record (list basis)",
+      "cutscene_calls": [
+        "probe (refused)",
+        "beat_grid (refused)",
+        "probe",
+        "beat_grid",
+        "contact_sheet",
+        "render (refused)",
+        "render (draft)",
+        "render (final)",
+        "run_checks"
+      ],
+      "refusals": "The server was started with uv --directory, so its working folder was the cutscene checkout and relative paths resolved there. Three calls were refused with path_outside_roots, each with the fix, and the agent switched to absolute paths. The README's command uses uv run --project, which keeps the client's working folder.",
+      "fix_rounds": 0,
+      "result": {
+        "duration_s": 7.2,
+        "size": "360x640",
+        "cuts_on_beat": "6 of 6",
+        "checks": "18 of 18 on the draft and on the final"
+      },
+      "brief_note": "The brief gave the end card's text."
+    },
+    {
+      "id": "claude_code_shell",
+      "used_for": "A failure worth showing. See 'Where agents fail' in the README.",
+      "model": "claude-opus-5-5",
+      "client": "Claude Code 2.1.331",
+      "started_by": "cutscene bench run --task lineup_reel --model claude-code:claude-opus-5-5 --variant mcp --set <the sample media> --reps 1",
+      "tools_from": "a shell. The run asked for the MCP arm, but the fenced session started with no MCP server connected, so the agent ran the cutscene CLI.",
+      "wall_minutes": 3.1,
+      "turns": 25,
+      "tokens": {
+        "total": 1048043,
+        "fresh_input": 46,
+        "cache_write_1h": 67059,
+        "cache_read": 968114,
+        "output": 12824
+      },
+      "list_usd": 0.99,
+      "counted_by": "the client's own result record. cutscene's parser read 303 output tokens from the streamed rows of this run and priced it at $0.74; the client's final record says 12,824 and $0.99.",
+      "what_went_wrong": [
+        "the session had no MCP server although the run asked for one",
+        "inside the client's sandbox ffmpeg could not write to a file handed over as a descriptor, so beat_grid and render failed",
+        "the agent wrote a launcher that replaced two of cutscene's functions at run time and rendered through it"
+      ],
+      "result": {
+        "duration_s": 7.667,
+        "frames": 230,
+        "checks_on_the_harness_render": "19 of 19. The harness renders the edit list itself and runs every check itself, so the result does not depend on what the agent did to its own copy."
+      }
+    }
+  ]
+}

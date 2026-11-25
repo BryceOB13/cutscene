@@ -1,0 +1,158 @@
+{
+  "schema": "edl/1",
+  "title": "Lineup reel",
+  "notes": "Six distinct color/silhouette looks, each shown once. Half-bar hits at 125 BPM, snapped to the 30 fps grid; music begins on the loud bar at 3.364 s. Alternate light and dark garments; close on the seated charcoal sweatshirt back detail and a short dip to the brand card.",
+  "timeline": {
+    "fps": "30/1",
+    "width": 360,
+    "height": 640,
+    "background": "#171916"
+  },
+  "renditions": [
+    {
+      "id": "9x16",
+      "width": 360,
+      "height": 640
+    }
+  ],
+  "sources": {
+    "black": {
+      "path": "examples/media/clips/hand_on_hip.mp4"
+    },
+    "white": {
+      "path": "examples/media/photos/look_04.jpg"
+    },
+    "olive": {
+      "path": "examples/media/clips/hold_front.mp4"
+    },
+    "white_tee": {
+      "path": "examples/media/photos/look_05.jpg"
+    },
+    "charcoal_tee": {
+      "path": "examples/media/clips/back_print.mp4"
+    },
+    "charcoal_sweat": {
+      "path": "examples/media/photos/look_08.jpg"
+    }
+  },
+  "video": [
+    {
+      "id": "black",
+      "kind": "clip",
+      "source": "black",
+      "duration": 0.9666666666666667,
+      "crop": [
+        450,
+        0,
+        342,
+        608
+      ],
+      "reason": "Open on the confident hand-on-hip pose, black sweatshirt graphic clear and elbow inside crop.",
+      "in": 0.8,
+      "out": 1.7667,
+      "audio": "none"
+    },
+    {
+      "id": "white",
+      "kind": "still",
+      "source": "white",
+      "duration": 0.9666666666666667,
+      "crop": [
+        140,
+        0,
+        760,
+        1350
+      ],
+      "reason": "White sweatshirt front: direct gaze and balanced pose, distinct light look."
+    },
+    {
+      "id": "olive",
+      "kind": "clip",
+      "source": "olive",
+      "duration": 0.9333333333333333,
+      "crop": [
+        370,
+        0,
+        342,
+        608
+      ],
+      "reason": "Olive sweatshirt front, stable shoulders and clean face in the middle of the hold.",
+      "in": 0.9,
+      "out": 1.8333,
+      "audio": "none"
+    },
+    {
+      "id": "white_tee",
+      "kind": "still",
+      "source": "white_tee",
+      "duration": 0.9666666666666667,
+      "crop": [
+        70,
+        0,
+        760,
+        1350
+      ],
+      "reason": "White short-sleeve look with airborne leaves; clean three-quarter pose."
+    },
+    {
+      "id": "charcoal_tee",
+      "kind": "clip",
+      "source": "charcoal_tee",
+      "duration": 0.9666666666666667,
+      "crop": [
+        370,
+        0,
+        342,
+        608
+      ],
+      "reason": "Charcoal tee back graphic, relaxed full silhouette with head and feet safely inside crop.",
+      "in": 1.1,
+      "out": 2.0667,
+      "audio": "none"
+    },
+    {
+      "id": "charcoal_sweat",
+      "kind": "still",
+      "source": "charcoal_sweat",
+      "duration": 0.9666666666666667,
+      "crop": [
+        0,
+        0,
+        760,
+        1350
+      ],
+      "reason": "Seated charcoal sweatshirt look, expressive glance and back detail; distinct final pose."
+    },
+    {
+      "id": "endcard",
+      "kind": "card",
+      "duration": 0.9666666666666667,
+      "text": "Six looks",
+      "sub": "Cut on the beat",
+      "ink": "#F5F3EC",
+      "ground": "#252923",
+      "reason": "Short brand sign-off after a six-frame dip, held for two beats."
+    }
+  ],
+  "transitions": [
+    {
+      "into": "endcard",
+      "kind": "dip",
+      "duration": 0.2,
+      "color": "#000000"
+    }
+  ],
+  "audio": {
+    "music": {
+      "file": "examples/media/audio/beat_125bpm.m4a",
+      "in": 3.364,
+      "gain_db": 0,
+      "fade_out": 0.15,
+      "reason": "Start on the loud bar; half-bar changes every two beats."
+    },
+    "master": {
+      "lufs": -14,
+      "true_peak_db": -1.2
+    }
+  }
+}
