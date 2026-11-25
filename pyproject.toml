@@ -32,10 +32,13 @@ dependencies = [
     "pillow>=10.3",
     "numpy>=1.26",
     "tomli>=2.0; python_version < '3.11'",
+    # The MCP server (cutscene mcp), so "uvx cutscene mcp" runs with no extra.
+    "mcp>=1.25,<2",
 ]
 
 [project.optional-dependencies]
-# The MCP server (cutscene mcp).
+# The MCP SDK is a core dependency. This extra stays so that existing
+# "cutscene[mcp]" installs and "uv sync --extra mcp" keep working.
 mcp = ["mcp>=1.25,<2"]
 # OpenTimelineIO export and the Final Cut Pro 7 XML adapter.
 otio = ["opentimelineio>=0.17", "otio-fcp-adapter>=1.0"]

@@ -58,6 +58,7 @@ __all__ = [
     "PackLogo",
     "PackPlate",
     "PackSafeArea",
+    "PackShadow",
     "StyleSource",
     "StyleTarget",
     "StyleTargets",
@@ -295,6 +296,49 @@ class PackPlate(Model):
     )
 
 
+class PackShadow(Model):
+    """A soft shadow under caption text. Offsets and blur are fractions of the text size, so the shadow scales with it."""
+
+    color: str = Field(
+        default="ground",
+        description="A brand color name or a hex color.",
+        examples=["ground"],
+        json_schema_extra=_COLOR,
+    )
+    opacity: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        description="Opacity of the shadow where the text is solid.",
+        examples=[0.6],
+        json_schema_extra=_u("fraction"),
+    )
+    dx: float = Field(
+        default=0.0,
+        ge=-1.0,
+        le=1.0,
+        description="Offset to the right, as a fraction of the text size. Negative moves it left.",
+        examples=[0.0],
+        json_schema_extra=_u("fraction of text size"),
+    )
+    dy: float = Field(
+        default=0.04,
+        ge=-1.0,
+        le=1.0,
+        description="Offset downward, as a fraction of the text size. Negative moves it up.",
+        examples=[0.04],
+        json_schema_extra=_u("fraction of text size"),
+    )
+    blur: float = Field(
+        default=0.10,
+        ge=0.0,
+        le=1.0,
+        description="Gaussian blur radius, as a fraction of the text size. 0: a hard shadow.",
+        examples=[0.1],
+        json_schema_extra=_u("fraction of text size"),
+    )
+
+
 class PackCaptions(Model):
     """The caption style. Also the default style of text overlays."""
 
@@ -348,9 +392,35 @@ class PackCaptions(Model):
     outline_px: float = Field(
         default=0.0,
         ge=0,
-        description="Width of an outline in the ground color. 0: none.",
+        description="Width of an outline around each letter. 0: none.",
         examples=[0],
         json_schema_extra=_PIXELS,
+    )
+    outline_color: str = Field(
+        default="ground",
+        description="Color of the outline: a brand color name or a hex color.",
+        examples=["ground"],
+        json_schema_extra=_COLOR,
+    )
+    shadow: PackShadow | Literal["auto"] | None = Field(
+        default="auto",
+        description='A soft shadow under the text. "auto": a shadow in the ground color at 0.6 opacity, offset down by 0.04 of the text size and blurred by 0.10 of it, drawn only when the style has no plate. null: no shadow. An object: that shadow, with or without a plate.',
+        examples=["auto", {"color": "ground", "opacity": 0.8, "dx": 0.0, "dy": 0.06, "blur": 0.0}],
+        json_schema_extra=_u("none"),
+    )
+    align: Literal["center", "left", "right"] = Field(
+        default="center",
+        description="Captions: how lines sit against each other and where the block sits across the safe area (centered, against its left edge, or against its right edge). A text overlay sets its own align.",
+        examples=["center"],
+        json_schema_extra=_ENUM,
+    )
+    line_height: float = Field(
+        default=1.2,
+        ge=1.0,
+        le=3.0,
+        description="Distance from one baseline to the next, as a multiple of the text size. Never less than the font's own ascent plus descent, so lines do not overlap.",
+        examples=[1.2],
+        json_schema_extra=_u("multiple of text size"),
     )
     plate: PackPlate | None = Field(
         default=None,
@@ -366,7 +436,7 @@ class PackCaptions(Model):
     )
     template: str | None = Field(
         default=None,
-        description="An HTML file, relative to the pack folder, that draws the text in place of the built-in renderer. Its {{text}} placeholder receives the words. Needs Chrome.",
+        description="An HTML file, relative to the pack folder, that draws the text in place of the built-in renderer. Its {{text}} placeholder receives the words; the outline, shadow and line height come from its own CSS, and it receives them as the {{outline_color}}, {{outline_px}}, {{shadow}} and {{line_height}} placeholders. Needs Chrome.",
         examples=["templates/caption-plate.html"],
         json_schema_extra=_PATH,
     )

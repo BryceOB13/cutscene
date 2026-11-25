@@ -324,6 +324,16 @@ GENERATED: dict[str, Callable[[], bytes]] = {
 """Every file this module makes, by its path inside the pack."""
 
 ASSETS: dict[str, dict[str, Any]] = {
+    "captions/bold.json": {
+        "role": "caption_style",
+        "source": "Written for cutscene.",
+        "notes": "Upper case with an outline and a shadow, no plate.",
+    },
+    "captions/lower-third.json": {
+        "role": "caption_style",
+        "source": "Written for cutscene.",
+        "notes": "One left-aligned line on a solid plate, for names.",
+    },
     "captions/plate.json": {
         "role": "caption_style",
         "source": "Written for cutscene.",

@@ -29,12 +29,18 @@ How the built-in renderer draws a block:
   kept;
 - the font from the style: a font file of the pack, else Pillow's built-in
   face (``ImageFont.load_default``);
+- lines ``line_height`` times the text size apart (never closer than the
+  font's ascent plus descent), aligned left, center or right;
 - emphasis phrases in the emphasis color, other text in the ink color;
-- an outline in the ground color when ``outline_px`` is set;
+- an outline ``outline_px`` wide in ``outline_color`` when ``outline_px`` is
+  set;
 - a plate (a rounded box in the plate color at the plate's opacity) when the
-  style has one, and otherwise a soft shadow in the ground color at 60%
-  opacity, offset down by 4% of the text size and blurred by 10% of it, so
-  light text stays readable on a light picture;
+  style has one;
+- the style's ``shadow``: ``auto`` is a soft shadow in the ground color at
+  60% opacity, offset down by 4% of the text size and blurred by 10% of it,
+  drawn only when there is no plate, so light text stays readable on a light
+  picture; ``null`` is none; an object sets color, opacity, offset and blur
+  as fractions of the text size and is drawn with or without a plate;
 - when the widest line does not fit ``box_width``, the size shrinks until it
   does and :attr:`RenderedText.shrunk` says so;
 - a character the font has no glyph for is drawn as the font's empty box.
@@ -94,7 +100,7 @@ from cutscene.errors import (
 from cutscene.safefs import WriteLog
 from cutscene.schemas.base import Model
 from cutscene.schemas.issues import issues_from_error
-from cutscene.schemas.pack import PackBundle, PackCaptions, PackPlate
+from cutscene.schemas.pack import PackBundle, PackCaptions, PackPlate, PackShadow
 
 if TYPE_CHECKING:
     from PIL import Image, ImageFont
@@ -103,6 +109,7 @@ if TYPE_CHECKING:
     from cutscene.core.edl import CardSegment, Timeline
 
 __all__ = [
+    "AUTO_SHADOW",
     "BUILTIN_COLORS",
     "BUILTIN_STYLES",
     "CACHE_VERSION",
@@ -117,10 +124,11 @@ __all__ = [
     "render_text",
     "resolve_color",
     "resolve_style",
+    "style_shadow",
     "wrap_lines",
 ]
 
-CACHE_VERSION = "m6-text-2"
+CACHE_VERSION = "m6-text-3"
 """Part of every cache key in namespace ``text``. Changing how text is drawn changes this."""
 
 DEFAULT_CANVAS_WIDTH = 1080
@@ -137,10 +145,10 @@ BUILTIN_COLORS: dict[str, str] = {"ink": "#FFFFFF", "ground": "#000000", "accent
 
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _FONT_SUFFIXES = (".ttf", ".otf", ".ttc", ".otc")
-_SHADOW_OPACITY = 0.6
-_SHADOW_OFFSET = 0.04
-_SHADOW_BLUR = 0.10
+AUTO_SHADOW = PackShadow()
+"""The shadow a style's ``"auto"`` means when it has no plate: ground color, 0.6 opacity, 0.04 down, 0.10 blur."""
 _LINE_ADVANCE = 1.2
+_INK, _EMPHASIS = 0, 1
 _MIN_FONT_PX = 6.0
 _STAND_INS = {"‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-"}
 """Characters drawn as a hyphen when the font has no glyph for them."""
@@ -462,14 +470,36 @@ def _emphasis_marks(lines: Sequence[str], phrases: Sequence[str]) -> list[list[b
     return out
 
 
-def _runs(line: str, marks: Sequence[bool]) -> list[tuple[str, bool]]:
-    runs: list[tuple[str, bool]] = []
+def _classes(lines: Sequence[str], emphasis: Sequence[str]) -> list[list[int]]:
+    """For each line, each character's color class: ink or emphasis."""
+    return [
+        [_EMPHASIS if mark else _INK for mark in marks]
+        for marks in _emphasis_marks(lines, list(emphasis))
+    ]
+
+
+def _runs(line: str, marks: Sequence[int]) -> list[tuple[str, int]]:
+    runs: list[tuple[str, int]] = []
     for ch, mark in zip(line, marks, strict=True):
         if runs and runs[-1][1] == mark:
             runs[-1] = (runs[-1][0] + ch, mark)
         else:
             runs.append((ch, mark))
     return runs
+
+
+def style_shadow(style: PackCaptions) -> PackShadow | None:
+    """The shadow a style draws: ``auto`` is :data:`AUTO_SHADOW` without a plate and none with one."""
+    if style.shadow == "auto":
+        return AUTO_SHADOW if style.plate is None else None
+    return style.shadow
+
+
+def _shadow_offset(fraction: float, size: float) -> int:
+    """A shadow offset in whole pixels; a nonzero fraction moves at least one pixel."""
+    if fraction == 0:
+        return 0
+    return int(math.copysign(max(1, round(abs(fraction) * size)), fraction))
 
 
 # ---------------------------------------------------------------- fonts
@@ -645,7 +675,7 @@ def _measure(lines: Sequence[str], font: ImageFont.FreeTypeFont) -> float:
 
 def _draw_block(
     lines: Sequence[str],
-    marks: Sequence[Sequence[bool]],
+    marks: Sequence[Sequence[int]],
     style: PackCaptions,
     *,
     font: ImageFont.FreeTypeFont,
@@ -658,33 +688,41 @@ def _draw_block(
     from PIL import Image as PILImage
     from PIL import ImageDraw, ImageFilter
 
-    ink = _rgb(resolve_color(style.ink, pack))
-    accent = _rgb(resolve_color(style.emphasis.color, pack))
-    ground = _rgb(resolve_color("ground", pack))
+    colors = {
+        _INK: _rgb(resolve_color(style.ink, pack)),
+        _EMPHASIS: _rgb(resolve_color(style.emphasis.color, pack)),
+    }
+    outline = _rgb(resolve_color(style.outline_color, pack))
     stroke = round(style.outline_px * scale) if style.outline_px > 0 else 0
 
     ascent, descent = font.getmetrics()
-    advance = max(ascent + descent, round(size * _LINE_ADVANCE))
+    advance = max(ascent + descent, round(size * style.line_height))
     text_w = math.ceil(_measure(lines, font))
     text_h = advance * (len(lines) - 1) + ascent + descent
     bleed = stroke + max(1, math.ceil(size * 0.06))
 
+    look = style_shadow(style)
+    shadow: tuple[int, int, float, float, tuple[int, int, int]] | None = None
+    reach = 0
+    if look is not None:
+        dx = _shadow_offset(look.dx, size)
+        dy = _shadow_offset(look.dy, size)
+        blur = max(1.0, size * look.blur) if look.blur > 0 else 0.0
+        reach = math.ceil(blur * 2.5) + max(abs(dx), abs(dy))
+        shadow = (dx, dy, blur, look.opacity, _rgb(resolve_color(look.color, pack)))
     if style.plate is not None:
         pad_x = round(style.plate.pad_x * scale)
         pad_y = round(style.plate.pad_y * scale)
-        margin_x, margin_y = pad_x + bleed, pad_y + bleed
-        shadow = None
+        extra_x, extra_y = max(0, reach - pad_x), max(0, reach - pad_y)
+        margin_x, margin_y = pad_x + bleed + extra_x, pad_y + bleed + extra_y
     else:
-        offset = max(1, round(size * _SHADOW_OFFSET))
-        blur = max(1.0, size * _SHADOW_BLUR)
-        reach = math.ceil(blur * 2.5) + offset
+        extra_x = extra_y = 0
         margin_x = margin_y = bleed + reach
-        shadow = (offset, blur)
     width = text_w + 2 * margin_x
     height = text_h + 2 * margin_y
     canvas_size = (max(width, 1), max(height, 1))
 
-    fill_masks = {False: PILImage.new("L", canvas_size, 0), True: PILImage.new("L", canvas_size, 0)}
+    fill_masks = {name: PILImage.new("L", canvas_size, 0) for name in colors}
     stroke_mask = PILImage.new("L", canvas_size, 0) if stroke else None
     for index, (line, line_marks) in enumerate(zip(lines, marks, strict=True)):
         line_w = font.getlength(line)
@@ -695,9 +733,9 @@ def _draw_block(
         else:
             x = margin_x + (text_w - line_w) / 2.0
         baseline = margin_y + ascent + index * advance
-        for run, emphasized in _runs(line, line_marks):
+        for run, kind in _runs(line, line_marks):
             if run.strip():
-                ImageDraw.Draw(fill_masks[emphasized]).text(
+                ImageDraw.Draw(fill_masks[kind]).text(
                     (x, baseline), run, font=font, fill=255, anchor="ls"
                 )
                 if stroke_mask is not None:
@@ -718,29 +756,34 @@ def _draw_block(
         plate_color = _rgb(resolve_color(style.plate.color, pack))
         plate_mask = PILImage.new("L", canvas_size, 0)
         radius = round(style.plate.radius * scale)
-        box = (bleed, bleed, width - bleed - 1, height - bleed - 1)
+        box = (
+            extra_x + bleed,
+            extra_y + bleed,
+            width - extra_x - bleed - 1,
+            height - extra_y - bleed - 1,
+        )
         ImageDraw.Draw(plate_mask).rounded_rectangle(
             box, radius=radius, fill=round(255 * style.plate.opacity)
         )
         image = PILImage.alpha_composite(image, _mask_layer(canvas_size, plate_color, plate_mask))
-        inset_x = inset_y = bleed
+        inset_x, inset_y = extra_x + bleed, extra_y + bleed
     else:
         inset_x, inset_y = margin_x, margin_y
     text_mask = PILImage.new("L", canvas_size, 0)
-    for mask in (fill_masks[False], fill_masks[True], stroke_mask):
+    for mask in (*fill_masks.values(), stroke_mask):
         if mask is not None:
             text_mask = PILImage.fromarray(_max_arrays(text_mask, mask))
     if shadow is not None:
-        offset, blur = shadow
+        dx, dy, blur, opacity, shade = shadow
         moved = PILImage.new("L", canvas_size, 0)
-        moved.paste(text_mask, (0, offset))
-        soft = moved.filter(ImageFilter.GaussianBlur(blur))
-        soft = soft.point(lambda v: round(v * _SHADOW_OPACITY))
-        image = PILImage.alpha_composite(image, _mask_layer(canvas_size, ground, soft))
+        moved.paste(text_mask, (dx, dy))
+        soft = moved.filter(ImageFilter.GaussianBlur(blur)) if blur > 0 else moved
+        soft = soft.point(lambda v: round(v * opacity))
+        image = PILImage.alpha_composite(image, _mask_layer(canvas_size, shade, soft))
     if stroke_mask is not None:
-        image = PILImage.alpha_composite(image, _mask_layer(canvas_size, ground, stroke_mask))
-    image = PILImage.alpha_composite(image, _mask_layer(canvas_size, ink, fill_masks[False]))
-    image = PILImage.alpha_composite(image, _mask_layer(canvas_size, accent, fill_masks[True]))
+        image = PILImage.alpha_composite(image, _mask_layer(canvas_size, outline, stroke_mask))
+    for kind, color in colors.items():
+        image = PILImage.alpha_composite(image, _mask_layer(canvas_size, color, fill_masks[kind]))
     return image, inset_x, inset_y
 
 
@@ -768,8 +811,8 @@ def render_text(
     is the widest the block may be, in output pixels, plate included; a
     block that would be wider is drawn smaller. ``align`` sets how lines sit
     against each other. ``emphasis`` lists phrases of ``text`` to draw in the
-    emphasis color. When the style names a ``template``, the text is drawn by
-    :func:`render_html` instead and ``renderer`` is ``chrome``.
+    emphasis color. When the style names a ``template``, the text is drawn
+    by :func:`render_html` instead and ``renderer`` is ``chrome``.
     """
     if scale <= 0 or not math.isfinite(scale):
         raise InvalidInput(f"scale is {scale}; it must be above 0", fix="pass a scale such as 1.0")
@@ -831,7 +874,7 @@ def render_text(
 
     size = style.size_px * scale
     font = _load_font(font_data, size)
-    marks = _emphasis_marks(lines, list(emphasis))
+    marks = _classes(lines, emphasis)
     drawn_lines, missing = _drawable(lines, font)
     shrunk = False
     for _ in range(12):
@@ -897,14 +940,25 @@ def _render_template_text(
     template = pack.resolve(style.template)
     allowed = (template.parent, *((pack.root,) if pack.root is not None else ()))
     size = style.size_px * scale
-    marks = _emphasis_marks(lines, list(emphasis))
+    marks = _classes(lines, emphasis)
     markup_lines = []
     for line, line_marks in zip(lines, marks, strict=True):
         parts = []
-        for run, emphasized in _runs(line, line_marks):
+        for run, kind in _runs(line, line_marks):
             escaped = html.escape(run, quote=True)
-            parts.append(f'<span class="emphasis">{escaped}</span>' if emphasized else escaped)
+            if kind == _EMPHASIS:
+                parts.append(f'<span class="emphasis">{escaped}</span>')
+            else:
+                parts.append(escaped)
         markup_lines.append("".join(parts))
+    look = style_shadow(style)
+    shadow_css = "none"
+    if look is not None:
+        shade = _rgb(resolve_color(look.color, pack))
+        shadow_css = (
+            f"{_px(look.dx * size)}px {_px(look.dy * size)}px {_px(look.blur * size)}px "
+            f"rgba({shade[0]}, {shade[1]}, {shade[2]}, {_px(look.opacity)})"
+        )
     values = {
         "text": " ".join(lines),
         "size_px": _px(size),
@@ -913,9 +967,13 @@ def _render_template_text(
         "ground": resolve_color("ground", pack),
         "align": align,
         "max_width_px": str(int(box_width)),
+        "outline_color": resolve_color(style.outline_color, pack),
+        "outline_px": _px(style.outline_px * scale),
+        "shadow": shadow_css,
+        "line_height": _px(style.line_height),
     }
     raw = {"html": "<br>".join(markup_lines)}
-    height = max(64, math.ceil(size * _LINE_ADVANCE * (len(lines) + 2)) + 2 * math.ceil(size))
+    height = max(64, math.ceil(size * style.line_height * (len(lines) + 2)) + 2 * math.ceil(size))
     shot_png = _html_png(
         template,
         values,

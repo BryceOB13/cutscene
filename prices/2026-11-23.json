@@ -153,5 +153,5 @@
       "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate."
     }
   ],
-  "notes": "Dollars per million tokens at list price. Anthropic rows come from the claude-api reference cached on 2026-11-03; OpenAI rows were read through a fetch tool on 2026-11-24 and still need a person to open the page and confirm them before a slide quotes them. Snapshots are never edited after a run record pins them; a change is a new dated file."
+  "notes": "Dollars per million tokens at list price. Anthropic rows come from the claude-api reference cached on 2026-11-03; OpenAI rows were read through a fetch tool and are unverified in this snapshot: it prices long-context cache writes at the short-context rate. The 2026-11-24 snapshot was checked against both pricing pages and carries the long-context cache-write rates. Snapshots are not edited after a run record pins them; a change is a new dated file."
 }

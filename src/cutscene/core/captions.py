@@ -9,8 +9,12 @@ caption style (:func:`cutscene.core.text.resolve_style`) and placed with the
 rendition's graphics map (:func:`cutscene.core.edl.graphics_map`): the
 block's vertical center sits on the style's ``center_y`` and its horizontal
 center on the middle of the pack's safe area, both measured on the pack's
-canvas and scaled to the master with the canvas factor. The block may be as
-wide as the safe area where the rendition shows it. A block that would leave
+canvas and scaled to the master with the canvas factor. The style's
+``align`` moves the block: ``center`` as above, ``left`` puts the text's
+left edge on the left edge of the safe area the rendition shows, ``right``
+its right edge on the right edge, and the lines inside the block align the
+same way. The block may be as wide as the safe area where the rendition
+shows it. A block that would leave
 the rendition is moved the shortest distance that keeps it inside, with a
 warning; the validator's ``caption_safe_area`` rule normally catches that
 first. A draft render is half size, and every position and size here scales
@@ -186,6 +190,8 @@ def place_captions(
     if room_right <= room_left:
         room_left, room_right = window.x, window.x + window.w
     center_x, _ = geo.point((room_left + room_right) / 2.0, 0.0)
+    left_x, _ = geo.point(room_left, 0.0)
+    right_x, _ = geo.point(room_right, 0.0)
     _, center_y = geo.point(0.0, style.center_y * factor)
     box_width = max(1, round((room_right - room_left) * geo.out_scale))
     text_scale = factor * geo.out_scale
@@ -211,7 +217,7 @@ def place_captions(
                 config=config,
                 scale=text_scale,
                 box_width=box_width,
-                align="center",
+                align=style.align,
                 emphasis=cue.emphasis,
                 out=out,
             )
@@ -221,7 +227,12 @@ def place_captions(
                 )
             if drawn.missing_glyphs:
                 warnings.append(missing_glyphs_warning(f"caption {index}", drawn.missing_glyphs))
-            x = pixel(center_x - drawn.width / 2.0)
+            if style.align == "left":
+                x = pixel(left_x - drawn.inset_x)
+            elif style.align == "right":
+                x = pixel(right_x - (drawn.width - drawn.inset_x))
+            else:
+                x = pixel(center_x - drawn.width / 2.0)
             y = pixel(center_y - drawn.height / 2.0)
             cx = _clamp(x, drawn.width, geo.width)
             cy = _clamp(y, drawn.height, geo.height)

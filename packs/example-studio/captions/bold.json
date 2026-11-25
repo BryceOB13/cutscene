@@ -1,0 +1,17 @@
+{
+  "font": "caption",
+  "size_px": 64,
+  "center_y": 1280,
+  "max_chars_per_line": 18,
+  "max_lines": 2,
+  "case": "upper",
+  "ink": "ink",
+  "outline_px": 5,
+  "outline_color": "ground",
+  "shadow": { "color": "ground", "opacity": 0.5, "dx": 0.0, "dy": 0.06, "blur": 0.08 },
+  "align": "center",
+  "line_height": 1.15,
+  "plate": null,
+  "emphasis": { "color": "accent", "max_per_cue": 1 },
+  "template": null
+}

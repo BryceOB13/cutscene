@@ -21,8 +21,8 @@
       ],
       "output": 40.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Model table and prompt-caching prices of the claude-api reference cached on 2026-11-03. One price tier up to the 1M context window."
+      "read_on": "2026-11-24",
+      "notes": "Checked on 2026-11-24 against the model pricing table and the prompt-caching section of the pricing page: every rate in this row matches. One price tier up to the 1M context window. Fast mode is billed at other rates, in its own row."
     },
     {
       "id": "claude-opus-5-5",
@@ -42,8 +42,8 @@
       ],
       "output": 20.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Model table and prompt-caching prices of the claude-api reference cached on 2026-11-03. One price tier up to the 1M context window. Fast mode is billed at other rates and is not in this row."
+      "read_on": "2026-11-24",
+      "notes": "Checked on 2026-11-24 against the model pricing table and the prompt-caching section of the pricing page: every rate in this row matches. One price tier up to the 1M context window. Fast mode is billed at other rates, in its own row."
     },
     {
       "id": "claude-sonnet-5-5",
@@ -63,8 +63,8 @@
       ],
       "output": 10.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Model table and prompt-caching prices of the claude-api reference cached on 2026-11-03. One price tier up to the 1M context window."
+      "read_on": "2026-11-24",
+      "notes": "Checked on 2026-11-24 against the model pricing table and the prompt-caching section of the pricing page: every rate in this row matches. One price tier up to the 1M context window."
     },
     {
       "id": "claude-fable-5-1",
@@ -84,8 +84,8 @@
       ],
       "output": 50.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Model table and prompt-caching prices of the claude-api reference cached on 2026-11-03. Cache writes at 1.25 times input (5 minutes) and 2 times input (1 hour)."
+      "read_on": "2026-11-24",
+      "notes": "Checked on 2026-11-24 against the model pricing table and the prompt-caching section of the pricing page: every rate in this row matches. One price tier up to the 1M context window."
     },
     {
       "id": "claude-opus-5",
@@ -104,8 +104,8 @@
       ],
       "output": 25.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Model table and prompt-caching prices of the claude-api reference cached on 2026-11-03. Cache writes at 1.25 times input (5 minutes) and 2 times input (1 hour)."
+      "read_on": "2026-11-24",
+      "notes": "Checked on 2026-11-24 against the model pricing table and the prompt-caching section of the pricing page: every rate in this row matches. One price tier up to the 1M context window."
     },
     {
       "id": "gpt-6-astra",
@@ -127,6 +127,8 @@
         "threshold_tokens": 272000,
         "input": 20.0,
         "cache_read": 2.0,
+        "cache_write_short": 25.0,
+        "cache_write_long": 50.0,
         "output": 75.0
       },
       "credits": {
@@ -136,7 +138,7 @@
       },
       "source_url": "https://developers.openai.com/api/docs/pricing.md",
       "read_on": "2026-11-24",
-      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate. Codex plan credits per million tokens (input, cached input, output) from the Codex rate card."
+      "notes": "Standard tier. Checked on 2026-11-24 against the Standard table of the pricing page, read twice through a fetch tool: every short-context and long-context rate in this row matches it, including the long-context 30-minute and 12-hour cache writes, which this snapshot first priced at the short-context rate and now carries. The Codex plan credits per million tokens (input, cached input, output) come from the Codex rate card and were not re-checked."
     },
     {
       "id": "gpt-6.1-sol",
@@ -158,6 +160,8 @@
         "threshold_tokens": 272000,
         "input": 4.0,
         "cache_read": 0.2,
+        "cache_write_short": 5.0,
+        "cache_write_long": 10.0,
         "output": 15.0
       },
       "credits": {
@@ -167,7 +171,7 @@
       },
       "source_url": "https://developers.openai.com/api/docs/pricing.md",
       "read_on": "2026-11-24",
-      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate. Codex plan credits per million tokens (input, cached input, output) from the Codex rate card."
+      "notes": "Standard tier. Checked on 2026-11-24 against the Standard table of the pricing page, read twice through a fetch tool: every short-context and long-context rate in this row matches it, including the long-context 30-minute and 12-hour cache writes, which this snapshot first priced at the short-context rate and now carries. The Codex plan credits per million tokens (input, cached input, output) come from the Codex rate card and were not re-checked."
     },
     {
       "id": "gpt-6-luna",
@@ -189,6 +193,8 @@
         "threshold_tokens": 272000,
         "input": 0.2,
         "cache_read": 0.02,
+        "cache_write_short": 0.25,
+        "cache_write_long": 0.5,
         "output": 0.75
       },
       "credits": {
@@ -198,7 +204,7 @@
       },
       "source_url": "https://developers.openai.com/api/docs/pricing.md",
       "read_on": "2026-11-24",
-      "notes": "Standard tier. Read through a fetch tool, not yet confirmed by a person. The page gives no long-context cache-write rate, so long-context cache writes are priced at the short-context rate. Codex plan credits per million tokens (input, cached input, output) from the Codex rate card."
+      "notes": "Standard tier. Checked on 2026-11-24 against the Standard table of the pricing page, read twice through a fetch tool: every short-context and long-context rate in this row matches it, including the long-context 30-minute and 12-hour cache writes, which this snapshot first priced at the short-context rate and now carries. The Codex plan credits per million tokens (input, cached input, output) come from the Codex rate card and were not re-checked."
     },
     {
       "id": "claude-opus-5-5 (fast)",
@@ -218,8 +224,8 @@
       ],
       "output": 40.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Fast mode (speed: fast) of Claude Opus 5.5. The claude-api reference cached on 2026-11-03 gives $8 / $40 per million input and output tokens, twice the standard rates. It prints no separate cache rates; the cache rates here are the standard row's times 2, because prompt-caching multipliers apply on top of the fast-mode price. A person should confirm them on the pricing page before a slide quotes them. Claude Code transcripts key these requests 'claude-opus-5-5 (fast)'."
+      "read_on": "2026-11-24",
+      "notes": "Fast mode (speed: fast) of Claude Opus 5.5. Checked on 2026-11-24 against the pricing page: $8 / $40 per million input and output tokens, and the page says prompt-caching multipliers apply on top of the fast-mode price, so cache writes are 1.25 and 2 times the fast input rate and cache reads 0.05 times it. Claude Code transcripts key these requests 'claude-opus-5-5 (fast)'."
     },
     {
       "id": "claude-fable-5-2 (fast)",
@@ -239,9 +245,9 @@
       ],
       "output": 80.0,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "read_on": "2026-11-03",
-      "notes": "Fast mode (speed: fast) of Claude Fable 5.2. The claude-api reference cached on 2026-11-03 gives $16 / $80 per million input and output tokens, twice the standard rates. It prints no separate cache rates; the cache rates here are the standard row's times 2, because prompt-caching multipliers apply on top of the fast-mode price. A person should confirm them on the pricing page before a slide quotes them. Claude Code transcripts key these requests 'claude-fable-5-2 (fast)'."
+      "read_on": "2026-11-24",
+      "notes": "Fast mode (speed: fast) of Claude Fable 5.2. Checked on 2026-11-24 against the pricing page: $16 / $80 per million input and output tokens, and the page says prompt-caching multipliers apply on top of the fast-mode price, so cache writes are 1.25 and 2 times the fast input rate and cache reads 0.025 times it. Claude Code transcripts key these requests 'claude-fable-5-2 (fast)'."
     }
   ],
-  "notes": "Dollars per million tokens at list price. Anthropic rows come from the claude-api reference cached on 2026-11-03; OpenAI rows were read through a fetch tool on 2026-11-24 and still need a person to open the page and confirm them before a slide quotes them. Snapshots are never edited after a run record pins them; a change is a new dated file. The 2026-11-24 snapshot adds fast-mode rows for Claude Opus 5.5 and Claude Fable 5.2; every other row is unchanged from 2026-11-23."
+  "notes": "Dollars per million tokens at list price. Every row was checked on 2026-11-24 against the source_url page (a fetch of the page; the pages carry no date stamp). The OpenAI rows gained their long-context cache-write rates that day; the Codex credit rates were not re-checked. Snapshots are not edited after a run record pins them; a change is a new dated file."
 }

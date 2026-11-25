@@ -1,9 +1,17 @@
 {
-  "plate": {
-    "color": "ground",
-    "opacity": 0.6,
-    "pad_x": 24,
-    "pad_y": 14,
-    "radius": 12
-  }
+  "font": "caption",
+  "size_px": 46,
+  "center_y": 1350,
+  "max_chars_per_line": 30,
+  "max_lines": 2,
+  "case": "sentence",
+  "ink": "ink",
+  "outline_px": 0,
+  "outline_color": "ground",
+  "shadow": null,
+  "align": "center",
+  "line_height": 1.2,
+  "plate": { "color": "ground", "opacity": 0.6, "pad_x": 24, "pad_y": 14, "radius": 12 },
+  "emphasis": { "color": "accent", "max_per_cue": 1 },
+  "template": null
 }

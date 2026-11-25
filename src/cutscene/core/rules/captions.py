@@ -7,9 +7,10 @@ Rules: ``caption_order``, ``caption_lines``, ``caption_chars``,
 captions, so a cue that passes here wraps the same way in the render.
 
 The caption block is centered horizontally on the middle of the safe area each
-rendition shows (as ``cutscene.core.captions`` places it) and vertically on
-the style's ``center_y``. Its height is the line count times the text size
-times ``LINE_HEIGHT``, its width the longest line times the text size times
+rendition shows (as ``cutscene.core.captions`` places it for ``align:
+center``; a left or right block fits exactly when a centered one does) and
+vertically on the style's ``center_y``. Its height is the line count times
+the text size times the style's ``line_height``, its width the longest line times the text size times
 ``CHAR_WIDTH``, plus the plate's padding on each side. Style values are in
 the pack canvas's pixels and are scaled to the master. The block must sit
 inside the pack's safe area (the whole canvas without a pack) and inside the
@@ -22,7 +23,7 @@ import difflib
 import math
 
 from cutscene.core.edl import Rect, graphics_map
-from cutscene.core.rules.base import CHAR_WIDTH, LINE_HEIGHT, RuleContext, fmt_s, short
+from cutscene.core.rules.base import CHAR_WIDTH, RuleContext, fmt_s, short
 from cutscene.errors import CutsceneError
 from cutscene.schemas.base import pointer
 from cutscene.schemas.pack import PackCaptions
@@ -167,7 +168,7 @@ def _block(
     scale = ctx.canvas_scale
     size = style.size_px * scale
     w = longest * size * CHAR_WIDTH
-    h = lines * size * LINE_HEIGHT
+    h = lines * size * style.line_height
     if style.plate is not None:
         w += 2 * style.plate.pad_x * scale
         h += 2 * style.plate.pad_y * scale
@@ -220,7 +221,7 @@ def _safe_area(ctx: RuleContext, style: PackCaptions, cue_lines: dict[int, list[
             if not (vertical or horizontal):
                 continue
             if vertical:
-                line_h = style.size_px * scale * LINE_HEIGHT
+                line_h = style.size_px * scale * style.line_height
                 pads = block.h - len(lines) * line_h
                 cy = block.cy
                 half = min(cy - area.y, area.y + area.h - cy)

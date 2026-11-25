@@ -2,8 +2,24 @@
   "schema": "assets/1",
   "assets": [
     {
+      "path": "captions/bold.json",
+      "sha256": "ca7be0dc5840637c41dad13ea534d863a5e4ba1373785b7931814daf0e85b612",
+      "role": "caption_style",
+      "license": "MIT, part of cutscene",
+      "source": "Written for cutscene.",
+      "notes": "Upper case with an outline and a shadow, no plate."
+    },
+    {
+      "path": "captions/lower-third.json",
+      "sha256": "82332746de82bd62cade141293fe6a3111e171f9974b3a1c26565542f91929a4",
+      "role": "caption_style",
+      "license": "MIT, part of cutscene",
+      "source": "Written for cutscene.",
+      "notes": "One left-aligned line on a solid plate, for names."
+    },
+    {
       "path": "captions/plate.json",
-      "sha256": "93832022489c5ce62c175923cd0311cfc208d51c889db5a7831437f4acf217f0",
+      "sha256": "d766fbcb5f7e386e2d7dc9f0dea41e746a9df61209ca514c393c09b4c999b388",
       "role": "caption_style",
       "license": "MIT, part of cutscene",
       "source": "Written for cutscene.",
