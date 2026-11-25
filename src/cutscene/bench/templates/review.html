@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blind review</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f6f4; --panel:#ffffff; --line:#d9d9d4; --text:#1b1b1a; --dim:#6b6b66; --accent:#1f5fbf; --on:#1b1b1a; --on-text:#ffffff; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111111; --panel:#1a1a1a; --line:#2e2e2e; --text:#ececec; --dim:#9a9a9a; --accent:#7aa7ff; --on:#ececec; --on-text:#111111; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+header h1 { font-size:15px; margin:0 6px 0 0; font-weight:600; }
+header .grow { flex:1; }
+input[type=text], textarea, select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+button { background:var(--on); color:var(--on-text); border:0; border-radius:6px; padding:7px 12px; font:inherit; font-weight:600; cursor:pointer; }
+button.quiet { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:400; }
+main { padding:8px 16px 80px; max-width:1400px; margin:0 auto; }
+h2 { font-size:18px; margin:28px 0 4px; }
+details.brief { margin:4px 0 12px; color:var(--dim); }
+details.brief pre { white-space:pre-wrap; font:13px/1.45 ui-monospace, Menlo, monospace; color:var(--text); }
+.card { display:grid; grid-template-columns:minmax(0, 1fr) 400px; gap:18px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; margin:14px 0; }
+.card.done { border-color:var(--accent); }
+.code { font:600 13px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.08em; color:var(--dim); }
+.media { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start; }
+.media figure { margin:0; }
+.media figcaption { color:var(--dim); font-size:12px; margin-top:4px; }
+video { max-height:72vh; max-width:100%; background:#000; border-radius:6px; display:block; }
+.strip { display:flex; gap:8px; overflow-x:auto; padding-bottom:8px; }
+.strip img { height:420px; border-radius:4px; flex:none; }
+.copy { white-space:pre-wrap; margin:10px 0 0; padding:10px; border:1px dashed var(--line); border-radius:6px; }
+.q { padding:8px 0; border-bottom:1px solid var(--line); }
+.q p { margin:0 0 6px; }
+.choices { display:flex; gap:6px; flex-wrap:wrap; }
+.choices label { cursor:pointer; }
+.choices input { position:absolute; opacity:0; }
+.choices b { display:inline-block; min-width:34px; text-align:center; padding:5px 9px; border:1px solid var(--line); border-radius:6px; font-weight:500; }
+.choices input:checked + b { background:var(--on); color:var(--on-text); border-color:var(--on); }
+.choices input:focus-visible + b { outline:2px solid var(--accent); }
+.hidden { display:none; }
+textarea { width:100%; min-height:60px; resize:vertical; }
+@media (max-width: 900px) { .card { grid-template-columns:1fr; } .strip img { height:280px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Blind review</h1>
+  <label>Judge <input type="text" id="judge" size="10" value="judge_a"></label>
+  <span id="progress" class="code"></span>
+  <span class="grow"></span>
+  <span id="saved" class="code"></span>
+  <button class="quiet" id="load">Load scores</button>
+  <input type="file" id="loadfile" accept="application/json" hidden>
+  <button id="export">Export scores</button>
+</header>
+<main id="main"></main>
+<script>
+const DATA = __DATA__;
+const KEY = "cutscene-review-" + DATA.page;
+let scores = {};
+try { scores = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { scores = {}; }
+const served = location.protocol.startsWith("http");
+function el(tag, attrs, kids) {
+  const n = document.createElement(tag);
+  for (const k in (attrs || {})) { if (k === "text") n.textContent = attrs[k]; else n.setAttribute(k, attrs[k]); }
+  (kids || []).forEach(c => n.appendChild(c));
+  return n;
+}
+function entry(code) { return scores[code] || (scores[code] = { scores: {}, tags: [], note: "" }); }
+function payload() {
+  return { schema: "review-scores/1", page: DATA.page, judge: document.getElementById("judge").value.trim() || "judge", items: scores };
+}
+let timer = null;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(scores)); } catch (e) {}
+  refresh();
+  if (!served) return;
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    fetch("/scores", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload()) })
+      .then(r => { document.getElementById("saved").textContent = r.ok ? "saved" : "not saved"; })
+      .catch(() => { document.getElementById("saved").textContent = "not saved"; });
+  }, 400);
+}
+function complete(code) { const s = scores[code]; return !!s && typeof s.would_post === "boolean" && !!s.cli_guess; }
+function refresh() {
+  let done = 0;
+  DATA.items.forEach(it => {
+    const ok = complete(it.code);
+    if (ok) done += 1;
+    const card = document.getElementById("card-" + it.code);
+    if (card) card.classList.toggle("done", ok);
+  });
+  document.getElementById("progress").textContent = done + " of " + DATA.items.length + " scored";
+}
+function choice(name, options, current, onPick) {
+  const box = el("div", { class: "choices", role: "radiogroup" });
+  options.forEach(([value, label]) => {
+    const input = el("input", { type: "radio", name: name, value: String(value) });
+    if (current === value) input.checked = true;
+    input.addEventListener("change", () => onPick(value));
+    box.appendChild(el("label", {}, [input, el("b", { text: label })]));
+  });
+  return box;
+}
+function question(text, control) { return el("div", { class: "q" }, [el("p", { text: text }), control]); }
+function card(it, task) {
+  const s = entry(it.code);
+  const left = el("div");
+  left.appendChild(el("div", { class: "code", text: it.code }));
+  const media = el("div", { class: "media" });
+  const images = it.media.filter(m => m.kind === "image");
+  it.media.filter(m => m.kind === "video").forEach(m => media.appendChild(el("figure", {}, [
+    el("video", { src: m.src, controls: "", playsinline: "", preload: "metadata" }),
+    el("figcaption", { text: m.label })])));
+  left.appendChild(media);
+  if (images.length) left.appendChild(el("div", { class: "strip" }, images.map(m => el("img", { src: m.src, alt: m.label, loading: "lazy" }))));
+  const copy = el("div", { class: "hidden" });
+  copy.appendChild(el("p", { class: "copy", text: it.copy || "(this output has no post copy)" }));
+  left.appendChild(copy);
+  const right = el("div");
+  const afterVideo = el("div", { class: "hidden" });
+  const rejected = el("div", { class: "hidden" });
+  function show() {
+    const answered = typeof s.would_post === "boolean";
+    copy.classList.toggle("hidden", !answered);
+    afterVideo.classList.toggle("hidden", !answered);
+    rejected.classList.toggle("hidden", s.would_post !== false);
+  }
+  right.appendChild(question("Would you post this as it is? Judge the video alone; the post copy appears after you answer.",
+    choice(it.code + "-post", [[true, "yes"], [false, "no"]], s.would_post, v => { s.would_post = v; show(); save(); })));
+  if (it.copy) {
+    afterVideo.appendChild(question("Is the post copy usable?",
+      choice(it.code + "-copy", [[true, "yes"], [false, "no"]], s.copy_ok, v => { s.copy_ok = v; save(); })));
+  }
+  rejected.appendChild(question("Is the reason you would not post it stated in the brief?",
+    choice(it.code + "-brief", [[true, "yes"], [false, "no"]], s.reason_in_brief, v => { s.reason_in_brief = v; save(); })));
+  if (task.tags.length) {
+    const tags = el("div", { class: "choices" });
+    task.tags.forEach(t => {
+      const box = el("input", { type: "checkbox" });
+      box.checked = s.tags.indexOf(t) >= 0;
+      box.addEventListener("change", () => {
+        s.tags = s.tags.filter(x => x !== t);
+        if (box.checked) s.tags.push(t);
+        save();
+      });
+      tags.appendChild(el("label", {}, [box, el("b", { text: t })]));
+    });
+    rejected.appendChild(question("What went wrong?", tags));
+  }
+  afterVideo.appendChild(rejected);
+  task.rubric.forEach(([id, label]) => {
+    afterVideo.appendChild(question(label + " (1 to 5)",
+      choice(it.code + "-" + id, [1, 2, 3, 4, 5].map(v => [v, String(v)]), s.scores[id], v => { s.scores[id] = v; save(); })));
+  });
+  const guess = el("select", {});
+  [["", "choose"]].concat(DATA.clis.map(c => [c, c])).concat([["cannot tell", "cannot tell"]]).forEach(([v, l]) => {
+    const o = el("option", { value: v, text: l });
+    if ((s.cli_guess || "") === v) o.selected = true;
+    guess.appendChild(o);
+  });
+  guess.addEventListener("change", () => { s.cli_guess = guess.value || null; save(); });
+  afterVideo.appendChild(question("Which CLI made this?", guess));
+  const note = el("textarea", { placeholder: "Notes, in your words" });
+  note.value = s.note || "";
+  note.addEventListener("input", () => { s.note = note.value; save(); });
+  afterVideo.appendChild(question("Notes", note));
+  right.appendChild(afterVideo);
+  show();
+  return el("section", { class: "card", id: "card-" + it.code }, [left, right]);
+}
+function render() {
+  const main = document.getElementById("main");
+  main.textContent = "";
+  DATA.tasks.forEach(task => {
+    main.appendChild(el("h2", { text: task.title }));
+    if (task.brief) main.appendChild(el("details", { class: "brief" }, [el("summary", { text: "The brief" }), el("pre", { text: task.brief })]));
+    DATA.items.filter(it => it.task === task.id).forEach(it => main.appendChild(card(it, task)));
+  });
+  refresh();
+}
+document.getElementById("export").addEventListener("click", () => {
+  const data = payload();
+  const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "scores_" + data.judge + ".json" });
+  document.body.appendChild(a); a.click(); a.remove();
+});
+document.getElementById("load").addEventListener("click", () => document.getElementById("loadfile").click());
+document.getElementById("loadfile").addEventListener("change", ev => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  file.text().then(text => { const d = JSON.parse(text); if (d.page === DATA.page) { scores = d.items || {}; if (d.judge) document.getElementById("judge").value = d.judge; render(); save(); } });
+});
+document.getElementById("judge").addEventListener("change", save);
+render();
+</script>
+</body>
+</html>
