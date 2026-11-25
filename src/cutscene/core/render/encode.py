@@ -34,7 +34,7 @@ from cutscene.core.render.video import (
     source_bit_depth,
     transpose_filters,
 )
-from cutscene.errors import CutsceneError
+from cutscene.errors import CutsceneError, PathRefused
 from cutscene.schemas.render import EncodeSettings
 
 if TYPE_CHECKING:
@@ -272,6 +272,13 @@ def _build_proxy(
             break
         except ff.FFmpegError as exc:
             last = exc
+        except PathRefused as exc:
+            # Two renders that make the same proxy at once each move their file
+            # onto ``out``; the one that finds the other's there is refused. The
+            # other's proxy is the same picture, so a regular file there is used.
+            if exc.code != "link_in_the_way" or not _is_file(out, config):
+                raise
+            break
     else:
         assert last is not None
         if route == "scale_vt":
@@ -286,6 +293,15 @@ def _build_proxy(
         raise last
     config.write_text(meta, json.dumps(keyed, sort_keys=True))
     return out
+
+
+def _is_file(path: Path, config: Config) -> bool:
+    """Whether ``path`` is a regular file the configuration lets a tool read."""
+    try:
+        config.resolve_read(path, kind="file")
+    except CutsceneError:
+        return False
+    return True
 
 
 def _proxy_args(

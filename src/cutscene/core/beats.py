@@ -600,24 +600,32 @@ def write_click(track: Path, grid: BeatGrid, out: Path, *, config: Config | None
             w.writeframes((pcm * 32767).astype("<i2").tobytes())
         _files.write_bytes(out, buffer.getvalue(), config=config)
         return out
-    with _files.staged_arg(out, config=config) as tmp:
-        args: list[ff.Arg] = [
-            "-y",
-            "-f",
-            "f32le",
-            "-ar",
-            str(CLICK_RATE),
-            "-ac",
-            "1",
-            "-i",
-            "pipe:0",
-        ]
-        if out.suffix.lower() in (".m4a", ".mp4", ".aac"):
-            args += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k"]
-        args += ["-map_metadata", "-1", tmp]
-        ff.run_ffmpeg(args, stdin=pcm.astype("<f4").tobytes(), timeout_s=600.0)
-        if os.fstat(tmp.fd).st_size == 0:
-            raise ToolError(f"the click track {out.name} came out empty", code="click_failed")
+    try:
+        with _files.staged_arg(out, config=config) as tmp:
+            args: list[ff.Arg] = [
+                "-y",
+                "-f",
+                "f32le",
+                "-ar",
+                str(CLICK_RATE),
+                "-ac",
+                "1",
+                "-i",
+                "pipe:0",
+            ]
+            if out.suffix.lower() in (".m4a", ".mp4", ".aac"):
+                args += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k"]
+            args += ["-map_metadata", "-1", tmp]
+            ff.run_ffmpeg(args, stdin=pcm.astype("<f4").tobytes(), timeout_s=600.0)
+            if os.fstat(tmp.fd).st_size == 0:
+                raise ToolError(f"the click track {out.name} came out empty", code="click_failed")
+    except PathRefused as exc:
+        # Two calls that make the same click track at once (two renders of
+        # one edit) each move their file onto ``out``; the one that finds the
+        # other's file there is refused. The other call's bytes are the same
+        # track, so a regular file at ``out`` is the answer.
+        if exc.code != "link_in_the_way" or _files.readable(out, config) is None:
+            raise
     return out
 
 
