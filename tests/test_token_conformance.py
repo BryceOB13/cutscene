@@ -1,4 +1,4 @@
-"""Every registered tool against the result budgets of ``cutscene.profiles`` (CONTRACTS.md section 8, T1).
+"""Every registered tool against the result budgets of ``cutscene.profiles`` (docs/internals/contracts.md section 8, T1).
 
 The test builds its list of tools from ``list_tools()`` and calls each one
 through the registry on a private copy of the session's generated set, with
@@ -16,7 +16,7 @@ count of what an MCP client receives:
   image budget, by ceil(width / 28) x ceil(height / 28).
 
 A loaded tool with no payload in :data:`DEFAULT_CALLS` or no row in
-``RESULT_BUDGETS`` fails the test. Assertions that need a change CONTRACTS.md
+``RESULT_BUDGETS`` fails the test. Assertions that need a change docs/internals/contracts.md
 section 8.0 lists carry a strict ``xfail`` naming the item, so they fail the
 day it lands and the mark has to come off. Without tiktoken the file skips;
 with ``CI`` set it fails instead.
@@ -150,7 +150,7 @@ def refused_calls(outside: Path) -> dict[str, dict[str, Any]]:
 def under(profile: Profile) -> Iterator[None]:
     """Run code under ``profile``.
 
-    Once the configuration carries the profile (CONTRACTS.md 8.0 item 1) it
+    Once the configuration carries the profile (docs/internals/contracts.md 8.0 item 1) it
     wins over the environment and nothing is set; until then
     ``CUTSCENE_PROFILE`` names it for the length of the block.
     """
@@ -190,7 +190,7 @@ class Project:
     calls: dict[tuple[str, str], Called] = field(default_factory=dict)
 
     def config(self, profile: Profile) -> Config:
-        """The project's configuration under ``profile`` (CONTRACTS.md 8.0 item 1 adds the field)."""
+        """The project's configuration under ``profile`` (docs/internals/contracts.md 8.0 item 1 adds the field)."""
         if "profile" in Config.model_fields:
             return self.base.model_copy(update={"profile": profile})
         return self.base

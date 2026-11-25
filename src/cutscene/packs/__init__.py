@@ -1,4 +1,4 @@
-"""Context packs: load, brief, import and derive. Module M10 (CONTRACTS.md section 6).
+"""Context packs: load, brief, import and derive. Module M10 (docs/internals/contracts.md section 6).
 
 A context pack is a folder that holds what past work says about how a person
 or a studio edits (layout in :mod:`cutscene.schemas.pack`):

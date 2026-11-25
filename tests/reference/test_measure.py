@@ -200,7 +200,7 @@ def test_unmeasured_targets_are_absent_never_zero_or_nan(
 def test_the_400_token_budget_holds_with_every_new_field(
     r1_media: Path, r1_config: Config, no_text_recognition: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The result as it will be once CONTRACTS.md 8.0 item 8 adds ref, unmeasured and pack."""
+    """The result as it will be once docs/internals/contracts.md 8.0 item 8 adds ref, unmeasured and pack."""
     from pydantic import Field
 
     import cutscene.reference as ref_pkg

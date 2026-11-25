@@ -104,7 +104,7 @@ FULL_BRIEF_BUDGET = 1_000_000
 """Budget used to render the uncut brief that the context/1 file keeps."""
 
 RESULT_ALLOWANCE = 200
-"""Tokens the load_context envelope may take beyond budget_tokens (CONTRACTS.md section 2)."""
+"""Tokens the load_context envelope may take beyond budget_tokens (docs/internals/contracts.md section 2)."""
 
 ESTIMATE_MARGIN = 1.09
 """The most ``estimate_tokens`` reads below the ``o200k_base`` count on mostly ASCII text (``cutscene.tokens``)."""
@@ -122,7 +122,7 @@ MAX_WARNING_LINES = MAX_WARNINGS
 """Warning lines ``load_context`` sends, the last one a count of the rest (the registry's cap)."""
 
 MAX_WARNING_CHARS = 300
-"""Longest warning line, as the registry clips it (CONTRACTS.md section 2, rule 8)."""
+"""Longest warning line, as the registry clips it (docs/internals/contracts.md section 2, rule 8)."""
 
 ISSUES_LISTED = LINE_LIMIT
 """Most issues a ``pack_invalid`` or ``pack_assets`` error lists; the rest are counted and go to a detail file."""
@@ -919,7 +919,7 @@ def evidence_sheets(bundle: PackBundle, config: Config) -> list[Path]:
 
     A reference joins a pack as a ``reference:<id>`` source of its
     ``style.json``. Its sheet is listed only when the reference was measured
-    with ``--own`` or ``--show-agent`` (CONTRACTS.md 8.0 item 9) and the sheet
+    with ``--own`` or ``--show-agent`` (docs/internals/contracts.md 8.0 item 9) and the sheet
     is still in the cache; otherwise it never reaches a result.
     """
     refs = [

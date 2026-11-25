@@ -1,6 +1,6 @@
 """Contact sheets: one PNG of labeled frames from one or more videos or photos.
 
-Module M1 (CONTRACTS.md section 6). A sheet lets an agent see many frames for
+Module M1 (docs/internals/contracts.md section 6). A sheet lets an agent see many frames for
 the price of one image instead of decoding video. Each tile shows a frame in
 display orientation with its source time drawn in the top-left corner, and,
 when the sheet covers several files, the file's index (``f0``, ``f1``, ...)

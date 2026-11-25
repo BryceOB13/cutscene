@@ -8,7 +8,7 @@ with ``measure_loudness``; ``music_under_voice_db`` on the stems,
 ``tempo_bpm`` with the music's beat grid, ``opening_luma`` on the first half
 second of the picture and ``duration_s`` from the container.
 
-A target measured from a reference video (one with a ``method``, CONTRACTS.md
+A target measured from a reference video (one with a ``method``, docs/internals/contracts.md
 8.0 item 9) is measured on the delivered file with R1's ``measure_style`` and
 judged with R1's ``compare``, the same functions ``style_match`` uses, so the
 check and a later ``style_match`` agree and share one cached measurement.

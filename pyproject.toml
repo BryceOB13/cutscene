@@ -87,7 +87,7 @@ include = [
     "/LICENSE",
     "/AGENTS.md",
     "/CLAUDE.md",
-    "/CONTRACTS.md",
+    "/docs/internals/contracts.md",
     "/Makefile",
     "/pyproject.toml",
 ]
@@ -106,7 +106,7 @@ extend-exclude = [
 ]
 
 [tool.ruff.format]
-# CONTRACTS.md and AGENTS.md hold signatures with "..." bodies, written for
+# docs/internals/contracts.md and AGENTS.md hold signatures with "..." bodies, written for
 # people to read; the formatter leaves Markdown alone.
 exclude = ["*.md"]
 

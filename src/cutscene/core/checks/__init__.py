@@ -1,4 +1,4 @@
-"""Checks that run on rendered files, and the ``run_checks`` tool. Owned by module M8 (see CONTRACTS.md).
+"""Checks that run on rendered files, and the ``run_checks`` tool. Owned by module M8 (see docs/internals/contracts.md).
 
 ``run_checks`` takes a render's output folder (it holds ``receipt.json``:
 cutscene rendered it) or one or more video files (an agent rendered them),

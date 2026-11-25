@@ -1,4 +1,4 @@
-"""The profile table, the agent guides and the byte stability of tools/list across profiles (CONTRACTS.md section 8, T1)."""
+"""The profile table, the agent guides and the byte stability of tools/list across profiles (docs/internals/contracts.md section 8, T1)."""
 
 from __future__ import annotations
 

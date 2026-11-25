@@ -16,7 +16,7 @@ Each test reproduces a finding of the cross-vendor review of wave 1 (commit
 - Reads in ``cutscene scan`` and ``cutscene schema --check DIR`` followed links
   out of the folder they were given.
 
-The budgets come from CONTRACTS.md section 2: an envelope that is not ``ok``
+The budgets come from docs/internals/contracts.md section 2: an envelope that is not ``ok``
 is at most 500 tokens, plus 90 for each issue it lists, and no envelope passes
 14,000 tokens or 48,000 characters.
 """

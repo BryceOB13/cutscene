@@ -1,6 +1,6 @@
 """Read what an agent run consumed from its CLI transcript.
 
-Module M9 (CONTRACTS.md section 6). Two CLIs, one :class:`Usage` shape.
+Module M9 (docs/internals/contracts.md section 6). Two CLIs, one :class:`Usage` shape.
 
 Claude Code. :func:`parse_claude_code` reads the ``--output-format
 stream-json`` transcript and also the session log Claude Code keeps for every

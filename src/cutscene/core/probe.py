@@ -1,6 +1,6 @@
 """Probe media files: duration, frame rate, display size, rotation, HDR tags, audio and fingerprints.
 
-Module M1 (CONTRACTS.md section 6). Every other module gets facts about a
+Module M1 (docs/internals/contracts.md section 6). Every other module gets facts about a
 source file from here: :func:`probe_file` for one real path,
 :func:`probe_paths` for files, folders and globs a caller supplied, and
 :func:`media_for_edl` for every source of an edit list.
@@ -1349,7 +1349,7 @@ def media_for_edl(
 def frame_at(path: Path, time_s: float, *, width: int | None = None) -> Image.Image:
     """One decoded frame in display orientation: :func:`cutscene.core.sheets.frame_at`, reachable from here too.
 
-    The function lives in ``core/sheets.py`` (CONTRACTS.md section 6, M1).
+    The function lives in ``core/sheets.py`` (docs/internals/contracts.md section 6, M1).
     Callers that look it up on ``cutscene.core.probe`` get the same function;
     the import is inside the call because ``sheets`` imports this module.
     """

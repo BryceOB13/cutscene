@@ -26,7 +26,7 @@ and its values through :func:`settings`.
 
 The module also holds the agent guide (:func:`guide`, at most 500 tokens per
 profile), the MCP server's instructions (:func:`server_instructions`, at most
-150 tokens) and the machine-readable result budgets of CONTRACTS.md section 2
+150 tokens) and the machine-readable result budgets of docs/internals/contracts.md section 2
 (:data:`RESULT_BUDGETS`, :func:`budget_for`), which
 ``tests/test_token_conformance.py`` measures every registered tool against.
 
@@ -99,7 +99,7 @@ _SPELLINGS: tuple[str, ...] = ("lean", "quality", "max", "token_min", "quality_m
 def _name_table() -> Mapping[str, Profile]:
     """Every accepted spelling mapped to its canonical name.
 
-    The foundation's ``cutscene.schemas.cost.PROFILE_NAMES`` (CONTRACTS.md
+    The foundation's ``cutscene.schemas.cost.PROFILE_NAMES`` (docs/internals/contracts.md
     section 8.0 item 1) is the shared statement of this mapping and is used
     when it exists; the same six entries stand in until it does.
     """
@@ -168,7 +168,7 @@ def current(config: Config | None = None, *, env: Mapping[str, str] | None = Non
 
 
 class ProfileSettings(Model):
-    """One profile's values: the only values in cutscene that differ by profile (CONTRACTS.md section 8, T1)."""
+    """One profile's values: the only values in cutscene that differ by profile (docs/internals/contracts.md section 8, T1)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -337,7 +337,7 @@ _COUNT_WORDS = {1: "once", 2: "twice"}
 
 
 def _render_takes_task() -> bool:
-    """True when one ``render`` call can validate, render and check (CONTRACTS.md section 8.0 item 5)."""
+    """True when one ``render`` call can validate, render and check (docs/internals/contracts.md section 8.0 item 5)."""
     from cutscene.schemas.tools import RenderInput
 
     return "task" in RenderInput.model_fields
@@ -531,7 +531,7 @@ ESTIMATE_ERROR = 0.15
 
 
 class ResultBudget(Model):
-    """The budget of one tool's or one command's compact result (CONTRACTS.md section 2).
+    """The budget of one tool's or one command's compact result (docs/internals/contracts.md section 2).
 
     On the generated test set the budget is ``base`` plus ``per_issue`` per
     issue or problem, ``per_check_listed`` per passing check listed and, when
@@ -590,7 +590,7 @@ RESULT_BUDGETS: Mapping[str, ResultBudget] = MappingProxyType(
         )
     )
 )
-"""Result budgets by tool or command name: CONTRACTS.md section 2 and the bounds of TOKEN_EFFICIENCY.md section 2.5."""
+"""Result budgets by tool or command name: docs/internals/contracts.md section 2 and the bounds of TOKEN_EFFICIENCY.md section 2.5."""
 
 
 def budget_for(

@@ -55,7 +55,7 @@ PROFILE_LINES: dict[str, str] = {
     "token_min": "Use the fewest calls and looks that still pass the checks",
     "token_max": "Use the whole budget: more looks, more passes, more review",
 }
-"""The one line each profile adds to the brief (CONTRACTS.md, M10)."""
+"""The one line each profile adds to the brief (docs/internals/contracts.md, M10)."""
 
 MAX_CORRECTIONS = 8
 """Most corrections from past notes a brief carries."""
@@ -420,7 +420,7 @@ REFERENCE_SECTION_BUDGET = 600
 
 
 def _reference_style_lines(pack: PackBundle, targets: Sequence[StyleTarget]) -> list[str]:
-    """The style section of targets measured from reference videos, rendered by R1 (CONTRACTS.md 8.0 item 9)."""
+    """The style section of targets measured from reference videos, rendered by R1 (docs/internals/contracts.md 8.0 item 9)."""
     if not targets:
         return []
     try:

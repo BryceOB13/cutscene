@@ -141,10 +141,10 @@ MAX_STDERR_LINES = 8
 
 STDERR_LINE_HEAD = 40
 STDERR_LINE_TAIL = 80
-"""Each kept stderr line is cut to its first 40 and last 80 characters (CONTRACTS.md 8.0 item 2)."""
+"""Each kept stderr line is cut to its first 40 and last 80 characters (docs/internals/contracts.md 8.0 item 2)."""
 
 ERROR_BUDGET = 500
-"""Most tokens an envelope that is not ok carries, not counting its issues (CONTRACTS.md section 2)."""
+"""Most tokens an envelope that is not ok carries, not counting its issues (docs/internals/contracts.md section 2)."""
 
 ISSUE_TOKENS = 90
 """Tokens each issue kept in an error envelope may take (the ``validate_edl`` rate)."""
@@ -760,7 +760,7 @@ RESULT_NAMESPACE = "results"
 """Cache namespace of the files that hold an ``ok`` result cut to fit the ceiling."""
 
 _CEILING_MARGIN = 1.15
-"""The token estimate is held this far under the ceiling (``ESTIMATE_ERROR`` of CONTRACTS.md 8)."""
+"""The token estimate is held this far under the ceiling (``ESTIMATE_ERROR`` of docs/internals/contracts.md 8)."""
 
 
 def _fits_ceiling(result: Mapping[str, Any]) -> bool:

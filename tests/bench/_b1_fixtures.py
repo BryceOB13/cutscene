@@ -59,7 +59,7 @@ def make_env(root: Path) -> BenchEnv:
 
 
 def _fake_profiles() -> types.ModuleType:
-    """The contract's names (CONTRACTS.md T1) with the table's values for the fields B1 reads."""
+    """The contract's names (docs/internals/contracts.md T1) with the table's values for the fields B1 reads."""
     mod = types.ModuleType("cutscene.profiles")
     names = {"lean": "token_min", "quality": "quality_max", "max": "token_max"}
     short = {v: k for k, v in names.items()}
@@ -176,7 +176,7 @@ def assert_task_controls(root: Path, task_id: str, profiles: types.ModuleType | 
     The solution must finish with every hard check passing; the negative
     control must finish with a hard failure that covers every check named in
     the task's ``must_fail``. The two runs go on two threads. Each task has its
-    own test file, so every file stays under the 60 s limit of CONTRACTS.md
+    own test file, so every file stays under the 60 s limit of docs/internals/contracts.md
     section 11.
     """
     import json

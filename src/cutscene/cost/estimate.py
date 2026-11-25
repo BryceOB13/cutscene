@@ -1,6 +1,6 @@
 """Estimate tokens, dollars and minutes for an edit before it runs.
 
-Module M9 (CONTRACTS.md section 6; DESIGN.md section 10.3). What drives cost
+Module M9 (docs/internals/contracts.md section 6; DESIGN.md section 10.3). What drives cost
 is turns times context: an edit re-reads its whole context on every turn, and
 footage minutes alone do not predict the number of turns. So the estimate
 depends on how much history exists:
@@ -375,7 +375,7 @@ def _range(low: float, mid: float | None, high: float, rounder: Any) -> Range:
 
 
 QUOTE_TOKENS = 16
-"""A caller's value quoted back in a note or a message is cut to this many estimated tokens (CONTRACTS.md 2, rule 2)."""
+"""A caller's value quoted back in a note or a message is cut to this many estimated tokens (docs/internals/contracts.md 2, rule 2)."""
 
 
 def _quote(value: str) -> str:

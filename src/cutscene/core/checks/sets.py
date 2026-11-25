@@ -195,7 +195,7 @@ def style_entries(pack: PackBundle) -> list[CheckSetEntry]:
 
 
 USED_CONFIDENCE = 0.3
-"""Least confidence of a reference-measured target that a check uses (CONTRACTS.md R1)."""
+"""Least confidence of a reference-measured target that a check uses (docs/internals/contracts.md R1)."""
 
 
 def _effective(entry: CheckSetEntry, spec: Spec, field: str) -> Any:

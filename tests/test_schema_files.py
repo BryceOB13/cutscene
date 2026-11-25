@@ -183,6 +183,6 @@ def test_tools_document_lists_every_tool(repo_root: Path) -> None:
     names = [tool["name"] for tool in document["tools"]]
     assert len(names) == 12 and "render" in names
     assert all("annotations" in tool for tool in document["tools"])
-    # Core tools carry their output schema; outside the core it gives way (CONTRACTS.md 8.0 item 6).
+    # Core tools carry their output schema; outside the core it gives way (docs/internals/contracts.md 8.0 item 6).
     core = {row.name for row in TOOL_TABLE if row.core}
     assert all("outputSchema" in tool for tool in document["tools"] if tool["name"] in core)

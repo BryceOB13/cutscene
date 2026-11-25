@@ -42,7 +42,7 @@ ALL_TOOLS_BUDGET = 3000
 CORE_TOOLS_BUDGET = 2600
 """Most tokens the response may take with only the core tools listed.
 
-Raised from 2,500 when the compound render (CONTRACTS.md 8.0 item 5) and the
+Raised from 2,500 when the compound render (docs/internals/contracts.md 8.0 item 5) and the
 ``alwaysLoad`` key (item 6) landed: the core list measured 2,568 tokens.
 """
 

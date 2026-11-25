@@ -1,6 +1,6 @@
 """Agent adapters for the benchmark runner.
 
-Module B1 (CONTRACTS.md section 8). One interface for every contestant: build
+Module B1 (docs/internals/contracts.md section 8). One interface for every contestant: build
 the command line and environment of a headless run, parse its transcript into
 a :class:`cutscene.schemas.cost.Usage` (through M9's parsers), report usage as
 the transcript streams so the runner can hold a token budget, and list the

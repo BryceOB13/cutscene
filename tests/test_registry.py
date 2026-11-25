@@ -460,7 +460,7 @@ def test_mcp_tools_entries_are_complete() -> None:
             assert t["_meta"] == {"anthropic/alwaysLoad": True}
             assert t["outputSchema"]["properties"]["result"]["properties"], t["name"]
         else:
-            # Outside the core, output schemas give way first (CONTRACTS.md 8.0 item 6).
+            # Outside the core, output schemas give way first (docs/internals/contracts.md 8.0 item 6).
             assert set(t) == {"name", "description", "inputSchema", "annotations"}
     assert len(reg.mcp_tools(core_only=True)) == 9
 

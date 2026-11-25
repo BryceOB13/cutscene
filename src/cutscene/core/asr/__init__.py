@@ -1,4 +1,4 @@
-"""Speech recognition engines for ``transcribe``. Owned by module M2 (see CONTRACTS.md).
+"""Speech recognition engines for ``transcribe``. Owned by module M2 (see docs/internals/contracts.md).
 
 Four engines share one interface, :class:`AsrEngine`:
 

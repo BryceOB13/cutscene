@@ -5,7 +5,7 @@ and a final, run the house check set on the final (provenance included) and
 on the draft, and export it to SRT, VTT (when it has
 captions), OpenTimelineIO, Final Cut Pro 7 XML, Remotion and the CapCut
 handoff. Every call must return ``ok``, every check must pass, and every
-result must fit its budget from CONTRACTS.md section 2.
+result must fit its budget from docs/internals/contracts.md section 2.
 
 The test builds its own copy of the generated set with the output root inside
 it, the layout the default configuration uses (``./out`` under the project

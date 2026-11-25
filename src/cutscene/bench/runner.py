@@ -1,6 +1,6 @@
 """The benchmark runner: one run per spec, held to the harness's own limits, scored on the harness's own render.
 
-Module B1 (CONTRACTS.md section 8). ``run_one`` makes an isolated run folder,
+Module B1 (docs/internals/contracts.md section 8). ``run_one`` makes an isolated run folder,
 clones the footage into it read-only, writes the handoff, starts the
 adapter's command in its own process group, streams the transcript to
 ``transcript.jsonl`` and stderr to ``stderr.txt`` (both in the harness's log
@@ -23,7 +23,7 @@ then dollars, then minutes) against the budget. When the top of the range is
 over the budget it asks on a terminal, and otherwise refuses with
 ``over_budget`` unless ``yes`` is set. A capped run records ``outcome:
 token_limit`` and ``capped_by: tokens``, keeps the tokens it spent, and never
-counts as a pass. Until ``results/1`` has that outcome (CONTRACTS.md 8.0 item
+counts as a pass. Until ``results/1`` has that outcome (docs/internals/contracts.md 8.0 item
 7) the record says ``outcome: crashed`` with ``extra["outcome"] = "token_limit"``
 and ``extra["capped_by"] = "tokens"``; :func:`effective_outcome` reads both.
 
@@ -103,7 +103,7 @@ __all__ = [
 DETAIL_NAMES = frozenset(
     {"receipt.json", "provenance.csv", "plan.json", "checks.json", "export.json"}
 )
-"""Detail files of CONTRACTS.md section 5; an agent reading one counts as a read-back."""
+"""Detail files of docs/internals/contracts.md section 5; an agent reading one counts as a read-back."""
 
 NEW_RECORD_FIELDS = (
     "requests",
@@ -126,7 +126,7 @@ NEW_RECORD_FIELDS = (
     "invalid_input_errors",
     "budget_tokens",
 )
-"""Record fields of CONTRACTS.md 8.0 item 7. A field results/1 does not have yet goes to ``extra``."""
+"""Record fields of docs/internals/contracts.md 8.0 item 7. A field results/1 does not have yet goes to ``extra``."""
 
 log = logging.getLogger(__name__)
 
@@ -330,7 +330,7 @@ def summarize_call_log(path: Path) -> CallLogSummary:
     ``Handed.tool_list_tokens``. A sheet's image tokens are its
     ``image_tokens["anthropic"]``. ``fix_rounds`` counts render and run_checks
     calls whose previous call returned ``ok: false`` (the line's ``ok`` field,
-    CONTRACTS.md 8.0 item 6); ``invalid_input_errors`` counts lines whose
+    docs/internals/contracts.md 8.0 item 6); ``invalid_input_errors`` counts lines whose
     ``code`` is ``invalid_input``.
     """
     calls = results = images = sheets = transcript = renders = fixes = invalid = 0
@@ -428,7 +428,7 @@ def count_readbacks(
     cache (any ``.json``, ``.csv``, ``.txt``, subtitle or timeline file there
     other than the agent's own ``edl.json``, ``post.json``, ``notes.json`` and
     ``report.md``), a 16-hex cache file name, or a detail file of
-    CONTRACTS.md section 5. Tokens are the sizes of those calls' results.
+    docs/internals/contracts.md section 5. Tokens are the sizes of those calls' results.
     """
     run_dir = Path(run_dir)
     targets: set[str] = set()
@@ -472,7 +472,7 @@ def request_fields(usage: Usage) -> tuple[int | None, int | None]:
 
 
 def record_field(record: RunRecord, name: str) -> Any:
-    """A record field of CONTRACTS.md 8.0 item 7: the field when results/1 has it, else ``record.extra[name]``."""
+    """A record field of docs/internals/contracts.md 8.0 item 7: the field when results/1 has it, else ``record.extra[name]``."""
     if name in type(record).model_fields:
         return getattr(record, name)
     return record.extra.get(name) if isinstance(record.extra, dict) else None

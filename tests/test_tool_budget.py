@@ -19,7 +19,7 @@ from cutscene.tools.table import (
 try:
     import tiktoken  # noqa: F401
 except ImportError:
-    # CONTRACTS.md 8.0 item 10: in CI a missing tiktoken fails the file instead of skipping it.
+    # docs/internals/contracts.md 8.0 item 10: in CI a missing tiktoken fails the file instead of skipping it.
     if os.environ.get("CI"):
         pytest.fail(
             "tiktoken is required in CI: the budgets are counted in o200k_base", pytrace=False
@@ -50,7 +50,7 @@ def test_core_list_fits_its_budget() -> None:
 
 PER_TOOL_LIMIT = 450
 """Most tokens one entry may take. render is the largest at 435: its compound-render
-fields (CONTRACTS.md 8.0 item 5) and the alwaysLoad key (item 6) raised it from 360."""
+fields (docs/internals/contracts.md 8.0 item 5) and the alwaysLoad key (item 6) raised it from 360."""
 
 
 def test_no_single_tool_dominates() -> None:

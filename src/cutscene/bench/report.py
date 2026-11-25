@@ -39,7 +39,7 @@ over every cell of both sides, and returns the ratio of geometric means with
 a two-sided t interval on the pooled degrees of freedom. ``permutation_p`` is
 the repeat check: it shuffles arm labels inside each stratum.
 
-Run-record fields that ``results/1`` does not carry yet (CONTRACTS.md section
+Run-record fields that ``results/1`` does not carry yet (docs/internals/contracts.md section
 8.0 item 7) are read through :func:`record_field`, which takes the field and
 falls back to ``record.extra``.
 
@@ -125,7 +125,7 @@ _CAPPED = frozenset({"timeout", "turn_limit", "token_limit"})
 def record_field(record: RunRecord, name: str, default: Any = None) -> Any:
     """A run-record field, falling back to ``record.extra[name]`` for fields ``results/1`` does not have yet.
 
-    CONTRACTS.md section 8.0: a field B1 cannot write yet goes under
+    docs/internals/contracts.md section 8.0: a field B1 cannot write yet goes under
     ``record.extra``; B2 reads the field first and ``extra`` second. A field
     that exists but holds None also falls back to ``extra``.
     """

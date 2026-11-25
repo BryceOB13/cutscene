@@ -1074,7 +1074,7 @@ def test_export_tool_result_is_compact(
     fake_render: Callable[..., None],
     verified: Callable[..., None],
 ) -> None:
-    """The export result stays within the 350-token budget of CONTRACTS.md section 2, with the edit's own title.
+    """The export result stays within the 350-token budget of docs/internals/contracts.md section 2, with the edit's own title.
 
     ``project``: the output root lies inside the project folder, so ``report``
     prints relative. ``outside``: ``tool_config``, whose output root lies

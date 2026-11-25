@@ -30,7 +30,7 @@ CHILD = textwrap.dedent(
     text.DISABLED_REASON = "memory test"
     clip = Path(sys.argv[1])
     cfg = explicit_config([clip.parent], clip.parent / "out", base_dir=clip.parent, cache_dir=clip.parent / "cache", env={})
-    # The [reference] table's max_seconds (CONTRACTS.md 8.0 item 1) wins over the module default.
+    # The [reference] table's max_seconds (docs/internals/contracts.md 8.0 item 1) wins over the module default.
     cfg = cfg.model_copy(update={"reference": cfg.reference.model_copy(update={"max_seconds": 180})})
     a = measure.analyze(str(clip), config=cfg, asr=False)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

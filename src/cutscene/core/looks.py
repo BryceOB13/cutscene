@@ -275,7 +275,7 @@ def expression_problem(filter_name: str, option: str, text: str) -> str | None:
 
 PROBLEMS_LISTED = 3
 """Problems a refused look lists in its error at most; the rest are counted (``validate_edl``
-returns them all), so the envelope stays within the 500 tokens of CONTRACTS.md section 2."""
+returns them all), so the envelope stays within the 500 tokens of docs/internals/contracts.md section 2."""
 
 # ---------------------------------------------------------------- checking
 

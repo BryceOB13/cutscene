@@ -1,6 +1,6 @@
 """Benchmark tasks and the handoff an agent receives.
 
-Module B1 (CONTRACTS.md section 8). A task is a folder under ``tasks/``:
+Module B1 (docs/internals/contracts.md section 8). A task is a folder under ``tasks/``:
 ``task.toml`` and ``checks.toml`` (read by ``cutscene.schemas.task.load_task``),
 ``instruction.md`` (the task's own words, with ``{placeholders}``),
 ``solution/`` (the oracle's answer on the generated set) and ``broken/`` (the
@@ -220,7 +220,7 @@ def canary_line(tasks_dir: Path | None = None) -> str:
 
 
 def outputs_of(task: Task) -> int:
-    """Outputs a run of the task makes: ``Task.outputs`` (CONTRACTS.md 8.0 item 7), else 1."""
+    """Outputs a run of the task makes: ``Task.outputs`` (docs/internals/contracts.md 8.0 item 7), else 1."""
     value = getattr(task, "outputs", 1)
     return int(value) if isinstance(value, int) and value >= 1 else 1
 

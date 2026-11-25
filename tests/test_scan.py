@@ -166,7 +166,7 @@ def test_git_runs_without_the_repository_hooks(
 def test_reference_evidence_is_never_public(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # CONTRACTS.md 8.0 item 8: evidence/, a reference's sheet.jpg and a
+    # docs/internals/contracts.md 8.0 item 8: evidence/, a reference's sheet.jpg and a
     # profile.json with a URL or an absolute path fail the scan.
     monkeypatch.delenv(scan.ENV_TERMS, raising=False)
     root = tmp_path / "repo"

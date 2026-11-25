@@ -1,4 +1,4 @@
-"""Price snapshots, token usage, the ledger and the cost estimator. Module M9 (CONTRACTS.md section 6).
+"""Price snapshots, token usage, the ledger and the cost estimator. Module M9 (docs/internals/contracts.md section 6).
 
 Every run reports total tokens by type beside list-price dollars, because most
 people pay for an agent through a plan and not per token:

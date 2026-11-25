@@ -13,7 +13,7 @@ went into the envelope whole, so these three calls on that commit returned:
 
 The budget for an envelope that is not ``ok`` is 500 tokens plus 90 for each
 issue it lists, and no envelope passes 14,000 tokens or 48,000 characters
-(CONTRACTS.md section 2). A capped list says how many entries it left out in
+(docs/internals/contracts.md section 2). A capped list says how many entries it left out in
 ``<key>_left_out``, and ``details["detail"]`` names a file that holds the full
 list. Each test here fails on 6ae2b95.
 """

@@ -2,7 +2,7 @@
 
 The demo itself runs only on the committed sample set. These tests pass
 ``media_root`` (the generated set) and ``edits_dir`` (``examples/edl/``), as
-CONTRACTS.md section 8, D1, says, and never read ``examples/media/``.
+docs/internals/contracts.md section 8, D1, says, and never read ``examples/media/``.
 
 When ``cutscene.profiles`` (T1) is not in the tree yet, a small stand-in with
 the same functions and the section 2 budgets takes its place, so the demo's
@@ -58,7 +58,7 @@ def _stand_in_budget_for(
     budget_tokens: int = 0,
     checks_listed: int = 0,
 ) -> int:
-    """CONTRACTS.md section 2 and T1's bounds, for the stand-in."""
+    """docs/internals/contracts.md section 2 and T1's bounds, for the stand-in."""
     if name == "transcribe":
         return 250 + math.ceil(budget_tokens * 1.15)
     if name == "load_context":

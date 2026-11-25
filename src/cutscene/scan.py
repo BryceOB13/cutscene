@@ -24,7 +24,7 @@ would track, holds any of the following:
     what a reference analysis writes about someone else's video: a file
     inside an ``evidence/`` folder, a ``sheet.jpg`` beside a reference's
     ``profile.json``, or a reference ``profile.json`` that holds a URL or an
-    absolute path (CONTRACTS.md 8.0 item 8).
+    absolute path (docs/internals/contracts.md 8.0 item 8).
 
 A line that ends with ``scan: allow`` is skipped by the first three rules; use
 it for a test that needs a sample of what the scan looks for. ``make check``

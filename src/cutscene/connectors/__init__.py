@@ -1,6 +1,6 @@
 """Exports from edl/1 to other formats: the dispatcher and the ``export`` tool.
 
-Module C1 (CONTRACTS.md section 7). :func:`export` is the only entry point.
+Module C1 (docs/internals/contracts.md section 7). :func:`export` is the only entry point.
 It loads the edit, validates it (M4), probes its sources once (M1), checks
 the output folder against the output root, asks the target module which
 files it would write and refuses to replace any without ``overwrite``, calls

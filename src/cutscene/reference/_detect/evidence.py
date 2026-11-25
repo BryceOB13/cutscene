@@ -6,7 +6,7 @@ boxes, line and word counts and colors of each cue, and its text only for a
 reference measured with ``--own``. ``evidence/sheet.jpg`` is one 180 px tile
 per shot at the shot's midpoint, 4 columns, at most 16 tiles (the longest
 shots when there are more), each labeled with its time span. The sheet stays
-local; its path reaches an agent only as CONTRACTS.md R1 allows.
+local; its path reaches an agent only as docs/internals/contracts.md R1 allows.
 """
 
 from __future__ import annotations

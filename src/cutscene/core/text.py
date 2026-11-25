@@ -1088,7 +1088,7 @@ def _fit_lines(text: str, font: ImageFont.FreeTypeFont, room: float) -> list[str
 
 ISSUES_IN_ERROR = 3
 """Problems an error envelope lists at most; the rest are counted, so the envelope stays within
-the 500 tokens CONTRACTS.md section 2 allows a result that is not ``ok``."""
+the 500 tokens docs/internals/contracts.md section 2 allows a result that is not ``ok``."""
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _CHROME_TIMEOUT_S = 60.0

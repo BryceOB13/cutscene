@@ -299,7 +299,7 @@ def _stage(media: _Media, project: Path) -> None:
     """Copy the set's files into the project folder, keeping their relative paths.
 
     Copies, not hard links: cutscene refuses to read a file with more than one
-    link (CONTRACTS.md section 4.2), because another name for it may lie
+    link (docs/internals/contracts.md section 4.2), because another name for it may lie
     outside the roots. A file already there with the same bytes is kept.
     """
     for rel in media.files:

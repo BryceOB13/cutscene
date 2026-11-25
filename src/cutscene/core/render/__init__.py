@@ -1,6 +1,6 @@
 """The deterministic renderer: an edl/1 edit list in, video files with a receipt and a provenance row per frame out.
 
-Owned by module M5 (CONTRACTS.md, section 6). Stages of :func:`render`:
+Owned by module M5 (docs/internals/contracts.md, section 6). Stages of :func:`render`:
 
 1. validate: M4's ``validate``; any error raises ``InvalidInput`` with every
    issue in ``details["issues"]``;
@@ -179,7 +179,7 @@ _STEM_FILES = ("voice.wav", "ambience.wav", "music.wav", "sfx.wav", "mix.wav")
 ISSUES_IN_ERROR = 3
 """Validation issues a refused render's error envelope carries at most. The rest are counted and
 the whole report goes to a ``validation/1`` file in the cache, so the envelope stays within the
-500 tokens CONTRACTS.md section 2 allows a result that is not ``ok``; ``validate_edl`` returns
+500 tokens docs/internals/contracts.md section 2 allows a result that is not ``ok``; ``validate_edl`` returns
 every issue for an agent that wants them all in one call."""
 
 
@@ -342,7 +342,7 @@ def _issue_detail(report: Any, config: Config) -> str | None:
 
 
 _OUTPUT_NAME = re.compile(r"[a-z0-9_]{1,40}_[A-Za-z][A-Za-z0-9_]{0,63}\.mp4")
-"""A render output's name: ``<name>_<rendition>.mp4`` (section 5 of CONTRACTS.md)."""
+"""A render output's name: ``<name>_<rendition>.mp4`` (section 5 of docs/internals/contracts.md)."""
 
 
 def _refuse_frame_varying_looks(doc: e.Edl) -> None:
@@ -1056,7 +1056,7 @@ def _render_output(result: RenderResult, plan_path: str, config: Config) -> Rend
 
 
 COMPOUND_PROBLEMS = 20
-"""Most problems a render called with a task or spec lists (CONTRACTS.md 8.0 item 5)."""
+"""Most problems a render called with a task or spec lists (docs/internals/contracts.md 8.0 item 5)."""
 
 REVIEW_TILES = 64
 """Most frames on a review sheet: the first, the frame after each cut and the last."""
@@ -1229,7 +1229,7 @@ def render_tool(args: RenderInput, ctx: ToolContext) -> ToolResult[RenderOutput]
     """Render an edit list, read every file back, and return the compact result with the receipt's path.
 
     With ``task`` or ``spec`` (and not ``plan``) the call is the compound
-    render of CONTRACTS.md 8.0 item 5: validate, render, run the task's check
+    render of docs/internals/contracts.md 8.0 item 5: validate, render, run the task's check
     set and draw a review sheet.
     """
     if (args.task is not None or args.spec is not None) and not args.plan:

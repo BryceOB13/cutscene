@@ -12,7 +12,7 @@ The results. A tool result stays in the model's context for the rest of the
 session and is re-read on every later turn, so every output model here is the
 compact form: counts, paths and the few numbers an agent needs for its next
 decision. Anything longer (per-file detail, every check, full fidelity lists)
-goes to a file and the result carries its path. The rules, which CONTRACTS.md
+goes to a file and the result carries its path. The rules, which docs/internals/contracts.md
 states in full:
 
 - a list in a result is capped and says how many entries were left out;

@@ -6,7 +6,7 @@ SRT file, the caption targets only; for a rendered file, the loudness targets
 only), and with ``write`` merges the result into the pack's ``style.json``
 with :func:`cutscene.packs.derive.merge_style`, which counts each file once.
 
-Readers, each imported inside the call (CONTRACTS.md section 9):
+Readers, each imported inside the call (docs/internals/contracts.md section 9):
 
 | kind | reader | needs |
 |---|---|---|
@@ -280,7 +280,7 @@ def _reference_style(ref_or_file: str, config: Config) -> StyleTargets:
 def import_reference(
     pack: str | Path, ref_or_file: str, *, config: Config, write: bool = True
 ) -> StyleTargets:
-    """Merge a reference video's measured style into a pack (CONTRACTS.md 8.0 item 9).
+    """Merge a reference video's measured style into a pack (docs/internals/contracts.md 8.0 item 9).
 
     ``ref_or_file`` is a reference id from ``cutscene refs list`` or a video
     file in the read roots, which R1's ``analyze`` measures. The pack's

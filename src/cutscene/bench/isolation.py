@@ -1,6 +1,6 @@
 """Run folders an agent cannot see out of, the capability probes, and ``cutscene doctor --ping``.
 
-Module B1 (CONTRACTS.md section 8). Every run gets an empty folder outside any
+Module B1 (docs/internals/contracts.md section 8). Every run gets an empty folder outside any
 repository: no parent of it may hold ``AGENTS.md``, ``CLAUDE.md``, ``.agents``
 or ``.git`` (SWE-bench issue 465), and nothing from the harness folder
 (``solution/``, ``broken/``, ``checks.toml``, a quality map) may sit inside it.

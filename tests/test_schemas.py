@@ -635,7 +635,7 @@ def test_a_record_with_a_skipped_check_reads_back_from_the_ledger(tmp_path: Path
 
 
 def test_new_run_record_fields_round_trip(tmp_path: Path) -> None:
-    # CONTRACTS.md 8.0 item 7: token_limit, RunLimits.tokens and the new fields.
+    # docs/internals/contracts.md 8.0 item 7: token_limit, RunLimits.tokens and the new fields.
     record = results.RunRecord.model_validate(
         _record(
             outcome="token_limit",

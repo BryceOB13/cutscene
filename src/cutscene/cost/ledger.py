@@ -1,6 +1,6 @@
 """Put usage and dollars into run records, and sum them per cell of a results table.
 
-Module M9 (CONTRACTS.md section 6). :func:`apply_usage` copies what a parsed
+Module M9 (docs/internals/contracts.md section 6). :func:`apply_usage` copies what a parsed
 transcript says into a ``results/1`` record. :func:`cost_rows` sums records
 into one row per cell (by family, task, model, variant and profile unless the
 caller groups otherwise), with the two headline numbers per finished edit:

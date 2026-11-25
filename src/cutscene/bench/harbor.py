@@ -1,6 +1,6 @@
 """``cutscene bench export --harbor``: a task as a Harbor task folder (DESIGN.md section 11.8).
 
-Module B1 (CONTRACTS.md section 8). The folder holds:
+Module B1 (docs/internals/contracts.md section 8). The folder holds:
 
 - ``instruction.md``: the brief of the ``tooled`` variant at the default profile
   with the guide, on the generated set, followed by the canary line;

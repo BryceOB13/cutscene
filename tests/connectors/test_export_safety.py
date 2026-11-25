@@ -27,7 +27,7 @@ from cutscene.tokens import json_tokens
 from cutscene.tools.registry import ToolContext, call_tool
 
 ERROR_BUDGET = 500
-"""Tokens an envelope that is not ``ok`` may take (CONTRACTS.md section 2)."""
+"""Tokens an envelope that is not ``ok`` may take (docs/internals/contracts.md section 2)."""
 
 
 def _out(config: Config) -> Path:

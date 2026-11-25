@@ -1,6 +1,6 @@
 """Dated price snapshots and list-price dollars from token counts.
 
-Module M9 (CONTRACTS.md section 6). A snapshot is ``prices/<date>.json`` in
+Module M9 (docs/internals/contracts.md section 6). A snapshot is ``prices/<date>.json`` in
 ``prices/1`` form (:class:`cutscene.schemas.cost.PriceSnapshot`). Run records
 pin the snapshot their dollars came from, so a snapshot is never edited after
 it is written: ``cutscene prices update`` writes a new dated file.

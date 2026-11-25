@@ -1,6 +1,6 @@
 """Remotion export: an edl/1 edit list as a Remotion project that draws the same cut.
 
-Owned by module C2 (CONTRACTS.md, section 7). The C1 dispatcher
+Owned by module C2 (docs/internals/contracts.md, section 7). The C1 dispatcher
 (:func:`cutscene.connectors.export`) is the entry point; it validates the edit,
 probes the sources, checks the output folder and calls :func:`planned_files`
 and :func:`export` here.

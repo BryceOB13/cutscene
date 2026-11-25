@@ -34,7 +34,7 @@ def test_tool_results_fit_400_tokens_with_both_recognizers_off(
     compact = env.to_compact_dict()
     assert json_tokens(compact) <= 400
     assert "sheet" not in json.dumps(compact)
-    # Until CONTRACTS.md 8.0 item 8 adds `ref`, it is the folder of the style path
+    # Until docs/internals/contracts.md 8.0 item 8 adds `ref`, it is the folder of the style path
     # (<cache>/reference/<ref>/style.json). The newest profile in the shared
     # cache is not it when another test wrote one later.
     ref = compact["result"].get("ref") or Path(compact["result"]["style"]).parent.name

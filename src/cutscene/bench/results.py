@@ -80,7 +80,7 @@ _REP_IDENTITY: tuple[str, ...] = (
 )
 """Fields that name one rep. Two attempts that agree on all of them are attempts at the same rep.
 
-``pool_clips`` (CONTRACTS.md 8.0 item 7) keeps runs at two footage pool sizes
+``pool_clips`` (docs/internals/contracts.md 8.0 item 7) keeps runs at two footage pool sizes
 apart when they share a suite and rep number (B2 contract note 2).
 """
 

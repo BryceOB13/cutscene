@@ -1,4 +1,4 @@
-"""CONTRACTS.md 8.0 item 9: what M4, M8 and M10 do with a pack's reference-measured style.
+"""docs/internals/contracts.md 8.0 item 9: what M4, M8 and M10 do with a pack's reference-measured style.
 
 A reference joins a pack as targets with a ``method`` and a ``confidence``.
 The validator draws R1's ``style.*`` issues from them, the check set pins each

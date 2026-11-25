@@ -9,7 +9,7 @@ configuration only, the absolute path of a local folder that holds
 ``model.bin``, ``config.json`` and ``tokenizer.json``.
 
 faster-whisper decodes through PyAV, which bundles its own ffmpeg libraries,
-and so does cv2; a process imports at most one of them (CONTRACTS.md section
+and so does cv2; a process imports at most one of them (docs/internals/contracts.md section
 1, rule 13). This engine imports faster_whisper only inside :meth:`transcribe`
 and checks for the package without importing it.
 

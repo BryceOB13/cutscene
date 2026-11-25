@@ -1,4 +1,4 @@
-"""Semantic validation rules for edl/1. Owned by module M4 (see CONTRACTS.md).
+"""Semantic validation rules for edl/1. Owned by module M4 (see docs/internals/contracts.md).
 
 One module per rule group: ``refs`` (ids and references), ``assets`` (files
 and the pack), ``sources`` (segments against their sources), ``crops``,
@@ -156,7 +156,7 @@ RULES: dict[str, RuleInfo] = {
     "spec_loudness": RuleInfo(
         "warning", "spec", "audio.master differs from the spec's loudness target or peak ceiling."
     ),
-    # rules stage, from R1 when the pack holds style targets (CONTRACTS.md 8.0 item 9)
+    # rules stage, from R1 when the pack holds style targets (docs/internals/contracts.md 8.0 item 9)
     "style.source_is_reference": RuleInfo(
         "error", "rules", "A source file is a reference video, which is measured and never cut in."
     ),

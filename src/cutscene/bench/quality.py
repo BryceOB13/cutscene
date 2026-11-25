@@ -1,6 +1,6 @@
 """Clip choice and framing for the aesthetic family: a hidden quality map, and two outcomes per edit.
 
-Module B1 (CONTRACTS.md section 8; DESIGN.md sections 5.12 and 11.4). A
+Module B1 (docs/internals/contracts.md section 8; DESIGN.md sections 5.12 and 11.4). A
 quality map (``quality/1``) grades spans of a footage set as good, usable or
 reject, with one sentence each, and may mark a subject box a frame of the span
 must keep. A map belongs to a footage set, not a task: it is valid only for
@@ -18,7 +18,7 @@ never inside the folder handed to the agent.
 
 Both are soft (``hard: false``): the methodology must report how often a map
 agrees with the footage owner's own picks before a score depends on it. They
-stay soft when ``agreement`` is set. CONTRACTS.md makes them hard only once
+stay soft when ``agreement`` is set. docs/internals/contracts.md makes them hard only once
 the agreement is filled in and the methodology reports it; the second step is
 a person's review of the reported agreement, which no field of the map
 records, so a later contract flips them.

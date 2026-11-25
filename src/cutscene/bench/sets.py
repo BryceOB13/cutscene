@@ -1,6 +1,6 @@
 """Footage sets for the benchmark: a frozen, fingerprinted copy of the files a run draws from.
 
-Module B1 (CONTRACTS.md section 8). A set is a folder with a ``manifest.json``
+Module B1 (docs/internals/contracts.md section 8). A set is a folder with a ``manifest.json``
 in ``set/1``. ``prep_set`` freezes one from a person's footage: it clones every
 source into the set folder (an APFS clone on macOS, so a set of camera
 originals costs no disk space until a file changes), makes the clones

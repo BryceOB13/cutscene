@@ -1,6 +1,6 @@
 """The lineup_reel task end to end on the generated set (module B1): the solution passes, the broken control fails.
 
-One task per file keeps each file under the 60 s limit of CONTRACTS.md section 11.
+One task per file keeps each file under the 60 s limit of docs/internals/contracts.md section 11.
 """
 
 from __future__ import annotations

@@ -529,7 +529,7 @@ def test_command_envelopes_fit_their_budgets(photo_ctx: ToolContext, photo_confi
 def test_check_lists_every_check_under_max(
     photo_ctx: ToolContext, photo_config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The profile is the session's configuration field (CONTRACTS.md 8.0 item 1).
+    # The profile is the session's configuration field (docs/internals/contracts.md 8.0 item 1).
     photo_ctx = ToolContext.create(
         photo_config.model_copy(update={"profile": "token_max"}), surface="test"
     )

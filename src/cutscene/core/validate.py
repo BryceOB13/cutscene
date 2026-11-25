@@ -496,7 +496,7 @@ def validate(
 
 
 def _style_rules(ctx: RuleContext, beats: BeatGrid | None) -> None:
-    """R1's ``style.*`` rules (CONTRACTS.md 8.0 item 9).
+    """R1's ``style.*`` rules (docs/internals/contracts.md 8.0 item 9).
 
     ``style.source_is_reference`` (an error) runs whenever the cache holds a
     reference measured without ``--own``. The other ``style.*`` rules run

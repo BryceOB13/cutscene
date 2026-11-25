@@ -14,7 +14,7 @@ With ``style`` (a ``style.json`` path, a reference id or a pack name) each
 output is also scored with R1's ``match`` and the record gains
 ``style_within``, ``style_applicable``, ``style_closeness``,
 ``style_worst_group`` and ``style_weights``. Fields ``results/1`` does not
-carry yet go under ``record.extra`` (CONTRACTS.md section 8.0).
+carry yet go under ``record.extra`` (docs/internals/contracts.md section 8.0).
 
 Where a run's outputs are. ``RunRecord.outputs[].name`` is a path inside the
 run's output folder. That folder is ``record.extra["out_dir"]`` when the
@@ -584,7 +584,7 @@ def leaderboard(records: Sequence[RunRecord], out: Path) -> Path:
 
     def order(e: Mapping[str, Any]) -> tuple[Any, ...]:
         # Dollars per passing edit already charge failed attempts to the passes,
-        # so it is the one sort key inside a vendor group (CONTRACTS.md B2, rules for every table).
+        # so it is the one sort key inside a vendor group (docs/internals/contracts.md B2, rules for every table).
         usd = e["list_usd_per_passing_edit"]
         return (
             e["family"],

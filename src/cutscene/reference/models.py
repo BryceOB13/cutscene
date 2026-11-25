@@ -9,7 +9,7 @@ detail file of ``style_match``. ``Analysis`` and ``Match`` are what
 ``make_target`` and ``confidence_of`` are the one place that reads and writes
 the optional ``method`` and ``confidence`` fields of
 :class:`cutscene.schemas.pack.StyleTarget`, so the module works the same
-before and after those fields exist (CONTRACTS.md section 8.0, item 8).
+before and after those fields exist (docs/internals/contracts.md section 8.0, item 8).
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ CLOSENESS_LABEL = "unvalidated"
 
 
 def has_confidence_field() -> bool:
-    """True when ``StyleTarget`` has the ``confidence`` field of CONTRACTS.md 8.0 item 8."""
+    """True when ``StyleTarget`` has the ``confidence`` field of docs/internals/contracts.md 8.0 item 8."""
     return "confidence" in StyleTarget.model_fields
 
 
@@ -255,7 +255,7 @@ class MatchRow(Model):
 
 
 class MatchDoc(Model):
-    """``match/1``: section 5 of CONTRACTS.md plus closeness, worst group, coverage, weights and groups."""
+    """``match/1``: section 5 of docs/internals/contracts.md plus closeness, worst group, coverage, weights and groups."""
 
     schema_: Literal["match/1"] = Field(
         default="match/1", alias="schema", description="Format name and version."

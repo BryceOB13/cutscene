@@ -67,7 +67,7 @@ __all__ = [
 ]
 
 RESULT_BUDGET = 400
-"""Most tokens either tool's whole envelope may take (CONTRACTS.md section 2)."""
+"""Most tokens either tool's whole envelope may take (docs/internals/contracts.md section 2)."""
 
 _REF_ID = re.compile(r"^[0-9a-f]{16}$")
 _ENVELOPE_OVERHEAD = 24

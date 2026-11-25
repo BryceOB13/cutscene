@@ -1595,7 +1595,7 @@ def _analyze_hashed(
             warnings.append(
                 f"Saved from {platform}: graphics and ending targets carry confidence 0.2 and are not used."
             )
-        # A cached answer repeats the first answer's warnings (CONTRACTS.md section 2, rule 10).
+        # A cached answer repeats the first answer's warnings (docs/internals/contracts.md section 2, rule 10).
         _write_json(folder / "warnings.json", json.dumps(warnings, ensure_ascii=False) + "\n")
         is_cached = False
     else:

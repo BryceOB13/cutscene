@@ -2,7 +2,7 @@
 
 The renderer depends on probe (M1), loudness and beats (M3), the validator
 (M4), text, captions, overlays and looks (M6), the audio graph (M7) and the
-pack loader (M10). Section 9 of CONTRACTS.md lists every call. Each wrapper
+pack loader (M10). Section 9 of docs/internals/contracts.md lists every call. Each wrapper
 imports its module inside the call, so ``cutscene.core.render`` imports on its
 own, and a module that is missing from this install turns into an
 ``unavailable`` error that names it instead of an ``ImportError`` at start.

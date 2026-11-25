@@ -56,7 +56,7 @@ jobs:
       - name: make test
         run: make test
 
-      # CONTRACTS.md 8.0 item 10 and D1: once the sample set is committed, the
+      # docs/internals/contracts.md 8.0 item 10 and D1: once the sample set is committed, the
       # demo runs on every push and must finish within 60 s.
       - name: cutscene demo (sample set, 60 s limit)
         if: hashFiles('examples/media/manifest.json') != ''

@@ -621,7 +621,7 @@ def test_an_unknown_pack_among_many_fits_the_error_budget(tmp_path: Path) -> Non
 
 
 def _error_budget(listed: int) -> int:
-    """CONTRACTS.md section 2: 500 tokens for an envelope that is not ok, or 60 plus 90 per listed issue."""
+    """docs/internals/contracts.md section 2: 500 tokens for an envelope that is not ok, or 60 plus 90 per listed issue."""
     return max(500, 60 + 90 * listed)
 
 

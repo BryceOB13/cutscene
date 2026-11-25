@@ -320,7 +320,7 @@ class WhisperCppEngine:
         The model folder is the engine's own (``WHISPER_CPP_MODELS`` or the
         default under the user's cache), never a path from a tool call, and is
         the one place outside the configured roots cutscene writes, and only
-        on ``cutscene doctor --fetch-models`` (CONTRACTS.md section 5). The
+        on ``cutscene doctor --fetch-models`` (docs/internals/contracts.md section 5). The
         folder is created without following a link on the way, and the file
         is streamed to an unguessable temporary name created with ``O_EXCL``
         and renamed into place, so a link at the model's name is refused
