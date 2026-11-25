@@ -1,19 +1,19 @@
 {
   "schema": "edl/1",
   "title": "Ramp reel",
-  "notes": "A 9-second vertical reel of speed ramps on the sample set (examples/media/). Source paths are relative to the set's folder. Each speed curve is a list of [position, speed] keyframes, and the renderer scales the curve so the segment lasts exactly its duration; every duration is a whole number of 0.48 s beats, so each ramp lands its cut on a beat. Only the 59.94 fps clip goes below real time, so every slowed frame is a camera frame; the 29.97 fps clips only ramp between real time and faster, and the validator warns about any curve that would show fewer than 23.976 real frames per second. The music starts at bar 9 of the track.",
+  "notes": "An 8-second vertical reel of speed ramps on the sample set (examples/media/). Source paths are relative to the set's folder. Each speed curve is a list of [position, speed] keyframes, and the renderer scales the curve so the segment lasts exactly its duration; every duration is a whole number of 0.48 s beats, so each ramp lands its cut on a beat. Only the 59.94 fps clip goes below real time, so every slowed frame is a camera frame; the 29.97 fps clips only ramp between real time and faster, and the validator warns about any curve that would show fewer than 23.976 real frames per second. The music starts at bar 9 of the track. The clips keep their own grade; the lineup reel shows a pack look. The master is 288x512 so cutscene demo stays inside the 60-second limit of its CI step.",
   "pack": "example-studio",
   "timeline": {
     "fps": "30/1",
-    "width": 360,
-    "height": 640,
+    "width": 288,
+    "height": 512,
     "background": "#000000"
   },
   "renditions": [
     {
       "id": "9x16",
-      "width": 360,
-      "height": 640
+      "width": 288,
+      "height": 512
     }
   ],
   "sources": {
@@ -33,28 +33,13 @@
       "path": "photos/look_06.jpg"
     }
   },
-  "looks": {
-    "punchy": {
-      "intent": "The pack's warm look with 5 percent more contrast and 8 percent more color.",
-      "lut": "pack:looks/warm.cube",
-      "filters": [
-        {
-          "name": "eq",
-          "args": {
-            "contrast": 1.05,
-            "saturation": 1.08
-          }
-        }
-      ]
-    }
-  },
   "video": [
     {
       "id": "r1",
       "kind": "clip",
       "source": "leaves",
       "in": 0.0,
-      "out": 2.4,
+      "out": 1.6,
       "speed": [
         [0, 1],
         [0.15, 1],
@@ -63,16 +48,15 @@
         [0.8, 1.5],
         [1, 2]
       ],
-      "duration": 2.88,
+      "duration": 1.92,
       "crop": [
         [0, [300, 0, 342, 608]],
         [0.35, [494, 0, 342, 608]],
         [0.7, [328, 0, 342, 608]],
         [1, [454, 0, 342, 608]]
       ],
-      "look": "punchy",
       "audio": "none",
-      "reason": "Real time, then half speed, then up to double speed, over six beats. The crop keyframes follow the subject as the handheld camera drifts."
+      "reason": "Real time, then half speed, then up to double speed, over one bar. The crop keyframes follow the subject as the handheld camera drifts."
     },
     {
       "id": "r2",
@@ -88,7 +72,6 @@
       ],
       "duration": 1.44,
       "crop": [360, 0, 342, 608],
-      "look": "punchy",
       "audio": "none",
       "reason": "Holds real time on a straight look into the lens, then ramps to double speed into the cut. Three beats."
     },
@@ -104,11 +87,10 @@
         [0.6, 1],
         [1, 1]
       ],
-      "duration": 1.44,
+      "duration": 0.96,
       "crop": [344, 0, 342, 608],
-      "look": "punchy",
       "audio": "none",
-      "reason": "Comes in fast and settles to real time as the hem is pulled tight on the print. Three beats."
+      "reason": "Comes in fast and settles to real time as the hem is pulled tight on the print. Two beats."
     },
     {
       "id": "r4",
@@ -124,7 +106,6 @@
       ],
       "duration": 1.44,
       "crop": [368, 0, 342, 608],
-      "look": "punchy",
       "audio": "none",
       "reason": "Comes in at four times speed and settles near real time on the last beat."
     },
@@ -137,7 +118,6 @@
         [0, [0, 0, 1012, 1800]],
         [1, [188, 0, 1012, 1800]]
       ],
-      "look": "punchy",
       "reason": "A two-beat pan across a photo, made with crop keyframes on a still."
     },
     {
@@ -163,10 +143,10 @@
       "image": "pack:logos/bug.png",
       "from": 0,
       "to": "end",
-      "x": 20,
-      "y": 116,
-      "w": 60,
-      "reason": "The pack's logo for the whole reel, where the pack puts it, scaled to a 360 px wide frame."
+      "x": 16,
+      "y": 92,
+      "w": 48,
+      "reason": "The pack's logo for the whole reel, where the pack puts it, scaled to a 288 px wide frame."
     }
   ],
   "audio": {

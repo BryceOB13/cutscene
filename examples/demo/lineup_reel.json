@@ -1,27 +1,24 @@
 {
   "schema": "edl/1",
   "title": "Lineup reel",
-  "notes": "A 9-second vertical reel cut to the beat from six clips and a photo of the sample set (examples/media/). Source paths are relative to the set's folder, the way cutscene demo lays out its project. The track is 125 BPM and starts on a downbeat, so a beat falls every 0.48 s and a bar every 1.92 s; every segment lasts a whole number of beats, so every cut lands on a beat. Each clip is 1080x608, so a 9:16 window is 342x608 source pixels, and the photo is 1200x1800, so its full-height 9:16 window is 1012x1800; the crops were read from one contact sheet and checked on the render. The slow shot is the 59.94 fps clip at half speed, which still shows 29.97 camera frames per second. The captions label each part of the reel; the title is a text overlay timed by beat anchors. The master is 360x640 and the reel is short so the whole demo stays inside its 60-second limit; examples/demo/README.md shows how to add a 4:5 version from the same edit.",
+  "notes": "An 8-second vertical reel cut to the beat from five clips and a photo of the sample set (examples/media/). Source paths are relative to the set's folder, the way cutscene demo lays out its project. The track is 125 BPM and starts on a downbeat, so a beat falls every 0.48 s and a bar every 1.92 s; every segment lasts a whole number of beats, so every cut lands on a beat. Each clip is 1080x608, so a 9:16 window is 342x608 source pixels, and the photo is 1200x1800, so its full-height 9:16 window is 1012x1800; the crops were read from one contact sheet and checked on the render. The slow shot is the 59.94 fps clip at half speed, which still shows 29.97 camera frames per second. The captions label each part of the reel; the title is a text overlay timed by beat anchors. The master is 288x512 and the reel is short so cutscene demo stays inside the 60-second limit of its CI step; pack pixel values are measured on 1080x1920, so here they are scaled by 288/1080. examples/demo/README.md shows how to add a 4:5 version from the same edit.",
   "pack": "example-studio",
   "timeline": {
     "fps": "30/1",
-    "width": 360,
-    "height": 640,
+    "width": 288,
+    "height": 512,
     "background": "#000000"
   },
   "renditions": [
     {
       "id": "9x16",
-      "width": 360,
-      "height": 640
+      "width": 288,
+      "height": 512
     }
   ],
   "sources": {
     "hold_front": {
       "path": "clips/hold_front.mp4"
-    },
-    "hand_on_hip": {
-      "path": "clips/hand_on_hip.mp4"
     },
     "back_print": {
       "path": "clips/back_print.mp4"
@@ -65,18 +62,6 @@
       "look": "house",
       "audio": "none",
       "reason": "Opens square to the camera for three beats, from the first frame with a direct look into the lens."
-    },
-    {
-      "id": "l2",
-      "kind": "clip",
-      "source": "hand_on_hip",
-      "in": 0.1,
-      "out": 1.06,
-      "duration": 0.96,
-      "crop": [380, 0, 342, 608],
-      "look": "house",
-      "audio": "none",
-      "reason": "A second stance for two beats, cut before the blink."
     },
     {
       "id": "l3",
@@ -148,7 +133,7 @@
       "id": "end",
       "kind": "card",
       "duration": 0.96,
-      "text": "Seven looks",
+      "text": "Six looks",
       "sub": "Cut on the beat at 125 BPM",
       "reason": "A plain end card for two beats in the pack's colors. A plain card needs no browser; the pack's HTML template would need Chrome."
     }
@@ -172,21 +157,21 @@
       "image": "pack:logos/bug.png",
       "from": 0,
       "to": "end",
-      "x": 20,
-      "y": 116,
-      "w": 60,
-      "reason": "The pack's logo for the whole reel, end card included, at the pack's place scaled to a 360 px wide frame."
+      "x": 16,
+      "y": 92,
+      "w": 48,
+      "reason": "The pack's logo for the whole reel, end card included, at the pack's place scaled to a 288 px wide frame."
     },
     {
       "id": "title",
       "kind": "text",
-      "text": "Seven looks",
+      "text": "Six looks",
       "style": "plate",
       "from": "beat:0",
       "to": "beat:4",
-      "x": 20,
-      "y": 40,
-      "w": 320,
+      "x": 16,
+      "y": 32,
+      "w": 256,
       "align": "center",
       "fade_out": 0.2,
       "reason": "A title on a plate at the top of the frame over the first bar, timed by beat anchors so it ends on a beat. The plate keeps it readable on a light wall."
@@ -197,27 +182,27 @@
     "cues": [
       {
         "from": 0.0,
-        "to": 2.4,
+        "to": 1.44,
         "text": "Front"
       },
       {
-        "from": 2.4,
-        "to": 4.32,
+        "from": 1.44,
+        "to": 3.36,
         "text": "Back"
+      },
+      {
+        "from": 3.36,
+        "to": 4.32,
+        "text": "Together"
       },
       {
         "from": 4.32,
         "to": 5.28,
-        "text": "Together"
-      },
-      {
-        "from": 5.28,
-        "to": 6.24,
         "text": "Still"
       },
       {
-        "from": 6.24,
-        "to": 8.0,
+        "from": 5.28,
+        "to": 7.04,
         "text": "Half speed, real frames"
       }
     ]
@@ -233,7 +218,7 @@
     "sfx": [
       {
         "file": "pack:sfx/whoosh.wav",
-        "at": "cut:6",
+        "at": "cut:5",
         "gain_db": -9,
         "reason": "The pack's whoosh peaks on the cut into the slow shot."
       }

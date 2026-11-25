@@ -50,7 +50,7 @@ Every crop in an edit list is in source pixels, `[x, y, width, height]`. The win
 | A 1080x608 clip | 342x608, x from 0 to 738 | 486x608, x from 0 to 594 |
 | A 1200x1800 photo | 1012x1800, x from 0 to 188 | 1200x1500, y from 0 to 300 |
 
-A 342x608 window is shown at 360x640 in the demo reels, which is close to its own size. A 1080x1920 render of these clips would enlarge them 3.2 times and look soft, so the examples stay small.
+The demo reels show a 342x608 window at 288x512, a little under its own size. A 1080x1920 render of these clips would enlarge them 3.2 times and look soft.
 
 ## Running the edits by hand
 
