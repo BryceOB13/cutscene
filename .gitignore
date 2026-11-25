@@ -3,6 +3,7 @@
 # venv.nosync and .venv is a link to it (see AGENTS.md).
 .venv
 .venv/
+*.nosync
 *.nosync/
 .build/
 build/
@@ -10,9 +11,21 @@ dist/
 *.egg-info/
 
 # Outputs. Renders, run folders and private material never enter git.
+# local/ holds private packs and the privacy scan's term list.
 out/
 local/
 runs/
+
+# A personal configuration at the repository root. The tracked
+# examples/media/cutscene.toml is the configuration the examples use.
+/cutscene.toml
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
 
 # Caches
 __pycache__/
@@ -25,9 +38,13 @@ __pycache__/
 .coverage
 htmlcov/
 node_modules/
+*.log
 
-# Editors and operating systems
+# Editors and operating systems. iCloud writes conflict copies as "name 2"
+# and "name 2.ext".
 .DS_Store
 .idea/
 .vscode/
 *.swp
+* 2
+* 2.*

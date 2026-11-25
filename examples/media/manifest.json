@@ -1,0 +1,166 @@
+{
+  "schema": "sample/1",
+  "license": "LICENSE-MEDIA.md",
+  "rights_holder": "Bryce Bailey",
+  "files": [
+    {
+      "path": "clips/hold_front.mp4",
+      "sha256": "fee6e7cf562b929b7862c32c155024d4e3666b6b1c2d2417524f7595e4cacc3d",
+      "size_bytes": 954798,
+      "kind": "video",
+      "role": "lineup, ramp",
+      "duration_s": 3.203,
+      "fps": "30000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "clips/hand_on_hip.mp4",
+      "sha256": "4b8b0bd01475cc60e93927393ab18fcf1c5ac1eafbf99d669cc8e8d52ea06be5",
+      "size_bytes": 871464,
+      "kind": "video",
+      "role": "lineup",
+      "duration_s": 3.003,
+      "fps": "30000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "clips/pair_hold.mp4",
+      "sha256": "3b7cf92a06bb8704e2756c9b73f44047ef280ffaeee15d6672caed465eaa50e3",
+      "size_bytes": 1558718,
+      "kind": "video",
+      "role": "lineup",
+      "duration_s": 3.403,
+      "fps": "30000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "clips/back_print.mp4",
+      "sha256": "0b2e8ea45c5ab39797ca407300f2d141ae7dc754dfd64124162408b6767c18dc",
+      "size_bytes": 1356158,
+      "kind": "video",
+      "role": "lineup, ramp",
+      "duration_s": 4.004,
+      "fps": "30000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "clips/garment_back.mp4",
+      "sha256": "26c27aaeeb0c69032a3f59d97e16501201a2b21f30a2600407d3591462e538d1",
+      "size_bytes": 1447865,
+      "kind": "video",
+      "role": "lineup, ramp",
+      "duration_s": 3.003,
+      "fps": "30000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "clips/leaves_5994.mp4",
+      "sha256": "032f121800dd75b6844eaad5ff5e3de8655eb5382d95900301712ad71a107c1a",
+      "size_bytes": 1206400,
+      "kind": "video",
+      "role": "lineup, ramp",
+      "duration_s": 3.503,
+      "fps": "60000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "clips/slog3_ungraded.mp4",
+      "sha256": "12f7dc391690bb4b1ea259b01bbfde943bed191eca946d7cdd11232e486c7ed9",
+      "size_bytes": 814375,
+      "kind": "video",
+      "role": "grade",
+      "duration_s": 3.103,
+      "fps": "30000/1001",
+      "width": 1080,
+      "height": 608
+    },
+    {
+      "path": "photos/look_01.jpg",
+      "sha256": "ddb977b7292eb77432e762758f52eb9aad6166d4d54c6f62be61ec5719cbd1ab",
+      "size_bytes": 234165,
+      "kind": "image",
+      "role": "carousel",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_02.jpg",
+      "sha256": "58edc3d00a3d0dc984e130b43e1703e3afa93fd337df67be3e2423266c66055c",
+      "size_bytes": 190224,
+      "kind": "image",
+      "role": "carousel",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_03.jpg",
+      "sha256": "27a4bbd81964e0461495a806424e1fb61aa60adc850895ea055b92e03b0bacfa",
+      "size_bytes": 208558,
+      "kind": "image",
+      "role": "carousel",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_04.jpg",
+      "sha256": "67e3ed855db8f476b6fa40881712bf89f4d46acaf2d92529c6ba37a95f501520",
+      "size_bytes": 239263,
+      "kind": "image",
+      "role": "carousel",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_05.jpg",
+      "sha256": "5e780cddf0ef1f3e62e3b258375109f0b8d76c9d4a933f0fcbcff6fa21ff9cb4",
+      "size_bytes": 272333,
+      "kind": "image",
+      "role": "lineup",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_06.jpg",
+      "sha256": "ea5d15766562291146b0b78becb56dcf9041ae560e93a6a1cf66b934cbea0c9e",
+      "size_bytes": 224234,
+      "kind": "image",
+      "role": "ramp, carousel",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_07.jpg",
+      "sha256": "c34cd19aaa5ba8436a9774bec57fd96e3ba8d64f44fcafd3f95019761c7db1a0",
+      "size_bytes": 301000,
+      "kind": "image",
+      "role": "carousel",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "photos/look_08.jpg",
+      "sha256": "0e104cbd382e8a1792d6e753bbd7a63b15dff5bd78a4b010b2d9b25329e28e15",
+      "size_bytes": 324477,
+      "kind": "image",
+      "role": "spare",
+      "width": 1200,
+      "height": 1800
+    },
+    {
+      "path": "audio/beat_125bpm.m4a",
+      "sha256": "0e7deaec1ec310b812fbf7b15606ff338dfa0ab202e6ca77981f6a4c06e95155",
+      "size_bytes": 795881,
+      "kind": "audio",
+      "role": "music",
+      "duration_s": 30.72
+    }
+  ],
+  "edits": [],
+  "note": "Seven clips, eight photos and one instrumental, shot and recorded for this repository. Clips are 1080x608; six are graded to Rec.709 and one (grade) is left in camera log. Photos are 1200x1800. A role names the demo edits that use the file; spare files are there for your own edits. README.md says what each file is for; LICENSE-MEDIA.md says what the license allows."
+}

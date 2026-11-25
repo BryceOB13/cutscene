@@ -13,6 +13,9 @@
     "look_03": {
       "path": "photos/look_03.jpg"
     },
+    "look_04": {
+      "path": "photos/look_04.jpg"
+    },
     "look_06": {
       "path": "photos/look_06.jpg"
     },
@@ -20,77 +23,78 @@
       "path": "photos/look_07.jpg"
     }
   },
+  "looks": {
+    "shoot": {
+      "intent": "One grade for every slide: 4 percent more contrast and 4 percent less color, so the five camera JPEGs read as one set.",
+      "filters": [
+        {
+          "name": "eq",
+          "args": {
+            "contrast": 1.04,
+            "saturation": 0.96
+          }
+        }
+      ]
+    }
+  },
   "slides": [
     {
       "id": "s1",
       "source": "look_01",
-      "crop": [
-        0,
-        112,
-        900,
-        1124
-      ],
+      "crop": [0, 150, 1200, 1500],
       "alt": "One person standing square to the camera, knees up, neutral face.",
-      "reason": "The front look leads."
+      "reason": "The front look leads and is the cover: the subject faces the camera, the whole outfit in the 4:5 window.",
+      "look": "shoot"
     },
     {
       "id": "s2",
       "source": "look_02",
-      "crop": [
-        0,
-        112,
-        900,
-        1124
-      ],
-      "alt": "The same person from the back, the print on the back readable.",
-      "reason": "Turns to the back print."
+      "crop": [0, 150, 1200, 1500],
+      "alt": "One person from the back, the print on the back readable.",
+      "reason": "Turns to the back print, the same framing so the swipe reads as one person turning.",
+      "look": "shoot"
     },
     {
       "id": "s3",
       "source": "look_03",
-      "crop": [
-        0,
-        112,
-        900,
-        1124
-      ],
+      "crop": [60, 200, 1080, 1350],
       "alt": "One person from the waist up, the front print readable.",
-      "reason": "Closer on the front print."
+      "reason": "Waist up, a tighter crop on the front print.",
+      "look": "shoot"
     },
     {
       "id": "s4",
-      "source": "look_06",
-      "crop": [
-        0,
-        112,
-        900,
-        1124
-      ],
-      "alt": "One person from the back with hands behind the head.",
-      "reason": "A second back view."
+      "source": "look_04",
+      "crop": [0, 150, 1200, 1500],
+      "look": "shoot",
+      "alt": "One person from the knees up, facing the camera, hands at the hips.",
+      "reason": "Back to the front with a different stance, so the set alternates front and back."
     },
     {
       "id": "s5",
+      "source": "look_06",
+      "crop": [0, 150, 1200, 1500],
+      "alt": "One person from the back with hands behind the head.",
+      "reason": "A second back view, hands behind the head, for a different shape.",
+      "look": "shoot"
+    },
+    {
+      "id": "s6",
       "source": "look_07",
-      "crop": [
-        0,
-        112,
-        900,
-        1124
-      ],
-      "alt": "Two people in profile turned toward each other.",
-      "reason": "Closes on the pair."
+      "crop": [0, 150, 1200, 1500],
+      "alt": "Two people turned toward each other, faces in profile, one arm over the other's shoulder.",
+      "reason": "Closes on the pair, the only frame with two people.",
+      "look": "shoot"
     }
   ],
   "cover": "s1",
-  "caption": "Front, back, together. Five frames from one shoot.",
-  "hashtags": [
-    "cutscene"
-  ],
+  "caption": "Front, back, together. Six frames from one shoot, one grade.",
+  "hashtags": ["cutscene"],
   "storyboard": [
     "Lead with the front look.",
     "Turn to the back print.",
-    "Step closer on the front.",
+    "Step closer on the front print.",
+    "Back to the front, a new stance.",
     "A second back view.",
     "Close on the pair."
   ]

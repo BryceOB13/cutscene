@@ -1,0 +1,50 @@
+name: Bug report
+description: A command, tool, render, check or export did something wrong.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security problem, use the Security tab's private report instead (see SECURITY.md). Do not attach footage of people who have not agreed to it being public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The command or tool call, and the smallest edit list that shows it. If you can, reproduce it on the sample media in examples/media or on the generated test set.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The result envelope or error, as printed. Remove any paths or names you do not want public.
+      render: json
+  - type: textarea
+    id: doctor
+    attributes:
+      label: cutscene doctor
+      description: The output of `uv run cutscene doctor`, and `uv run cutscene --version`.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where you ran it
+      options:
+        - CLI
+        - MCP server (Claude Code)
+        - MCP server (Codex)
+        - MCP server (another client)
+        - Python API
+        - Benchmark
+    validations:
+      required: true

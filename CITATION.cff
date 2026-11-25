@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use cutscene in your work, please cite it as below."
+type: software
+title: "cutscene: video and photo editing for coding agents, without generated pixels"
+abstract: >-
+  cutscene lets a coding agent edit real video and photos. The agent writes an
+  edit decision list (edl/1, JSON); cutscene validates it, renders it from the
+  person's own footage with ffmpeg, writes one provenance row per output frame,
+  measures the result with checks, and reports what the edit cost in tokens,
+  dollars and minutes. It ships as a Python package, a CLI and an MCP server,
+  with a benchmark harness for comparing agents on editing tasks.
+authors:
+  - family-names: Bailey
+    given-names: Bryce
+version: 0.1.0.dev0
+license: MIT
+repository-code: "https://github.com/BryceOB13/cutscene"
+keywords:
+  - video editing
+  - coding agents
+  - edit decision list
+  - ffmpeg
+  - model context protocol
+  - benchmark

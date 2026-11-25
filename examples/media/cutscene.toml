@@ -1,0 +1,14 @@
+# Configuration for running the demo edits by hand from this folder.
+#
+#   cd examples/media
+#   uv run cutscene validate ../demo/lineup_reel.json
+#
+# The edit lists in ../demo name their media relative to this folder
+# (clips/..., photos/..., audio/...), so commands run from here. Relative paths
+# in this file resolve against this folder. cutscene finds the file because it
+# is ./cutscene.toml in the working directory.
+
+[roots]
+footage = [".", "../demo"]   # read-only: the media and the edit lists
+output = "../../out"         # the one writable folder: out/ at the repository root
+packs = ["../../packs"]      # packs/example-studio

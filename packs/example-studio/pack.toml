@@ -1,35 +1,50 @@
+# The example pack: the house style of a fictional studio, as cutscene reads it.
+# Copy this folder to local/packs/<your-name>/, change the values below, and run
+#   uv run cutscene context <your-name>
+# to see the brief an agent gets. Field reference: pack/1, printed by
+#   uv run cutscene schema pack
 schema = "pack/1"
-name = "example-studio"
-version = "2026.11.23"
-description = "House style of a synthetic studio, for the demo and the tests."
+name = "example-studio"           # what an edit list names in "pack": "example-studio"
+version = "2026.11.23"            # shown in the brief as example-studio@2026.11.23
+# The description is the first line of the brief, so it stays short.
+description = "House style of a fictional studio. Copy it to start your own."
 
+# Every pixel value in this file is measured on this canvas. On another master
+# size the value scales: on a 360x640 master, x = 60 becomes x = 20.
 [canvas]
 width = 1080
 height = 1920
 
 [brand]
+# Color names that captions, cards and templates use: "accent", "ink", "ground".
 colors = { accent = "#F2C14E", ink = "#FFFFFF", ground = "#000000" }
+# The logo bug and where it sits. on_screen = "always" makes the logo_persistent
+# check look for it in sampled frames of the whole edit, end card included.
 logo = { file = "logos/bug.png", x = 60, y = 350, w = 180, on_screen = "always" }
+# Text and faces stay inside this box. The caption_safe_area rule checks cues
+# against it; the space above and below is where platform buttons sit.
 safe_area = { top = 220, bottom = 1500, left = 60, right = 1020 }
 
+# The default caption style. A style file in captions/ (pack:captions/<name>)
+# overrides these keys for the edits that name it.
 [captions]
-size_px = 46
-center_y = 1350
-max_chars_per_line = 30
-max_lines = 2
-case = "sentence"
-emphasis = { color = "accent", max_per_cue = 1 }
+size_px = 46                      # text height on the canvas above
+center_y = 1350                   # vertical center of the caption block
+max_chars_per_line = 30           # the caption_chars rule
+max_lines = 2                     # the caption_lines rule
+case = "sentence"                 # sentence, upper, lower or as_written
+emphasis = { color = "accent", max_per_cue = 1 }   # emphasized words per cue, and their color
 
 [audio]
-lufs = -14.0
-true_peak_db = -1.0
-music_under_voice_db = 12
-voice_highpass_hz = 80
+lufs = -14.0                      # integrated loudness of the master
+true_peak_db = -1.0               # ceiling after encoding; the true_peak check
+music_under_voice_db = 12         # how far music sits under speech; music_under_voice
+voice_highpass_hz = 80            # high-pass on the voice track
 
 [edit]
-open_on_first_word = true
-jump_cut_punch_in = [1.08, 1.12]
+open_on_first_word = true         # a talking cut opens on the first spoken word; speech_at_start
+jump_cut_punch_in = [1.08, 1.12]  # zoom range for the punch-in that hides a jump cut
 
 [copy]
-banned_words = ["synergy", "game-changer", "revolutionary"]
-spelling = ["cutscene"]
+banned_words = ["synergy", "game-changer", "revolutionary"]   # never in captions, cards or copy
+spelling = ["cutscene"]           # names that must be spelled exactly like this
