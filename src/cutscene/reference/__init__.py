@@ -413,12 +413,19 @@ def refs_list_command(argv: list[str], ctx: ToolContext) -> int:
 
 
 def _require_ref(ref: str, config: Config) -> Path:
+    missing = NotFound(
+        f"no reference {ref!r} in the cache", fix="run cutscene refs list to see the ids"
+    )
+    if not _REF_ID.match(ref):
+        raise missing
     folder = reference_dir(config, ref)
-    if not _REF_ID.match(ref) or not (folder / "profile.json").is_file():
-        raise NotFound(
-            f"no reference {ref!r} in the cache", fix="run cutscene refs list to see the ids"
-        )
+    if not (folder / "profile.json").is_file():
+        raise missing
     return folder
+
+
+def _wants_help(argv: list[str]) -> bool:
+    return bool(argv) and argv[0] in ("-h", "--help")
 
 
 @command(
@@ -430,6 +437,9 @@ def refs_show_command(argv: list[str], ctx: ToolContext) -> int:
     from cutscene.reference.measure import unmeasured_lines
     from cutscene.reference.models import ReferenceProfile
 
+    if _wants_help(argv):
+        sys.stdout.write("usage: cutscene refs show REF\n")
+        return 0
     if len(argv) != 1:
         sys.stderr.write("usage: cutscene refs show REF\n")
         return 2
@@ -460,6 +470,9 @@ def refs_show_command(argv: list[str], ctx: ToolContext) -> int:
 @command("refs rm", summary="Delete a measured reference from the cache.")
 def refs_rm_command(argv: list[str], ctx: ToolContext) -> int:
     """``cutscene refs rm REF``."""
+    if _wants_help(argv):
+        sys.stdout.write("usage: cutscene refs rm REF\n")
+        return 0
     if len(argv) != 1:
         sys.stderr.write("usage: cutscene refs rm REF\n")
         return 2

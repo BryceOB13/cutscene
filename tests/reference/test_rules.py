@@ -246,3 +246,19 @@ def test_refs_commands_list_show_merge_and_rm(
     assert rm is not None and rm.fn([ref2], ctx) == 0
     capsys.readouterr()
     assert lst.fn([], ctx) == 0 and "1 references" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["refs show", "refs rm"])
+def test_refs_show_and_rm_print_usage_for_help_and_refuse_a_bad_id(
+    name: str, tool_config: Config, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import cutscene.reference  # noqa: F401 - registers the commands
+
+    ctx = ToolContext.create(tool_config)
+    cmd = get_command(name)
+    assert cmd is not None
+    for flag in ("--help", "-h"):
+        assert cmd.fn([flag], ctx) == 0
+        assert capsys.readouterr().out == f"usage: cutscene {name} REF\n"
+    assert cmd.fn(["../not-an-id"], ctx) != 0
+    assert '"not_found"' in capsys.readouterr().out
