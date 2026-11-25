@@ -492,3 +492,25 @@ def test_ffmpeg_error_envelope_carries_a_short_tail() -> None:
     tail = envelope.error.details["stderr_tail"].splitlines()
     assert len(tail) <= reg.MAX_STDERR_LINES and tail[-1] == "line 199"
     assert len(envelope.error.message) <= 600
+
+
+def test_attached_images_never_reach_another_envelope(ctx: reg.ToolContext) -> None:
+    # CI (macOS, Nov 24): a refused contact_sheet envelope carried the image of
+    # an earlier test's sheet. Images were kept in a table keyed by
+    # id(envelope); an envelope nobody read was collected and a new one reused
+    # its id. They now live on the envelope.
+    @reg.tool(name="zz_picture", summary="Attach an image.", input=EchoIn, output=EchoOut)
+    def zz_picture(args: EchoIn, ctx: reg.ToolContext) -> Any:
+        return reg.ToolResult(result=EchoOut(text=args.text, count=1), images=["/tmp/x.png"])
+
+    try:
+        for _ in range(200):
+            reg.call_tool("zz_picture", {"text": "a"}, ctx)  # never read, then collected
+            refused = reg.call_tool("zz_picture", {"text": 5}, ctx)
+            assert refused.status == "error"
+            assert reg.images_of(refused) == []
+        kept = reg.call_tool("zz_picture", {"text": "a"}, ctx)
+        assert reg.images_of(kept) == ["/tmp/x.png"]
+        assert reg.images_of(kept) == []
+    finally:
+        reg.unregister("zz_picture")

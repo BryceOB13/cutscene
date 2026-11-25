@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generic, TypeVar, cast
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from cutscene import safefs
 from cutscene.config import Config, cache_key, default_config
@@ -218,6 +218,8 @@ class Envelope(Model):
         default=None, description="Path of the receipt file, for tools that write one."
     )
     elapsed_ms: int = Field(default=0, ge=0, description="Wall time of the call in milliseconds.")
+    _images: list[str] = PrivateAttr(default_factory=list)
+    """Image files the tool attached; read once with :func:`images_of`. Not part of the JSON."""
 
     @property
     def ok(self) -> bool:
@@ -1328,20 +1330,20 @@ def call_tool(
             ctx.logger.exception("tool %s failed", name)
     _log_call(ctx, name, envelope, images)
     if images:
-        _IMAGES[id(envelope)] = images
+        envelope._images = list(images)
     return envelope
-
-
-_IMAGES: dict[int, list[str]] = {}
 
 
 def images_of(envelope: Envelope) -> list[str]:
     """The image files a tool attached to the envelope :func:`call_tool` just returned.
 
     The MCP server calls this once, right after ``call_tool``, to attach each
-    file as an image block. The entry is removed when it is read.
+    file as an image block. The list is cleared when it is read. It is held on
+    the envelope itself: a table keyed by ``id(envelope)`` handed a refused
+    envelope the images of an earlier, collected one whose id it reused.
     """
-    return _IMAGES.pop(id(envelope), [])
+    images, envelope._images = envelope._images, []
+    return images
 
 
 # ---------------------------------------------------------------- JSON Schema export
