@@ -1,7 +1,7 @@
 """Measuring a reference: the analyzer pipeline, ``measure_style`` and ``analyze``.
 
-Owned by module R1. The pipeline is REFERENCE_EDITS.md revision 2, section
-3.7, steps 1 to 8:
+Owned by module R1. The pipeline has eight steps (docs/reference-edits.md
+describes what each measures):
 
 1. Probe and hash; frame times from timestamps; the active picture from
    ``cropdetect`` (letterboxing is a trait); the color group unmeasured for an

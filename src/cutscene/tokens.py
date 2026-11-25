@@ -9,7 +9,7 @@ and tests measure the real size with :func:`count_tokens`.
 machine, so a tool's output does not change with what is installed.
 :func:`count_tokens` uses tiktoken's ``o200k_base`` encoding when tiktoken is
 installed (it is in the ``dev`` extra). That encoding is the comparison point
-DESIGN.md section 6 names for the tool list; it is not what any one provider
+docs/mcp.md names for the tool list; it is not what any one provider
 bills.
 """
 

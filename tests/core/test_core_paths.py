@@ -1,6 +1,6 @@
 """Regression tests: the core modules never read or write outside the roots, and delete only their own files.
 
-Each test is one reproduction from the cross-vendor review of wave 1 (commit
+Each test is one reproduction from the first code review of the core modules (commit
 6ae2b95), turned around: the reproduction showed a file outside the roots
 written, overwritten, deleted or read, and the test asserts that it is not.
 Every link and every outside file lives inside the test's own ``tmp_path``.

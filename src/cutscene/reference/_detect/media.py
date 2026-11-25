@@ -30,7 +30,7 @@ import numpy as np
 
 from cutscene.config import Config
 from cutscene.core import ffmpeg as ff
-from cutscene.errors import InvalidInput, ToolError, Unavailable
+from cutscene.errors import InvalidInput, ToolError, Unavailable, install_hint
 
 __all__ = [
     "HDR_TRANSFERS",
@@ -73,7 +73,7 @@ def cv() -> Any:
             "Measuring a reference needs OpenCV, which is not installed.",
             feature="cv2",
             code="reference_extra_missing",
-            fix="pip install 'cutscene[reference]'",
+            fix=install_hint("reference"),
         ) from None
 
 

@@ -1,6 +1,6 @@
 """Validator rules for a style: ``style_issues`` and ``reference_hashes``, for module M4.
 
-Owned by module R1. REFERENCE_EDITS.md revision 2, section 4.3. Each rule
+Owned by module R1 (docs/reference-edits.md). Each rule
 reads the edit list, compares one value with a style target of confidence 0.3
 or more, and returns an :class:`Issue` whose ``fix`` names a field and a value
 that would pass. Target rules are warnings unless the pack marks the target

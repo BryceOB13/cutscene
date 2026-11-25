@@ -1,6 +1,6 @@
 """Small fakes the M6 tests share: a context pack built on disk and a render plan built from the layout.
 
-The pack mirrors the example pack's settings (DESIGN.md section 9) so the
+The pack mirrors the example pack's settings (docs/packs.md) so the
 tests do not depend on the pack module or on files another module ships. The
 plan holds what ``cutscene.core.render.build_plan`` would put there for
 these tests: the layout's segments, the renditions and optional beats.

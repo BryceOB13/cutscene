@@ -753,7 +753,7 @@ def _node_major() -> int:
 def test_ten_frames_rendered_by_remotion_show_the_frame_maps_source_frames(
     remotion_project: Path, synth_set: Any
 ) -> None:
-    """The neighbor test of DESIGN.md section 5.8, exact on the generated set through frame ids."""
+    """The neighbor test of docs/checks.md, exact on the generated set through frame ids."""
     from PIL import Image
 
     from cutscene.core.synth import read_frame_id, split_frame_id

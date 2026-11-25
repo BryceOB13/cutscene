@@ -24,7 +24,7 @@ from typing import Any, cast
 
 import numpy as np
 
-from cutscene.errors import InvalidInput, Unavailable
+from cutscene.errors import InvalidInput, Unavailable, install_hint, reinstall_hint
 from cutscene.schemas.transcript import TranscriptSegment, Word
 
 __all__ = [
@@ -65,8 +65,8 @@ def install_fix(engine: str | None = None) -> str:
     if engine == "whisper.cpp":
         return "brew install whisper-cpp (or build whisper.cpp and put whisper-cli on PATH)"
     if engine == "mlx-whisper" or (engine is None and apple_silicon()):
-        return "pip install 'cutscene[asr-mlx]'"
-    return "pip install 'cutscene[asr]'"
+        return install_hint("asr-mlx")
+    return install_hint("asr")
 
 
 def module_present(name: str) -> bool:
@@ -96,7 +96,7 @@ def loudness_module() -> ModuleType:
         raise Unavailable(
             f"transcribe needs cutscene.core.loudness to decode audio and find speech edges, and it did not load: {exc}",
             feature="asr",
-            fix="install a complete build of cutscene (pip install -U cutscene)",
+            fix=f"install a complete build of cutscene ({reinstall_hint()})",
         ) from None
 
 

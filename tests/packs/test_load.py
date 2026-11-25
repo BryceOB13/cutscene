@@ -299,7 +299,11 @@ def test_load_context_returns_counts_frames_and_a_detail_file(
     assert [t.name for t in doc.targets] == [t.name for t in bundle.style.targets]
     assert {a.path for a in doc.assets} == {a.path for a in bundle.assets if a.role != "note"}
     assert all(len(a.sha256) == 64 and a.license for a in doc.assets)
-    assert doc.corrections and doc.brief is None
+    # The pack's reference frames are named by absolute path when the pack sits outside
+    # the project, so a checkout in a deep folder spends more of the budget on them and
+    # the brief may be cut. The detail file keeps the whole brief exactly when it was.
+    assert doc.corrections
+    assert (doc.brief is None) == (not result.get("truncated", False))
     assert "/.cache/context/" in "/" + result["detail"]
     again = call_tool("load_context", {"pack": "example-studio"}, ctx)
     assert again.to_compact_dict()["result"] == envelope.to_compact_dict()["result"]

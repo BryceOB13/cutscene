@@ -1,4 +1,4 @@
-"""``cutscene bench export --harbor``: a task as a Harbor task folder (DESIGN.md section 11.8).
+"""``cutscene bench export --harbor``: a task as a Harbor task folder (docs/benchmark.md).
 
 Module B1 (docs/internals/contracts.md section 8). The folder holds:
 
@@ -31,8 +31,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from cutscene import __version__
 from cutscene.config import Config, explicit_config
+from cutscene.errors import REPOSITORY_URL
 from cutscene.schemas.cost import DEFAULT_PROFILE
 from cutscene.schemas.task import Task
 
@@ -42,8 +42,8 @@ from .tasks import CUTSCENE_TOML, canary_line, deliverable_kind, instruction, ta
 __all__ = ["export_harbor", "verify_revision"]
 
 DOCKERFILE = """FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir "cutscene=={version}"
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg git && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir "cutscene @ git+{repository}"
 WORKDIR /task
 RUN cutscene bench prep synthetic --sets /opt/sets \\
  && mkdir -p /task/footage /task/out \\
@@ -55,7 +55,7 @@ RUN cd /task \\
  && packs="$(python3 -c 'import json; from cutscene.config import data_dir; print(json.dumps(str(data_dir("packs"))))')" \\
  && sed -i "s|^packs = \\[\\]|packs = [$packs]|" cutscene.toml
 """
-"""The image: ffmpeg, cutscene, the generated set in ``/task/footage``, and ``cutscene.toml`` with the shipped packs listed."""
+"""The image: ffmpeg, cutscene installed from its repository (it has no PyPI release), the generated set in ``/task/footage``, and ``cutscene.toml`` with the shipped packs listed."""
 
 DOCKERFILE_BASE = """COPY base /task/base
 RUN cd /task \\
@@ -205,7 +205,7 @@ def export_harbor(task: Task, out_dir: Path, *, config: Config) -> Path:
         shutil.rmtree(footage.root, ignore_errors=True)
     _write(target / "instruction.md", brief.rstrip() + f"\n\n<!-- {canary} -->\n")
     _write(target / "task.toml", _task_toml(task, canary))
-    dockerfile = DOCKERFILE.format(version=__version__)
+    dockerfile = DOCKERFILE.format(repository=REPOSITORY_URL)
     if kind == "revision":
         dockerfile += DOCKERFILE_BASE
         for folder in (target / "environment" / "base", target / "tests" / "base"):

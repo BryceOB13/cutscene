@@ -11,7 +11,7 @@ The handoff is the folder an agent starts in. ``write_handoff`` writes its
 ``instruction.md`` (the brief: guide, job, requirements, materials, pack,
 scoring and budget, all filled in), copies ``task.toml``, and for the tooled
 variant adds a ``cutscene`` command and a ``cutscene.toml``. The brief is
-cache-friendly (TOKEN_EFFICIENCY.md rule 17): it holds no date, time, run id,
+cache-friendly (docs/profiles.md): it holds no date, time, run id,
 random id, absolute path or temporary path, and the same task, pack, profile,
 guide setting, budget and footage give the same bytes, so ``brief_sha256`` is
 equal across the repetitions of one cell.
@@ -93,7 +93,7 @@ Every command's output stays in your context and is re-read on every later turn.
 
 Run ffmpeg with `-hide_banner -loglevel error -nostats`.
 """
-"""The shell arm's guide, TOKEN_EFFICIENCY.md appendix B. It states the quality profile's numbers."""
+"""The shell arm's guide. It states the quality profile's numbers."""
 
 SHELL_GUIDE_SHA256 = "79a38e1a843c28345dcb9c19d708b225c7bb8c7e93caa55638d14a98faf755e0"
 """The shell guide is frozen by this hash (376 o200k tokens); a test holds both."""
@@ -116,14 +116,14 @@ WORKING_METHOD = (
     "once; write the whole plan in one file; render a draft and compare it with every requirement "
     "above; fix every problem in one pass; render the final last."
 )
-"""The guided variant's paragraph (DESIGN.md section 11.3). lean leaves it out."""
+"""The guided variant's paragraph (docs/benchmark.md). lean leaves it out."""
 
 QUALITY_LINES = (
     "Clip choice and framing are scored on this footage. A clip is a reject when it is out of focus, "
     "shaken, badly exposed, caught mid-blink or mid-turn, or shows crew, gear or an empty frame. "
     "Framing is scored by whether the subject stays inside every crop of every rendition."
 )
-"""What every aesthetic brief says about the hidden quality map (DESIGN.md section 5.12)."""
+"""What every aesthetic brief says about the hidden quality map (docs/checks.md)."""
 
 
 # ---------------------------------------------------------------- profiles (T1)
@@ -542,7 +542,7 @@ def instruction(
 ) -> str:
     """The brief, every field filled. The same arguments give the same text.
 
-    Order, so the stable parts lead (TOKEN_EFFICIENCY.md section 2.13): the
+    Order, so the stable parts lead (docs/profiles.md): the
     guide (when on), the task's own words, the requirements from its spec,
     the working method (every variant but ``lean``), what the agent has, what
     to hand in, the scoring note of an aesthetic task, the pack's part (M10's

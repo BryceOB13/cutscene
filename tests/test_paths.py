@@ -675,9 +675,9 @@ def test_links_an_export_makes_are_tracked_and_cleared(conf: cfg.Config, tree: P
     assert (tree / "footage" / "deep").is_dir()
 
 
-# ---------------------------------------------------------------- review of wave 1: S1, S2 and envelopes
+# ---------------------------------------------------------------- first code review: S1, S2 and envelopes
 #
-# Each test below reproduces a finding of the cross-vendor review of wave 1
+# Each test below reproduces a finding of the first code review of the core modules
 # (commit 6ae2b95), where the bad behaviour was observed. Every one fails on
 # that commit's config.
 

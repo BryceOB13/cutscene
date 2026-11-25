@@ -1,6 +1,6 @@
 """pack/1: a context pack's files as models.
 
-A pack is a folder (DESIGN.md section 9)::
+A pack is a folder (docs/packs.md)::
 
     packs/<name>/
       pack.toml        Pack: name, version, brand, caption, audio, edit and copy rules
@@ -132,7 +132,7 @@ STYLE_TARGETS: dict[str, str] = {
 ``packs.derive`` (from past timelines) and ``reference`` (from a reference
 video) both write these names, so a target means the same thing whichever
 produced it. The first 23 come from edit lists and renders; the rest are the
-names of REFERENCE_EDITS.md section 3.3 that the reference analyzer measures on
+names of docs/reference-edits.md that the reference analyzer measures on
 a rendered file. A pack may carry other names; they are reported and not checked.
 """
 

@@ -4,7 +4,7 @@ Two budgets shape this file.
 
 The tool list. An MCP client may send every tool's schema to the model on
 every turn, so the whole ``tools/list`` response has a 3,000 token budget
-(DESIGN.md section 6) and a test counts it. Input descriptions are short on
+(docs/mcp.md) and a test counts it. Input descriptions are short on
 purpose. An edit list is passed as a path or an inline object and validated
 inside the tool; its schema is never embedded in a tool's input schema.
 

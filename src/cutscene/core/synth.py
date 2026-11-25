@@ -11,7 +11,7 @@ sample set of real footage instead. The set has
   phone clip) and one clip whose audio is digital silence;
 - a "speech" track of tone bursts, one burst per word, as a WAV file and as
   the audio of the talking-head clip, with a transcript fixture in the
-  ``segments[].words[]`` format of DESIGN.md section 5.2;
+  ``segments[].words[]`` format of ``transcript/1``;
 - a music track with a known tempo and its beat grid, written as a ``beats/1``
   document (:class:`cutscene.schemas.audio.BeatGrid`);
 - three photos, one with an EXIF orientation tag;

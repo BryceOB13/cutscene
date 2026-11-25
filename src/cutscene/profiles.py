@@ -271,7 +271,7 @@ PROFILE_SETTINGS: Mapping[Profile, ProfileSettings] = MappingProxyType(
         ),
     }
 )
-"""The table of TOKEN_EFFICIENCY.md section 2.15, one row per canonical profile.
+"""The table of docs/profiles.md, one row per canonical profile.
 
 The round caps, the ``lean`` budget multiple and the transcript budgets are
 starting values that the benchmark resets. A value moves into ``quality``
@@ -479,7 +479,7 @@ def _guide_lines(row: ProfileSettings) -> list[str]:
 def guide(profile: Profile) -> str:
     """The agent guide for a profile: one page, at most :data:`GUIDE_BUDGET` tokens, ending in a newline.
 
-    It is TOKEN_EFFICIENCY.md appendix A built from one template; lines 3, 6
+    It is built from one template (docs/profiles.md shows it); lines 3, 6
     and 7 differ by profile and take their numbers from
     :data:`PROFILE_SETTINGS`. It names only tools, fields and commands that
     exist: step 5 asks for ``render`` with the task when ``RenderInput`` has
@@ -521,7 +521,7 @@ ERROR_BUDGET = 500
 """Most tokens of an envelope that is not ``ok``. An invalid payload's issues are counted per issue instead (:func:`error_budget`)."""
 
 RESULT_CEILING_TOKENS = 14_000
-"""No argument value lets one result pass this many ``o200k_base`` tokens (TOKEN_EFFICIENCY.md section 2.5)."""
+"""No argument value lets one result pass this many ``o200k_base`` tokens (docs/profiles.md)."""
 
 RESULT_CEILING_CHARS = 48_000
 """No argument value lets one result's compact JSON pass this many characters."""
@@ -590,7 +590,7 @@ RESULT_BUDGETS: Mapping[str, ResultBudget] = MappingProxyType(
         )
     )
 )
-"""Result budgets by tool or command name: docs/internals/contracts.md section 2 and the bounds of TOKEN_EFFICIENCY.md section 2.5."""
+"""Result budgets by tool or command name: docs/internals/contracts.md section 2 and the bounds of docs/profiles.md."""
 
 
 def budget_for(

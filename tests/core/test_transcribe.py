@@ -25,7 +25,7 @@ from cutscene.core.asr import faster_whisper as fw_engine
 from cutscene.core.asr import mlx_whisper as mlx_engine
 from cutscene.core.asr import whisper_cpp
 from cutscene.core.synth import SynthSet
-from cutscene.errors import InvalidInput, NotFound, Unavailable
+from cutscene.errors import InvalidInput, NotFound, Unavailable, install_hint
 from cutscene.schemas.tools import TranscribeOutput
 from cutscene.schemas.transcript import (
     EngineStatus,
@@ -307,7 +307,7 @@ def test_engine_not_installed_raises_unavailable_with_install_command(
     with pytest.raises(Unavailable) as info:
         asr.pick_engine("faster-whisper", tool_config)
     assert info.value.feature == "asr"
-    assert info.value.fix == "pip install 'cutscene[asr]'"
+    assert info.value.fix == install_hint("asr")
 
     monkeypatch.setattr(whisper_cpp, "binary", lambda: None)
     with pytest.raises(Unavailable) as info:
@@ -318,12 +318,12 @@ def test_engine_not_installed_raises_unavailable_with_install_command(
     monkeypatch.delenv(asr.ENV_ASR_ENGINE, raising=False)
     with pytest.raises(Unavailable) as info:
         asr.pick_engine(None, tool_config)
-    assert "pip install 'cutscene[asr" in (info.value.fix or "")
+    assert "--extra asr" in (info.value.fix or "")
 
     ctx = ToolContext.create(tool_config, surface="test")
     env = call_tool("transcribe", {"paths": ["clips/talk.mp4"], "engine": "faster-whisper"}, ctx)
     assert env.status == "unavailable"
-    assert env.error is not None and env.error.fix == "pip install 'cutscene[asr]'"
+    assert env.error is not None and env.error.fix == install_hint("asr")
     assert env.exit_code() == 4
 
 

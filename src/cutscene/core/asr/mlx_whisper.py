@@ -1,6 +1,6 @@
 """The mlx-whisper engine: Whisper on the GPU of an Apple Silicon Mac. Owned by module M2.
 
-Install with ``pip install 'cutscene[asr-mlx]'``. The default model is
+Needs the ``asr-mlx`` extra. The default model is
 ``large-v3-turbo`` (Hugging Face repository
 ``mlx-community/whisper-large-v3-turbo``, about 1.6 GB). A model is given as a
 short name (``large-v3-turbo``, ``large-v3``, ``medium``, ``small.en`` and so
@@ -32,7 +32,7 @@ from cutscene.core.asr.common import (
     package_version,
     segments_from_dicts,
 )
-from cutscene.errors import CutsceneError, ToolError, Unavailable
+from cutscene.errors import CutsceneError, ToolError, Unavailable, install_hint
 from cutscene.schemas.transcript import EngineStatus, TranscriptSegment
 
 _log = logging.getLogger("cutscene.asr")
@@ -92,7 +92,7 @@ class MlxWhisperEngine:
                 available=False,
                 model=name,
                 detail="mlx-whisper runs on Apple Silicon Macs only",
-                fix="use faster-whisper: pip install 'cutscene[asr]'",
+                fix="use faster-whisper: " + install_hint("asr"),
             )
         if not module_present("mlx_whisper"):
             return EngineStatus(

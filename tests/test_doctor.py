@@ -108,3 +108,22 @@ def test_fetch_and_ping_need_their_modules(tmp_path: Path) -> None:
         with pytest.raises(Unavailable) as err:
             doctor.ping(ctx)
         assert err.value.feature == "bench.isolation"
+
+
+def test_install_hints_name_a_command_that_exists_for_this_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cutscene import errors
+
+    # In a clone the extra comes from uv, kept inexact so earlier extras stay.
+    monkeypatch.setattr(errors, "_in_checkout", lambda: True)
+    assert errors.install_hint("asr") == "uv sync --inexact --extra asr"
+    assert errors.reinstall_hint() == "uv sync --reinstall-package cutscene"
+    # Anywhere else it is installed from the repository, since there is no PyPI release.
+    monkeypatch.setattr(errors, "_in_checkout", lambda: False)
+    assert errors.install_hint("otio") == (
+        "pip install 'cutscene[otio] @ git+https://github.com/BryceOB13/cutscene'"
+    )
+    assert errors.reinstall_hint().endswith(
+        "'cutscene @ git+https://github.com/BryceOB13/cutscene'"
+    )

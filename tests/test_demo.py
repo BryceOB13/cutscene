@@ -710,3 +710,40 @@ def test_the_command_prints_a_table_or_one_json_line(
     assert asked[-1] == tmp_path / "out" / "demo"
     assert out.count("\n") == 1
     assert demo.DemoReport.model_validate(json.loads(out)) == canned
+
+
+def test_a_render_line_counts_hard_checks_apart_from_style_targets(tmp_path: Path) -> None:
+    report = {
+        "checks": [
+            {"name": "container", "layer": "delivery", "hard": True, "ok": True},
+            {"name": "loudness", "layer": "delivery", "hard": True, "ok": True},
+            {"name": "style_dissolve_share", "layer": "style", "hard": False, "ok": False},
+            {"name": "style_cuts_per_minute", "layer": "style", "hard": False, "ok": True},
+            {"name": "style_punch_in_median", "layer": "style", "hard": False, "skipped": "x"},
+        ]
+    }
+    (tmp_path / "checks.json").write_text(json.dumps(report), encoding="utf-8")
+    result = {
+        "files": [{}],
+        "frames": 30,
+        "duration_s": 1.0,
+        "checks": {"passed": 3, "total": 5, "report": "checks.json"},
+    }
+    line = demo._summary("render", result, base=tmp_path)
+    assert line.endswith("hard checks 2 of 2, style targets 1 of 3")
+    # Without a readable report the line falls back to the counts in the result.
+    assert demo._summary("render", result, base=tmp_path / "missing").endswith(
+        "checks 3 of 5 passed"
+    )
+    assert demo._summary("render", result).endswith("checks 3 of 5 passed")
+
+
+def test_the_estimate_line_names_the_model_it_priced() -> None:
+    result = {
+        "label": "range from 3 reference jobs (min, max), not a forecast",
+        "total_tokens": {"low": 2_008_000, "high": 9_793_000},
+        "list_usd": {"low": 0.37, "high": 1.76},
+    }
+    line = demo._summary("estimate_cost", result, payload={"model": "claude-sonnet-5-5"})
+    assert line.endswith("$0.37 to $1.76 at claude-sonnet-5-5 list prices")
+    assert demo._summary("estimate_cost", result).endswith("$0.37 to $1.76")

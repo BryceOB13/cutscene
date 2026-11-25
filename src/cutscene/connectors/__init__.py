@@ -10,7 +10,7 @@ target's own round trip must hold.
 
 Targets and their modules (``cutscene.schemas.export.EXPORT_TARGETS``):
 ``srt`` and ``vtt`` (:mod:`cutscene.connectors.srt`), ``otio``
-(:mod:`cutscene.connectors.otio`, needs ``pip install 'cutscene[otio]'``),
+(:mod:`cutscene.connectors.otio`, needs the ``otio`` extra),
 ``fcpxml`` (:mod:`cutscene.connectors.fcpxml`), ``capcut`` (module C3) and
 ``remotion`` (module C2). Each module is imported when its target is asked
 for.
@@ -57,6 +57,8 @@ from cutscene.errors import (
     PathRefused,
     Refused,
     Unavailable,
+    install_hint,
+    reinstall_hint,
 )
 from cutscene.safefs import short_path
 from cutscene.schemas.export import EXPORT_TARGETS, ExportRequest, ExportResult
@@ -69,8 +71,8 @@ if TYPE_CHECKING:
 
 __all__ = ["available_targets", "export", "export_tool", "output_name"]
 
-_INSTALL = {"otio": "pip install 'cutscene[otio]'"}
-_FULL_INSTALL = "install the complete cutscene package (pip install --upgrade cutscene)"
+_INSTALL = {"otio": install_hint("otio")}
+_FULL_INSTALL = f"install the complete cutscene package ({reinstall_hint()})"
 _TOOL_NOTES = 3
 _OPTION_NAMES_SHOWN = 8
 """Unknown option names an error names; the rest are counted."""

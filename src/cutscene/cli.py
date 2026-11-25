@@ -566,7 +566,7 @@ def _run_tool(
         else:
             envelope = call_tool(spec.name, payload, ctx)
     # An agent reading a pipe gets a passing ok result once, as one compact
-    # line, and nothing on stderr (TOKEN_EFFICIENCY.md rule 16). A failure
+    # line, and nothing on stderr (docs/profiles.md). A failure
     # keeps its one-line summary on stderr.
     passed = envelope.status == "ok" and (envelope.result or {}).get("ok") is not False
     piped_ok = _piped() and passed

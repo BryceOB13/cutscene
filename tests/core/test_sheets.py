@@ -376,7 +376,7 @@ def test_tool_statuses(tool_ctx: ToolContext) -> None:
     assert images_of(refused) == []
 
 
-# ---------------------------------------------------------------- regressions from the wave 1 review
+# ---------------------------------------------------------------- regressions from the first code review
 
 
 def _case(tmp_path: Path) -> tuple[Path, Path, Config, ToolContext]:

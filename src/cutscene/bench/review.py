@@ -1,6 +1,6 @@
 """The blind review page: every output under a 4-character code, scores exported, codes revealed last.
 
-The blind is a protocol (DESIGN.md section 11.4), and this module holds it:
+The blind is a protocol (docs/benchmark.md), and this module holds it:
 
 1. ``build_review`` writes a static page, ``index.html``, that shows each
    output under a random code and never a model name, a harness, a profile,

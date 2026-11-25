@@ -1,6 +1,6 @@
 """Error envelopes from real raise sites fit their budget and point to a detail file.
 
-The cross-vendor review of wave 1 (commit 6ae2b95) found that the registry
+the first code review of the core modules (commit 6ae2b95) found that the registry
 capped issues only for input-model validation. Every other ``details`` list
 went into the envelope whole, so these three calls on that commit returned:
 

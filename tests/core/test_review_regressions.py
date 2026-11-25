@@ -1,4 +1,4 @@
-"""Regression tests for the cross-vendor review of wave 1 (render, checks, probe, sheets, validate, packs).
+"""Regression tests for the first code review of the core modules (render, checks, probe, sheets, validate, packs).
 
 Each test rebuilds one finding of the review on generated media and checks the
 fixed behavior: nothing outside the roots is read or deleted, a time-varying

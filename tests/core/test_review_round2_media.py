@@ -1,4 +1,4 @@
-"""Regression tests for the second attack round on wave 1: provenance and names outside the dense blocks.
+"""Regression tests for the second review round of the core modules: provenance and names outside the dense blocks.
 
 Split from ``test_review_round2.py`` so each file stays well under 60 s. The
 provenance tests render small generated sources that the check failed

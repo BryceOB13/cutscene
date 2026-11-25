@@ -9,7 +9,7 @@ table to find which module to import for a command, the MCP server builds its
 ``module`` is the module whose import registers the tool. ``cli`` is the
 command name; the tool's own name with hyphens also works.
 
-The surface has a ceiling of 12 tools (DESIGN.md section 6) and a test holds
+The surface has a ceiling of 12 tools (docs/mcp.md) and a test holds
 it. ``core`` marks the nine an edit loop calls on every pass; they are the MCP
 server's default list whenever all twelve would break the token budget.
 """
@@ -37,7 +37,7 @@ MAX_TOOLS = 12
 """The most tools the table may hold."""
 
 ALL_TOOLS_BUDGET = 3000
-"""Most ``o200k_base`` tokens the ``tools/list`` response may take with every tool listed, output schemas and annotations included (DESIGN.md section 6)."""
+"""Most ``o200k_base`` tokens the ``tools/list`` response may take with every tool listed, output schemas and annotations included (docs/mcp.md)."""
 
 CORE_TOOLS_BUDGET = 2600
 """Most tokens the response may take with only the core tools listed.

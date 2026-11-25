@@ -15,7 +15,7 @@ from cutscene.cost.prices import list_snapshots, load_snapshot, merge_rows, pric
 from cutscene.errors import InvalidInput, NotFound
 from cutscene.schemas.cost import PriceSnapshot, TokenCounts
 
-# DESIGN.md section 10.2: the edit agent of one talking-head job, Claude Opus 5.5.
+# docs/cost.md: the edit agent of one talking-head job, Claude Opus 5.5.
 WORKED = TokenCounts(
     input=256,
     cache_read=34_520_454,

@@ -20,7 +20,7 @@ import pytest
 
 from cutscene.config import Config, explicit_config
 from cutscene.core.edl import Cue, Edl, load_edl
-from cutscene.errors import InvalidInput, Refused, ToolError, Unavailable
+from cutscene.errors import InvalidInput, Refused, ToolError, Unavailable, install_hint
 from cutscene.packs.derive import measure_edl_style
 from cutscene.packs.importer import import_timeline
 from cutscene.packs.load import load_pack
@@ -216,7 +216,7 @@ def test_a_reader_whose_extra_is_missing_is_unavailable(
     with pytest.raises(Unavailable) as info:
         import_timeline("studio", timeline, "otio", config=cfg, write=False)
     assert info.value.feature == "otio"
-    assert info.value.fix == "pip install 'cutscene[otio]'"
+    assert info.value.fix == install_hint("otio")
 
 
 def test_a_reader_that_raises_unavailable_passes_it_on(

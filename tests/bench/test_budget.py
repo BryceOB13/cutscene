@@ -1,4 +1,4 @@
-"""Tests for the token budget and the dollar reserve (module B1: bench/runner.py, TOKEN_EFFICIENCY.md section 2.12)."""
+"""Tests for the token budget and the dollar reserve (module B1: bench/runner.py; docs/benchmark.md)."""
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@ Readers, each imported inside the call (docs/internals/contracts.md section 9):
 
 | kind | reader | needs |
 |---|---|---|
-| ``otio`` | ``cutscene.connectors.otio.read_otio`` | ``pip install 'cutscene[otio]'`` |
+| ``otio`` | ``cutscene.connectors.otio.read_otio`` | the ``otio`` extra |
 | ``fcpxml`` | ``cutscene.connectors.fcpxml.read_fcpxml`` (FCP 7 XML) | nothing extra |
 | ``capcut`` | ``cutscene.connectors.capcut.read_draft`` (a draft folder) | nothing extra |
 | ``srt`` | ``cutscene.connectors.srt.parse_srt`` | nothing extra |
@@ -43,6 +43,7 @@ from cutscene.errors import (
     Refused,
     ToolError,
     Unavailable,
+    install_hint,
 )
 from cutscene.packs.derive import (
     derive_from_measurements,
@@ -69,7 +70,7 @@ IMPORT_KINDS: dict[str, str] = {
 """What each import kind reads."""
 
 _INSTALL = {
-    "otio": ("otio", "pip install 'cutscene[otio]'"),
+    "otio": ("otio", install_hint("otio")),
 }
 _DRAFT_FILES = ("draft_content.json", "draft_info.json")
 
@@ -267,7 +268,7 @@ def _reference_style(ref_or_file: str, config: Config) -> StyleTargets:
         raise Unavailable(
             f"the reference module did not load: {exc}",
             feature="reference",
-            fix="pip install 'cutscene[reference]'",
+            fix=install_hint("reference"),
         ) from None
     text = ref_or_file.strip()
     if len(text) == REF_ID_LENGTH and all(c in "0123456789abcdef" for c in text):

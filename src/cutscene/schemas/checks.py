@@ -45,7 +45,7 @@ CHECK_NAMES: dict[str, str] = {
     "renditions_present": "brief",
     "report": "brief",
 }
-"""Every launch check and its layer (DESIGN.md section 5.12). Style checks compiled from a pack are named ``style_<target>``."""
+"""Every launch check and its layer (docs/checks.md). Style checks compiled from a pack are named ``style_<target>``."""
 
 
 class CheckResult(Model):

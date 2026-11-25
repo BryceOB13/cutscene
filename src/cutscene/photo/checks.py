@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field
 
-from cutscene.errors import CutsceneError, InvalidInput
+from cutscene.errors import CutsceneError, InvalidInput, install_hint
 from cutscene.photo.decode import file_sha256, open_image
 from cutscene.photo.render import (
     ALT_TEXT_MIN_CHARS,
@@ -123,7 +123,7 @@ DEFAULT_MIN_MATCH = 0.8
 DEFAULT_MIN_COVER = 0.9
 DEFAULT_REPORT_BYTES = 200
 ANALYSIS_WIDTH = 160
-CV2_FIX = "pip install 'cutscene[reference]' (it installs opencv-python-headless)"
+CV2_FIX = install_hint("reference") + " (it installs opencv-python-headless)"
 
 COLOR_CHECKER: tuple[tuple[int, int, int], ...] = (
     (115, 82, 68),

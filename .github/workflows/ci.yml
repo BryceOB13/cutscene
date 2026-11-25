@@ -64,10 +64,21 @@ jobs:
           uv run python - <<'PY'
           import subprocess, sys, time
           start = time.monotonic()
-          done = subprocess.run(["cutscene", "demo", "--out", "out/demo"], timeout=60)
+          done = subprocess.run(
+              ["cutscene", "demo", "--out", "out/demo"], timeout=60, stdout=subprocess.PIPE, text=True
+          )
+          print(done.stdout)
           print(f"demo took {time.monotonic() - start:.1f} s")
+          with open("out/demo_output.txt", "w", encoding="utf-8") as handle:
+              handle.write(done.stdout)
           sys.exit(done.returncode)
           PY
+
+      # The README and docs/quickstart.md paste this output. The frame counts, lengths,
+      # cuts and check counts they quote must be the ones this run printed.
+      - name: The pages quote what the demo printed
+        if: hashFiles('examples/media/manifest.json') != ''
+        run: uv run python docs/internals/check_demo_quotes.py --demo-output out/demo_output.txt
 
   # Renders the Remotion project C2 writes with Remotion itself. The template's
   # packages are installed from its package-lock.json outside the source tree.

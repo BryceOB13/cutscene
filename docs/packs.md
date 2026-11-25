@@ -116,10 +116,14 @@ The caption style. Also the default style of text overlays.
 | `max_lines` | integer | lines | `2` | Most lines one cue may take. |
 | `case` | `"sentence"` or `"upper"` or `"lower"` or `"as_written"` | enum | `"sentence"` | How cue text is cased when drawn. |
 | `ink` | string | hex color or brand color name | `"ink"` | Text color: a brand color name or a hex color. |
-| `outline_px` | number | pixels | `0.0` | Width of an outline in the ground color. 0: none. |
+| `outline_px` | number | pixels | `0.0` | Width of an outline around each letter. 0: none. |
+| `outline_color` | string | hex color or brand color name | `"ground"` | Color of the outline: a brand color name or a hex color. |
+| `shadow` | [PackShadow](#packshadow) or `"auto"` or null |  | `"auto"` | A soft shadow under the text. "auto": a shadow in the ground color at 0.6 opacity, offset down by 0.04 of the text size and blurred by 0.10 of it, drawn only when the style has no plate. null: no shadow. An object: that shadow, with or without a plate. |
+| `align` | `"center"` or `"left"` or `"right"` | enum | `"center"` | Captions: how lines sit against each other and where the block sits across the safe area (centered, against its left edge, or against its right edge). A text overlay sets its own align. |
+| `line_height` | number | multiple of text size | `1.2` | Distance from one baseline to the next, as a multiple of the text size. Never less than the font's own ascent plus descent, so lines do not overlap. |
 | `plate` | [PackPlate](#packplate) or null |  | `null` | A filled box behind the text. Omitted: no box. |
 | `emphasis` | [PackEmphasis](#packemphasis) |  |  | How emphasized words are drawn. |
-| `template` | string or null | path | `null` | An HTML file, relative to the pack folder, that draws the text in place of the built-in renderer. Its {{text}} placeholder receives the words. Needs Chrome. |
+| `template` | string or null | path | `null` | An HTML file, relative to the pack folder, that draws the text in place of the built-in renderer. Its {{text}} placeholder receives the words; the outline, shadow and line height come from its own CSS, and it receives them as the {{outline_color}}, {{outline_px}}, {{shadow}} and {{line_height}} placeholders. Needs Chrome. |
 
 ### PackCopy
 
@@ -182,6 +186,18 @@ The part of the canvas that platform controls do not cover. Captions and text st
 | `bottom` | number or null | pixels | `null` | Bottom edge of the safe area. Omitted: the canvas bottom. |
 | `left` | number | pixels | `0.0` | Left edge of the safe area. |
 | `right` | number or null | pixels | `null` | Right edge of the safe area. Omitted: the canvas right edge. |
+
+### PackShadow
+
+A soft shadow under caption text. Offsets and blur are fractions of the text size, so the shadow scales with it.
+
+| Field | Type | Unit | Default | Description |
+|---|---|---|---|---|
+| `color` | string | hex color or brand color name | `"ground"` | A brand color name or a hex color. |
+| `opacity` | number | fraction | `0.6` | Opacity of the shadow where the text is solid. |
+| `dx` | number | fraction of text size | `0.0` | Offset to the right, as a fraction of the text size. Negative moves it left. |
+| `dy` | number | fraction of text size | `0.04` | Offset downward, as a fraction of the text size. Negative moves it up. |
+| `blur` | number | fraction of text size | `0.1` | Gaussian blur radius, as a fraction of the text size. 0: a hard shadow. |
 <!-- END GENERATED: pack-fields -->
 
 ## Style targets

@@ -1,6 +1,6 @@
 """Scoring an edit against a measured style: ``compare``, ``merge``, ``match`` and closeness.
 
-Owned by module R1. REFERENCE_EDITS.md revision 2, section 6.1:
+Owned by module R1. docs/reference-edits.md describes the scores for users. The rules:
 
 - ``compare`` is the one definition of "within": ``abs(measured - value) <=
   tolerance``. Distance is ``z = abs(measured - value) / tolerance``.

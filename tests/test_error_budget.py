@@ -1,6 +1,6 @@
 """Error envelopes stay within their token budget, and foundation reads never follow a link.
 
-Each test reproduces a finding of the cross-vendor review of wave 1 (commit
+Each test reproduces a finding of the first code review of the core modules (commit
 6ae2b95) and fails on that commit:
 
 - F7: an edit with 1,000 duplicate ids gave an error envelope of about 53,600

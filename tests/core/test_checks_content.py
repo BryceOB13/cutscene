@@ -579,7 +579,7 @@ def test_onset_refinement_keeps_words_inside_continuous_speech(
 
 # ---------------------------------------------------------------- the file, the receipt and the folder
 #
-# Regression tests for the wave 1 cross-review (F4, F8, C1 to C5 and the receipt
+# Regression tests for the first code review of the core modules (F4, F8, C1 to C5 and the receipt
 # filter): each one failed on commit 6ae2b95.
 
 

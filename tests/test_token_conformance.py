@@ -16,10 +16,8 @@ count of what an MCP client receives:
   image budget, by ceil(width / 28) x ceil(height / 28).
 
 A loaded tool with no payload in :data:`DEFAULT_CALLS` or no row in
-``RESULT_BUDGETS`` fails the test. Assertions that need a change docs/internals/contracts.md
-section 8.0 lists carry a strict ``xfail`` naming the item, so they fail the
-day it lands and the mark has to come off. Without tiktoken the file skips;
-with ``CI`` set it fails instead.
+``RESULT_BUDGETS`` fails the test. Without tiktoken the file skips; with
+``CI`` set it fails instead.
 """
 
 from __future__ import annotations

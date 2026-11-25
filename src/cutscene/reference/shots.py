@@ -1,7 +1,7 @@
 """Shot boundaries: hard cuts from ``scdet`` peaks and gradual transitions from histogram windows.
 
-Owned by module R1. Ported from the reference prototype with the changes of
-REFERENCE_EDITS.md revision 2, section 3.7:
+Owned by module R1. What it does (docs/reference-edits.md describes
+the targets these feed):
 
 - Frame times come from each frame's timestamp (``pts_time``), never from the
   frame index over the nominal rate, so a variable frame rate is measured

@@ -30,6 +30,7 @@ way. Any other exception becomes ``error`` with code ``internal``.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 Status = Literal["ok", "error", "refused", "unavailable", "contradiction"]
@@ -48,7 +49,35 @@ __all__ = [
     "Status",
     "ToolError",
     "Unavailable",
+    "install_hint",
+    "reinstall_hint",
 ]
+
+REPOSITORY_URL = "https://github.com/BryceOB13/cutscene"
+"""Where cutscene is installed from. It is not on PyPI."""
+
+
+def _in_checkout() -> bool:
+    """True when this package is running from a clone of the repository."""
+    return (Path(__file__).resolve().parents[2] / "pyproject.toml").is_file()
+
+
+def install_hint(extra: str) -> str:
+    """The command that adds one of cutscene's optional extras to this install.
+
+    In a clone that is ``uv sync``, kept inexact so that extras installed
+    earlier stay. Anywhere else it is a pip install from the repository.
+    """
+    if _in_checkout():
+        return f"uv sync --inexact --extra {extra}"
+    return f"pip install 'cutscene[{extra}] @ git+{REPOSITORY_URL}'"
+
+
+def reinstall_hint() -> str:
+    """The command that puts back a file or module the installed package should hold."""
+    if _in_checkout():
+        return "uv sync --reinstall-package cutscene"
+    return f"pip install --force-reinstall 'cutscene @ git+{REPOSITORY_URL}'"
 
 
 class CutsceneError(Exception):
@@ -122,7 +151,7 @@ class Unavailable(CutsceneError):
     """This machine or install lacks something the call needs.
 
     ``feature`` names what is missing and the message says what provides it:
-    an ffmpeg configure flag, an optional extra (``pip install 'cutscene[asr]'``),
+    an ffmpeg configure flag, an optional extra (the line :func:`install_hint` gives),
     a command that fetches model weights, or a platform.
     """
 

@@ -70,7 +70,14 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from cutscene import __version__
 from cutscene.config import Config, data_dir, explicit_config, load_config
-from cutscene.errors import CutsceneError, InvalidInput, NotFound, PathRefused, Unavailable
+from cutscene.errors import (
+    CutsceneError,
+    InvalidInput,
+    NotFound,
+    PathRefused,
+    Unavailable,
+    reinstall_hint,
+)
 from cutscene.schemas.cost import DEFAULT_PROFILE, PROFILES, Profile
 from cutscene.tokens import estimate_tokens, json_tokens
 from cutscene.tools.registry import (
@@ -683,7 +690,7 @@ def build_server(
         raise Unavailable(
             "the MCP server needs the mcp package",
             feature="mcp",
-            fix="pip install 'cutscene[mcp]'",
+            fix=reinstall_hint(),
         ) from None
     if handed_budget is not None and handed_budget < 1:
         raise InvalidInput(
@@ -1021,7 +1028,7 @@ def serve(argv: list[str], ctx: ToolContext) -> int:
         raise Unavailable(
             "the MCP server needs the mcp package",
             feature="mcp",
-            fix="pip install 'cutscene[mcp]'",
+            fix=reinstall_hint(),
         ) from None
     config = config_from_args(ns, ctx)
     profile = session_profile(config) if not ns.profile else canonical_profile(ns.profile)

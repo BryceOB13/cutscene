@@ -72,7 +72,7 @@ class EngineStatus(Model):
     fix: str | None = Field(
         default=None,
         description="How to make the engine available.",
-        examples=["pip install 'cutscene[asr]'"],
+        examples=["uv sync --inexact --extra asr"],
     )
 
 

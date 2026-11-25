@@ -64,7 +64,14 @@ from typing import Any
 from pydantic import Field
 
 from cutscene.config import Config, data_dir, explicit_config
-from cutscene.errors import CutsceneError, InvalidInput, Status, ToolError, Unavailable
+from cutscene.errors import (
+    CutsceneError,
+    InvalidInput,
+    Status,
+    ToolError,
+    Unavailable,
+    reinstall_hint,
+)
 from cutscene.schemas.base import Model
 from cutscene.schemas.cost import Profile
 from cutscene.schemas.media import SampleManifest
@@ -83,7 +90,7 @@ __all__ = [
 ]
 
 DEMO_LIMIT_S = 60.0
-"""The demo must finish within this many seconds on GitHub's runners (DESIGN.md section 2)."""
+"""The demo must finish within this many seconds on GitHub's runners; the CI step enforces it."""
 
 DEMO_PACK = "example-studio"
 """The context pack the demo loads."""
@@ -187,7 +194,7 @@ def _import_profiles() -> ModuleType:
         raise ToolError(
             f"cutscene.profiles did not import ({exc}); the demo reads its budgets and profile there",
             code="internal",
-            fix="reinstall cutscene: pip install --force-reinstall cutscene",
+            fix="reinstall cutscene: " + reinstall_hint(),
         ) from exc
     return profiles
 
@@ -473,8 +480,42 @@ def _count_kinds(rows: Sequence[Sequence[Any]], columns: Sequence[str]) -> str:
     return ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items()))
 
 
-def _summary(tool: str, result: Mapping[str, Any]) -> str:
-    """One line on what a tool returned."""
+def _check_split(report: Any, base: Path | None) -> str | None:
+    """``hard checks 18 of 18, style targets 9 of 13`` from a ``checks.json``, or None.
+
+    A render's result counts every check together. The demo prints the hard
+    ones apart from the soft ones, so that a pack's style targets, which an
+    edit may leave on purpose, do not read as a failed render.
+    """
+    if not isinstance(report, str) or base is None:
+        return None
+    try:
+        rows = json.loads((base / report).read_text(encoding="utf-8")).get("checks")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(rows, list) or not all(isinstance(r, Mapping) for r in rows):
+        return None
+    hard = [r for r in rows if r.get("hard")]
+    soft = [r for r in rows if not r.get("hard")]
+    text = f"hard checks {sum(1 for r in hard if r.get('ok'))} of {len(hard)}"
+    if soft:
+        name = "style targets" if all(r.get("layer") == "style" for r in soft) else "soft checks"
+        text += f", {name} {sum(1 for r in soft if r.get('ok'))} of {len(soft)}"
+    return text
+
+
+def _summary(
+    tool: str,
+    result: Mapping[str, Any],
+    *,
+    base: Path | None = None,
+    payload: Mapping[str, Any] | None = None,
+) -> str:
+    """One line on what a tool returned.
+
+    ``base`` is the project folder, for reading a render's check report.
+    ``payload`` is what the tool was called with.
+    """
     if tool == "probe":
         kinds = _count_kinds(result.get("rows", []), result.get("columns", []))
         return f"{result.get('count', 0)} media files ({kinds})"
@@ -531,7 +572,10 @@ def _summary(tool: str, result: Mapping[str, Any]) -> str:
             parts.append("provenance written")
         checks = result.get("checks")
         if isinstance(checks, Mapping):
-            parts.append(f"checks {checks.get('passed', 0)} of {checks.get('total', 0)} passed")
+            parts.append(
+                _check_split(checks.get("report"), base)
+                or f"checks {checks.get('passed', 0)} of {checks.get('total', 0)} passed"
+            )
         return ", ".join(parts)
     if tool == "run_checks":
         if result.get("ok"):
@@ -569,8 +613,10 @@ def _summary(tool: str, result: Mapping[str, Any]) -> str:
             if usd
             else ", price n/a"
         )
+        model = (payload or {}).get("model")
+        priced = f" at {model} list prices" if model and usd else ""
         return _clip(
-            f"{result.get('label')}: {int(total.get('low', 0)):,} to {int(total.get('high', 0)):,} tokens{dollars}"
+            f"{result.get('label')}: {int(total.get('low', 0)):,} to {int(total.get('high', 0)):,} tokens{dollars}{priced}"
         )
     return "ok"
 
@@ -600,7 +646,7 @@ def _step(
     status: Status = envelope.status
     if envelope.status == "ok" and isinstance(envelope.result, dict):
         result = envelope.result
-        summary = _summary(tool, result)
+        summary = _summary(tool, result, base=run.ctx.config.base_dir, payload=payload)
         budget = _budget(run, tool, result, payload)
         image = result.get("image_tokens")
         if isinstance(image, Mapping):

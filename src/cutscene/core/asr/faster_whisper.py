@@ -1,6 +1,6 @@
 """The faster-whisper engine: Whisper through CTranslate2 on any platform. Owned by module M2.
 
-Install with ``pip install 'cutscene[asr]'``. The default model is
+Needs the ``asr`` extra. The default model is
 ``large-v3-turbo`` (Hugging Face repository
 ``mobiuslabsgmbh/faster-whisper-large-v3-turbo``). A model is given as a short
 name (``large-v3-turbo``, ``large-v3``, ``medium``, ``small.en``,

@@ -35,7 +35,7 @@ import numpy as np
 
 from cutscene import safefs
 from cutscene.config import Config
-from cutscene.errors import InvalidInput, NotFound, PathRefused, Unavailable
+from cutscene.errors import InvalidInput, NotFound, PathRefused, Unavailable, reinstall_hint
 from cutscene.schemas.checks import CHECK_NAMES, CheckResult
 from cutscene.schemas.task import CheckSetEntry, Spec
 
@@ -186,7 +186,7 @@ class SeamMissing(Unavailable):
         tail = f" ({detail})" if detail else ""
         super().__init__(
             f"{module} is not available in this build{tail}",
-            fix="install the complete cutscene package (pip install cutscene)",
+            fix=f"install the complete cutscene package ({reinstall_hint()})",
         )
         self.module = module
 

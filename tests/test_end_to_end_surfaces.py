@@ -1,4 +1,4 @@
-"""End to end on the generated set for the Wave 2 surfaces that are not MCP or the benchmark.
+"""End to end on the generated set for the surfaces that are not MCP or the benchmark.
 
 - A photo carousel through the command line: ``photo validate``, ``photo
   render`` and ``photo check`` on ``examples/post/carousel.json``, each

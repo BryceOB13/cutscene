@@ -1,4 +1,4 @@
-"""Regression tests for the second attack round on wave 1 (core modules).
+"""Regression tests for the second review round of the core modules (core modules).
 
 Each test rebuilds one finding inside a temporary folder the test owns and
 checks the fixed behavior: a pack font, a speech model, a glob pattern, a

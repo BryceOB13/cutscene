@@ -47,7 +47,7 @@ USED_CONFIDENCE = 0.3
 """A target at this confidence or more drives the brief, the validator, the checks, the count and closeness."""
 
 CLOSENESS_LABEL = "unvalidated"
-"""The label closeness carries until the blind study of REFERENCE_EDITS.md section 6.4 passes."""
+"""The label closeness carries until a blind study has tested it (docs/reference-edits.md)."""
 
 
 def has_confidence_field() -> bool:

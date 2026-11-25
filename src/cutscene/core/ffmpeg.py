@@ -406,7 +406,7 @@ FEATURES: dict[str, _Feature] = {
 """Features :func:`require` knows by name, with what supplies each one and the command that installs it."""
 
 HDR_ROUTES: tuple[str, ...] = ("zscale", "libplacebo", "scale_vt")
-"""HDR to SDR routes in the renderer's order of preference (DESIGN.md section 5.7)."""
+"""HDR to SDR routes in the renderer's order of preference (docs/architecture.md)."""
 
 
 def _route_present(filters: frozenset[str], hwaccels: frozenset[str], route: str) -> bool:

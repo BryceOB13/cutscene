@@ -8,7 +8,7 @@ converted to sRGB with relative colorimetric intent and black point
 compensation before anything else touches it, because every slide is written
 as sRGB.
 
-HEIC and HEIF files need pillow-heif (``pip install 'cutscene[photo]'``) and
+HEIC and HEIF files need pillow-heif (the ``photo`` extra) and
 raw files need rawpy (``pip install rawpy``). Without them :func:`open_image`
 raises :class:`cutscene.errors.Unavailable` with feature ``heif`` or ``raw``
 and the install command as its fix.
@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cutscene.errors import InvalidInput, NotFound, Unavailable
+from cutscene.errors import InvalidInput, NotFound, Unavailable, install_hint
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -66,7 +66,7 @@ RAW_SUFFIXES: frozenset[str] = frozenset(
 )
 """File endings read through rawpy."""
 
-HEIF_FIX = "pip install 'cutscene[photo]' (it installs pillow-heif)"
+HEIF_FIX = install_hint("photo") + " (it installs pillow-heif)"
 RAW_FIX = "pip install rawpy"
 
 # ICC header date (bytes 24 to 36): LittleCMS writes the current time, which

@@ -13,7 +13,7 @@
 - ``pools.md``, ``dial.svg`` and ``batch.svg``: tokens against the size of the
   footage pool and against the number of outputs per run.
 
-Definitions (TOKEN_EFFICIENCY.md section 3.1). A finished edit is an attempt
+Definitions (docs/benchmark.md). A finished edit is an attempt
 that ended on its own (outcome ``finished``) with its deliverables present
 (output hashes or a check report). A passing edit is a finished, scored edit
 whose hard checks pass in the harness's rerun (``RunRecord.passed``). Tokens
@@ -33,7 +33,7 @@ check set as ``name@version`` with the first 8 characters of its hash, and
 the raw arm's label where the variant is ``raw``. Profiles print as
 "lean (token_min)" and variants as "variant lean".
 
-Token comparisons (TOKEN_EFFICIENCY.md section 4.7). ``token_ratio`` works on
+Token comparisons (docs/benchmark.md). ``token_ratio`` works on
 log totals with a cell-means model, pools the within-cell standard deviation
 over every cell of both sides, and returns the ratio of geometric means with
 a two-sided t interval on the pooled degrees of freedom. ``permutation_p`` is

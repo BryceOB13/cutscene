@@ -7,7 +7,7 @@ reference with no speech also gets M3's ``beat_grid``. A music bed needs a
 grid contrast of at least 4.0 and an autocorrelation peak of at least 0.12
 (set after seeing the rejected cut, in-sample). The level of the bed under the
 voice is read in 10 ms gaps inside speech. The first spoken word is timed by
-the two-stage ``speech_onset/2`` rule of REFERENCE_EDITS.md section 3.8.
+the two-stage ``speech_onset/2`` rule of docs/reference-edits.md.
 """
 
 from __future__ import annotations

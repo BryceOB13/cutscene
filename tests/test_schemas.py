@@ -27,7 +27,7 @@ SHA = "5be1c2d39a7f4e6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"
 
 
 def test_token_total_is_filled_from_the_parts() -> None:
-    # The worked example of DESIGN.md section 10.2.
+    # The worked example of docs/cost.md.
     t = cost.TokenCounts(
         input=256,
         cache_read=34_520_454,

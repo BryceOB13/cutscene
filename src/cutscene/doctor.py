@@ -25,7 +25,7 @@ from pydantic import Field
 
 from cutscene import __version__
 from cutscene.config import Config
-from cutscene.errors import Unavailable
+from cutscene.errors import Unavailable, install_hint
 from cutscene.schemas.base import Model
 
 if TYPE_CHECKING:
@@ -306,7 +306,7 @@ def _asr_checks(config: Config, offline: bool) -> list[DoctorCheck]:
                 else "no engine installed",
                 fix=None
                 if engines
-                else "pip install 'cutscene[asr]' (or 'cutscene[asr-mlx]' on Apple Silicon)",
+                else install_hint("asr") + " (or the asr-mlx extra on Apple Silicon)",
             )
         )
         return rows
@@ -353,7 +353,7 @@ def _asr_checks(config: Config, offline: bool) -> list[DoctorCheck]:
                 ok=False,
                 required=False,
                 detail="no engine is ready" + (" without a download" if offline else ""),
-                fix="pip install 'cutscene[asr]' (or 'cutscene[asr-mlx]' on Apple Silicon)",
+                fix=install_hint("asr") + " (or the asr-mlx extra on Apple Silicon)",
             )
         )
     return rows
@@ -373,7 +373,7 @@ def _package_checks() -> list[DoctorCheck]:
                 ok=present,
                 required=False,
                 detail=("installed" if present else "not installed") + f"; used for {purpose}",
-                fix=None if present else f"pip install 'cutscene[{extra}]'",
+                fix=None if present else install_hint(extra),
             )
         )
     return rows

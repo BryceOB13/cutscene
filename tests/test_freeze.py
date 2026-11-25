@@ -1,6 +1,6 @@
 """The edl/1 freeze rule: a rendering field stays only while the renderer implements it and a fixture uses it.
 
-DESIGN.md section 5.5: until the v0.1.0 tag, a field that the renderer does not
+docs/edl.md: until the v0.1.0 tag, a field that the renderer does not
 implement, or that no fixture renders, is removed from edl/1. It is not kept
 and refused. These tests are the gate. When one fails, either implement the
 feature (and add it to ``cutscene.core.render.RENDERED_FEATURES``) or delete

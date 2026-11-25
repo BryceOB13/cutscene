@@ -73,7 +73,7 @@ from cutscene.connectors._plan import (
     write_text,
 )
 from cutscene.core import edl as e
-from cutscene.errors import InvalidInput, NotFound, PathRefused, Unavailable
+from cutscene.errors import InvalidInput, NotFound, PathRefused, Unavailable, install_hint
 from cutscene.schemas.export import ExportRequest, ExportResult, RoundTrip
 
 if TYPE_CHECKING:
@@ -91,7 +91,7 @@ __all__ = [
     "unavailable_reason",
 ]
 
-INSTALL = "pip install 'cutscene[otio]'"
+INSTALL = install_hint("otio")
 """The command that provides opentimelineio."""
 
 OPTIONS: dict[str, str] = {

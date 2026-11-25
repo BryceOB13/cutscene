@@ -68,6 +68,7 @@ from cutscene.errors import (
     NotFound,
     PathRefused,
     Unavailable,
+    install_hint,
 )
 from cutscene.schemas.base import pointer
 from cutscene.schemas.media import (
@@ -458,7 +459,7 @@ def _open_image(real: Path, config: Config | None = None) -> Iterator[Image.Imag
             raise Unavailable(
                 f"{real.name} is a HEIF image and pillow-heif is not installed",
                 feature="heif",
-                fix="pip install 'cutscene[photo]'",
+                fix=install_hint("photo"),
             ) from None
         pillow_heif.register_heif_opener()
     with _open_media(real, config) as handle, Image.open(handle) as img:

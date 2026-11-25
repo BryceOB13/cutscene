@@ -1,4 +1,4 @@
-"""The 52 style targets of REFERENCE_EDITS.md section 3.3 and how readings become targets.
+"""The 52 style targets of docs/reference-edits.md and how readings become targets.
 
 Owned by module R1. :data:`TABLE` holds each target's group, unit, tolerance
 rule, base confidence and whether it enters closeness. :func:`compile_targets`

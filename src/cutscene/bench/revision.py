@@ -1,6 +1,6 @@
 """The revision round: did a revised cut answer its notes, in the right direction, and touch nothing else?
 
-Module B1 (docs/internals/contracts.md section 8; DESIGN.md section 11.7). Every model gets
+Module B1 (docs/internals/contracts.md section 8; docs/benchmark.md). Every model gets
 the same base cut and the same ``notes/1`` file. :func:`revision_checks`
 compares the base and revised edit lists and returns four hard outcomes,
 layer ``brief``:

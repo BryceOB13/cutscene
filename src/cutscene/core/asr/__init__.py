@@ -3,9 +3,9 @@
 Four engines share one interface, :class:`AsrEngine`:
 
 - ``mlx-whisper`` runs Whisper on the GPU of an Apple Silicon Mac
-  (``pip install 'cutscene[asr-mlx]'``).
+  (the ``asr-mlx`` extra).
 - ``faster-whisper`` runs Whisper through CTranslate2 on any platform
-  (``pip install 'cutscene[asr]'``).
+  (the ``asr`` extra).
 - ``whisper.cpp`` runs the ``whisper-cli`` binary when it is on ``PATH``.
 - ``fixture`` reads a transcript from ``fixtures/*.words.json`` next to the
   footage. Tests and the demo use it, and it is chosen only by name.

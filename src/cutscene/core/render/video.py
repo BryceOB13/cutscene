@@ -70,7 +70,7 @@ from PIL import Image, ImageFilter, ImageOps
 from cutscene import safefs
 from cutscene.core import edl as e
 from cutscene.core import ffmpeg as ff
-from cutscene.errors import InvalidInput, NotFound, Refused, ToolError
+from cutscene.errors import InvalidInput, NotFound, Refused, ToolError, install_hint
 from cutscene.schemas.render import FrameRef
 
 if TYPE_CHECKING:
@@ -878,7 +878,7 @@ def _still_cached(path: str, size: int, mtime_ns: int) -> Image.Image:
             raise Unavailable(
                 f"{Path(path).name} is HEIC, and reading HEIC needs pillow-heif",
                 feature="heif",
-                fix="pip install 'cutscene[photo]'",
+                fix=install_hint("photo"),
             ) from None
     with safefs.open_read(Path(path)) as handle, Image.open(handle) as opened:
         img = ImageOps.exif_transpose(opened) or opened.copy()

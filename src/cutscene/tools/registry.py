@@ -1482,8 +1482,8 @@ def mcp_tools(
             entry["_meta"] = {"anthropic/alwaysLoad": True}
         else:
             # The output schemas of tools outside the core give way first, so
-            # the whole list stays under ALL_TOOLS_BUDGET (TOKEN_EFFICIENCY.md
-            # section 2.3); their results still follow the models.
+            # the whole list stays under ALL_TOOLS_BUDGET
+            # (docs/profiles.md); their results still follow the models.
             entry["annotations"] = tool_annotations(row)
         out.append(entry)
     return out

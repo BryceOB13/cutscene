@@ -1,4 +1,4 @@
-"""Tests for cutscene.bench.stats, including the fixtures of DESIGN.md section 11.5."""
+"""Tests for cutscene.bench.stats, including the fixtures of docs/benchmark.md."""
 
 from __future__ import annotations
 

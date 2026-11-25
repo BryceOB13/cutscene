@@ -9,13 +9,13 @@ RUN := $(UV) run
 export PYTHONPATH := $(CURDIR)/src$(if $(PYTHONPATH),:$(PYTHONPATH))
 
 .DEFAULT_GOAL := help
-.PHONY: help sync unhide srcpath nosync-venv check lint types schema-check scan test test-fast fmt schema demo clean
+.PHONY: help sync unhide srcpath nosync-venv check lint types schema-check docs-check scan test test-fast fmt schema demo clean
 
 help:
 	@echo "make sync         install the locked environment with every extra"
 	@echo "make unhide       macOS: make the environment's .pth files readable again"
 	@echo "make nosync-venv  macOS with iCloud sync: keep the environment where iCloud leaves it alone"
-	@echo "make check        ruff, mypy, the schema files and the privacy scan"
+	@echo "make check        ruff, mypy, the schema files, the generated docs and the privacy scan"
 	@echo "make test         the whole test suite"
 	@echo "make test-fast    the tests that take under 10 seconds each"
 	@echo "make fmt          format the code and apply safe lint fixes"
@@ -51,7 +51,7 @@ nosync-venv:
 	fi
 	@$(MAKE) --no-print-directory unhide
 
-check: lint types schema-check scan
+check: lint types schema-check docs-check scan
 
 lint:
 	$(RUN) ruff check .
@@ -62,6 +62,11 @@ types:
 
 schema-check:
 	$(RUN) cutscene schema --check
+
+# The generated blocks in docs/ and the demo figures the README quotes.
+docs-check:
+	$(RUN) python docs/internals/generate.py --check
+	$(RUN) python docs/internals/check_demo_quotes.py
 
 scan:
 	$(RUN) cutscene scan

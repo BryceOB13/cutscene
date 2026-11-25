@@ -1,6 +1,6 @@
 """Clip choice and framing for the aesthetic family: a hidden quality map, and two outcomes per edit.
 
-Module B1 (docs/internals/contracts.md section 8; DESIGN.md sections 5.12 and 11.4). A
+Module B1 (docs/internals/contracts.md section 8; docs/checks.md and docs/benchmark.md). A
 quality map (``quality/1``) grades spans of a footage set as good, usable or
 reject, with one sentence each, and may mark a subject box a frame of the span
 must keep. A map belongs to a footage set, not a task: it is valid only for

@@ -1,6 +1,6 @@
 """Estimate tokens, dollars and minutes for an edit before it runs.
 
-Module M9 (docs/internals/contracts.md section 6; DESIGN.md section 10.3). What drives cost
+Module M9 (docs/internals/contracts.md section 6; docs/cost.md). What drives cost
 is turns times context: an edit re-reads its whole context on every turn, and
 footage minutes alone do not predict the number of turns. So the estimate
 depends on how much history exists:
@@ -171,7 +171,7 @@ REFERENCE_JOBS: tuple[ReferenceJob, ...] = (
         wall_minutes=48.2,
     ),
 )
-"""The three reference jobs of DESIGN.md section 10.3. Their input tokens per output second span a factor of five."""
+"""The three reference jobs of docs/cost.md. Their input tokens per output second span a factor of five."""
 
 
 # ---------------------------------------------------------------- features

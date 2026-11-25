@@ -1,4 +1,4 @@
-"""The MCP tool list's token budget (DESIGN.md section 6) and the size of compact results."""
+"""The MCP tool list's token budget (docs/mcp.md) and the size of compact results."""
 
 from __future__ import annotations
 

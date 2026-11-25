@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from cutscene.errors import Unavailable
+from cutscene.errors import Unavailable, reinstall_hint
 
 if TYPE_CHECKING:
     from cutscene.config import Config
@@ -56,14 +56,14 @@ def _attr(module: str, name: str) -> Any:
         raise Unavailable(
             f"the renderer needs {module}.{name}, and {module} is not in this install: {exc}",
             feature=module.rsplit(".", 1)[-1],
-            fix="install the complete cutscene package (pip install --upgrade cutscene)",
+            fix=f"install the complete cutscene package ({reinstall_hint()})",
         ) from None
     value = getattr(mod, name, None)
     if value is None:
         raise Unavailable(
             f"the renderer needs {module}.{name}, which this install does not define",
             feature=module.rsplit(".", 1)[-1],
-            fix="install the complete cutscene package (pip install --upgrade cutscene)",
+            fix=f"install the complete cutscene package ({reinstall_hint()})",
         )
     return value
 
