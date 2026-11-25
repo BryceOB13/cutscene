@@ -35,15 +35,42 @@ def _mix(root: Path, source: str) -> Path:
     return path
 
 
+def _trial_peak(mix: Path, root: Path) -> float:
+    """The true peak of the mix encoded with the default coder, the number the choice rests on."""
+    from cutscene.core.loudness import measure_loudness
+    from cutscene.core.render.encode import trial_true_peak
+
+    out = root / "trial.m4a"
+    ff.run_ffmpeg(trial_true_peak(str(mix), str(out)))
+    peak = measure_loudness(out).true_peak_db
+    assert peak is not None
+    return peak
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not on PATH")
-def test_a_limited_mix_gets_the_fallback_coder_and_a_gentle_one_the_default(
-    tmp_path: Path,
-) -> None:
+def test_the_fallback_coder_is_chosen_only_over_the_ceiling(tmp_path: Path) -> None:
     config = explicit_config([tmp_path], tmp_path / "out", base_dir=tmp_path, env={})
     work = tmp_path / "out" / "work"
     limited = _mix(tmp_path, LIMITED)
-    # The limited mix peaks near -4.7 dBTP; twoloop lands near -0.5.
-    assert _aac_coder(limited, -2.0, work, config, WriteLog()) == TRUE_PEAK_FALLBACK_CODER
+    peak = _trial_peak(limited, tmp_path)
+    # The decision is the trial's true peak against the master's ceiling, on any ffmpeg build.
+    assert _aac_coder(limited, peak - 0.5, work, config, WriteLog()) == TRUE_PEAK_FALLBACK_CODER
+    assert _aac_coder(limited, peak + 0.5, work, config, WriteLog()) is None
     gentle = _mix(tmp_path, GENTLE)
     assert _aac_coder(gentle, -1.0, work, config, WriteLog()) is None
     assert not (work / "aac_trial.m4a").exists()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not on PATH")
+def test_the_fast_coder_keeps_a_limited_mix_nearer_its_peak(tmp_path: Path) -> None:
+    """On the limited mix the fast coder overshoots less than the default (0.3 dB against 4.2 dB on ffmpeg 8.1)."""
+    from cutscene.core.loudness import measure_loudness
+
+    limited = _mix(tmp_path, LIMITED)
+    default = _trial_peak(limited, tmp_path)
+    fast = tmp_path / "fast.m4a"
+    ff.run_ffmpeg(
+        ["-i", str(limited), "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-y", str(fast)]
+    )
+    fast_peak = measure_loudness(fast).true_peak_db
+    assert fast_peak is not None and fast_peak <= default + 0.05
