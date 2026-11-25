@@ -4,6 +4,73 @@ This page is the reference for `edl/1`, the edit decision list an agent writes a
 
 `cutscene schema edl` prints the JSON Schema. Over MCP it is the resource `cutscene://schema/edl/1`. Complete edit lists to read are in `examples/demo/` (on the sample media) and `examples/edl/` (format examples that run on the generated test set).
 
+## A worked example
+
+The edit list behind the README's hero, written by an agent in a recorded run and shortened here. The whole file is [assets/hero_edl.json](assets/hero_edl.json):
+
+```jsonc
+{
+  "schema": "edl/1",
+  "title": "Lineup reel",
+  "timeline": { "fps": "30/1", "width": 360, "height": 640, "background": "#171916" },
+  "renditions": [{ "id": "9x16", "width": 360, "height": 640 }],
+  "sources": {
+    "black": { "path": "examples/media/clips/hand_on_hip.mp4" },
+    "white": { "path": "examples/media/photos/look_04.jpg" }
+    // four more sources
+  },
+  "video": [
+    { "id": "black", "kind": "clip", "source": "black", "in": 0.8, "out": 1.7667, "duration": 0.9666666666666667,
+      "crop": [450, 0, 342, 608], "audio": "none",
+      "reason": "Open on the confident hand-on-hip pose, black sweatshirt graphic clear and elbow inside crop." },
+    { "id": "white", "kind": "still", "source": "white", "duration": 0.9666666666666667,
+      "crop": [140, 0, 760, 1350],
+      "reason": "White sweatshirt front: direct gaze and balanced pose, distinct light look." },
+    // four more looks
+    { "id": "endcard", "kind": "card", "duration": 0.9666666666666667, "text": "Six looks", "sub": "Cut on the beat",
+      "ink": "#F5F3EC", "ground": "#252923",
+      "reason": "Short brand sign-off after a six-frame dip, held for two beats." }
+  ],
+  "transitions": [{ "into": "endcard", "kind": "dip", "duration": 0.2, "color": "#000000" }],
+  "audio": {
+    "music": { "file": "examples/media/audio/beat_125bpm.m4a", "in": 3.364, "gain_db": 0, "fade_out": 0.15,
+               "reason": "Start on the loud bar; half-bar changes every two beats." },
+    "master": { "lufs": -14, "true_peak_db": -1.2 }
+  }
+}
+```
+
+A crop of a 16:9 clip is `[x, y, width, height]` in source pixels: 342 by 608 is the 9:16 window of a 1080x608 clip. Copy the file, change one crop to an odd number, and the validator answers before anything renders:
+
+```console
+$ uv run cutscene validate out/my_edl.json --spec lineup_reel > /dev/null
+cutscene validate: ok (301 ms)
+  ok: no
+  errors: 1
+  error /video/2/crop crop_even_for_420: crop [369, 0, 342, 608] is not all even whole numbers, which 4:2:0 video needs Fix: set crop to [368, 0, 342, 608]
+```
+
+Render the real file and every output frame gets a row. The first clip ends at frame 28, the photo starts at 29, and the card holds to frame 201:
+
+```console
+$ uv run cutscene render docs/assets/hero_edl.json --out-dir out/hero --no-draft
+$ uv run cutscene check out/hero --task lineup_reel
+$ sed -n '1p;2p;30p;31p;203p' out/hero/provenance.csv
+out_frame,rendition,kind,source_id,source_frame,transform_id
+0,9x16,clip,black,24,t18bf33e
+28,9x16,clip,black,51,t18bf33e
+29,9x16,still,white,0,t3af0a58
+201,9x16,card,endcard,0,t7ab6fba
+```
+
+Three properties, each one you can test:
+
+1. **The same file, the same frames.** Render twice and compare `framemd5` output.
+2. **A row per frame.** `provenance.csv` has as many rows as the video has frames, and the render fails if it does not.
+3. **Checks do not trust the edit list.** `cutscene check` decodes the files and measures them: loudness, true peak, black, freezes, cuts against the beat grid.
+
+The commands run from the repository root. `out/my_edl.json` is a copy of the hero's file with the third segment's crop moved one pixel.
+
 ## The shape of an edit
 
 ```json

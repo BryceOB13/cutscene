@@ -19,7 +19,7 @@ uv run cutscene demo      # the whole loop on the sample media, no API key
 ## Before you open a pull request
 
 ```sh
-make check    # ruff lint and format, mypy (strict), the schema files, the privacy scan
+make check    # ruff lint and format, mypy (strict), the schema files, the generated docs, the privacy scan
 make test     # the whole pytest suite, offline, no API keys
 ```
 

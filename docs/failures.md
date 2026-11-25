@@ -72,6 +72,14 @@ This page lists failures seen while building and testing cutscene on real footag
 
 **What changed.** Nothing yet. Both causes, the missing MCP server in a fenced session and the descriptor write inside that sandbox, are open defects, recorded with the run in [assets/agent_runs.json](assets/agent_runs.json). The harness's own render is why the score does not depend on what an agent did to its copy of the tool.
 
+### Agents put words on screen that nobody gave them
+
+**What went wrong.** In two recorded runs on the sample media, the brief did not give the end card's text. Both agents read the print on the clothing off a contact sheet and wrote it onto the end card and into the title.
+
+**How it was caught.** Reading the edit lists before one of them was committed as the README's example.
+
+**What changed.** Nothing in the code: the edit list is a file, so the words were in plain sight and were replaced by hand, and the page that shows the edit says so. If the words on screen matter, put them in the brief.
+
 ### Transcription heard words in an instrumental
 
 **What went wrong.** In a recorded Codex session, the agent ran `transcribe` on the music track, and the recognizer returned 15 words that nobody said.

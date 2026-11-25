@@ -21,15 +21,15 @@ cutscene has no PyPI release yet, so it runs from a checkout:
 ```
 git clone https://github.com/BryceOB13/cutscene
 cd cutscene
-uv sync --extra mcp --extra otio
 uv run cutscene doctor
 ```
 
-`doctor` prints one line per capability and ends with `Ready.` when the required ones are present. Rows marked `--` are optional: speech recognition engines, Chrome for HTML card templates, node for the Remotion export, and the extras below. Its fix lines say `pip install 'cutscene[...]'`; from a clone, the same extra is `uv sync --extra ...`.
+`uv run` installs the core packages on first use: the CLI, the MCP server, the renderer and the checks. `doctor` prints one line per capability and ends with `Ready.` when the required ones are present. Rows marked `--` are optional: speech recognition engines, Chrome for HTML card templates, node for the Remotion export, and the extras below. Each row's fix line is a command that works for your install; from a clone it is `uv sync --inexact --extra NAME`, run in the clone, which adds one extra and keeps the ones you already have.
+
+To try it without a clone, `uvx --from git+https://github.com/BryceOB13/cutscene cutscene demo` builds the package from the repository and runs the demo in the current folder. The rest of this page uses a clone.
 
 | Extra | Adds |
 |---|---|
-| `mcp` | the MCP server, `cutscene mcp` |
 | `otio` | OpenTimelineIO export |
 | `asr-mlx` | speech recognition with mlx-whisper on Apple silicon |
 | `asr` | speech recognition with faster-whisper on any platform |
@@ -45,30 +45,31 @@ uv run cutscene doctor
 uv run cutscene demo
 ```
 
-The demo runs the editing loop an agent would run, through the same tool registry an agent calls, on the sample set in `examples/media/` (7 clips, 8 photos and one 125 BPM instrumental from a staged studio shoot, under its own media license, `LICENSE-MEDIA.md`): probe, beat grid, the example context pack's brief, one contact sheet of every clip, then for each edit in `examples/demo/` a render that validates, renders and runs the checks in one call, then three exports and a cost estimate. No model runs and nothing goes over the network.
+The demo runs the editing loop an agent would run, through the same tool registry an agent calls, on the sample set in `examples/media/` (7 clips, 8 photos and one 125 BPM instrumental from a staged studio shoot, under its own media license, `LICENSE-MEDIA.md`): probe, beat grid, the example context pack's brief, one contact sheet of every clip, then for each edit in `examples/demo/` a render that validates, renders and runs the checks in one call, then the exports this install can write and a cost estimate. No model runs and nothing goes over the network.
 
-Output of one run, from a fresh clone on Nov 24, 2026 (Apple M4, macOS 26.5.1, ffmpeg 8.1, load average 8):
+Output of one run, from a fresh clone with the core packages only, on Nov 25, 2026 (Apple M4, macOS 26.5.1, ffmpeg 8.1, load average 4), after uv's install lines and nine progress lines:
 
 ```
-probe               ok              0.18 s     527 tokens  16 media files (1 audio, 8 image, 7 video)
-beat_grid           ok              0.87 s     217 tokens  125.0 BPM, 64 beats, first beat 0.004 s, bar 1.92 s
-load_context        ok              0.06 s   1,489 tokens  example-studio@2026.11.23: brief of 1190 tokens, 13 style targets, 9 assets
-contact_sheet       ok              0.33 s     178 tokens  7 tiles, 1564x448 px, about 896 image tokens
-render lineup_reel  ok             11.09 s     216 tokens  1 file(s), 230 frames, 7.67 s, -14.1 LUFS, 9 of 9 cuts on the beat, provenance written, checks 17 of 17 passed
-render ramp_reel    ok             10.89 s     217 tokens  1 file(s), 230 frames, 7.67 s, -14.1 LUFS, 3 of 3 cuts on the beat, provenance written, checks 17 of 17 passed
-export srt          ok              0.06 s     138 tokens  1 file(s), 1 parts kept, 0 approximated, 2 dropped, reads back the same
-export fcpxml       ok              0.10 s     141 tokens  2 file(s), 6 parts kept, 0 approximated, 2 dropped, reads back the same
-export otio         ok              0.66 s     182 tokens  2 file(s), 4 parts kept, 0 approximated, 4 dropped, reads back the same
-estimate_cost       ok              0.04 s     123 tokens  range from 3 reference jobs (min, max), not a forecast: 1,885,000 to 9,193,000 tokens, $0.35 to $1.65
+probe               ok              0.20 s     537 tokens  16 media files (1 audio, 8 image, 7 video)
+beat_grid           ok              0.91 s     217 tokens  125.0 BPM, 64 beats, first beat 0.004 s, bar 1.92 s
+load_context        ok              0.03 s   1,516 tokens  example-studio@2026.11.23: brief of 1322 tokens, 13 style targets, 11 assets
+contact_sheet       ok              0.35 s     179 tokens  7 tiles, 1564x448 px, about 896 image tokens
+render lineup_reel  ok             14.09 s     219 tokens  1 file(s), 245 frames, 8.17 s, -14.0 LUFS, 6 of 6 cuts on the beat, provenance written, hard checks 18 of 18, style targets 9 of 13
+render ramp_reel    ok              9.42 s     220 tokens  1 file(s), 230 frames, 7.67 s, -14.1 LUFS, 5 of 5 cuts on the beat, provenance written, hard checks 18 of 18, style targets 6 of 13
+export srt          ok              0.05 s     149 tokens  1 file(s), 1 parts kept, 0 approximated, 2 dropped, reads back the same
+export fcpxml       ok              0.33 s     196 tokens  3 file(s), 13 parts kept, 1 approximated, 4 dropped, reads back the same
+estimate_cost       ok              0.03 s     123 tokens  range from 3 reference jobs (min, max), not a forecast: 2,008,000 to 9,793,000 tokens, $0.37 to $1.76 at claude-sonnet-5-5 list prices
 skipped: transcribe: no transcript fixture names a file of the set
 
-tokens handed: 3,428
+tokens handed: 3,356
 image tokens: 896
 model tokens: 0 (no model runs in the demo)
 profile: quality (quality_max)
-elapsed: 14.1 s
+elapsed: 19.8 s
 result: ok
 ```
+
+Each render line counts the hard checks apart from the style targets. A hard check is one a delivery must pass: container, loudness, true peak, black, freezes, provenance, cuts on the beat, the logo. A style target is soft: it compares the edit with the house style in the example pack, which was measured from talking-head edits, so a beat-cut reel misses some of them on purpose. With the `otio` extra installed the demo also prints an `export otio` line. The `load_context` line depends on where the clone sits: the pack's reference frames are named by absolute path, and in a deep folder the brief is cut to fit its budget and says so.
 
 The token column is the size of each result as an agent would receive it, counted with `o200k_base`. The sample set has no speech, so the demo skips transcription. A working run ends with `result: ok`, and the `made:` list after it names every file. Open the renders:
 

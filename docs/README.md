@@ -15,7 +15,9 @@ Every page opens with the question it answers. Commands on these pages run from 
 | [profiles.md](profiles.md) | The lean, quality and max profiles, result budgets and measured result sizes |
 | [cost.md](cost.md) | How tokens, dollars and minutes are counted, `cutscene estimate`, and a baseline edit measured in full |
 | [benchmark.md](benchmark.md) | The tasks, arms, adapters, isolation, blind review and statistics; how to run it; every run recorded so far |
+| [measurements.md](measurements.md) | What cutscene's tools measured on real footage, each number with its method |
 | [failures.md](failures.md) | Failures seen on real footage, how each was caught and what changed |
+| [decisions.md](decisions.md) | The design decisions, what each turned down, and the measurement behind it |
 | [faq.md](faq.md) | Short answers to the questions people ask first |
 | [architecture.md](architecture.md) | How the pieces fit: the loop, the modules, the envelope, the render stages and what a render writes |
 | [assets/README.md](assets/README.md) | How every picture in the README was made, command by command, and the recorded agent runs |
@@ -31,3 +33,5 @@ uv run --extra dev python docs/internals/generate.py --check  # exit 1 when a bl
 ```
 
 Everything outside the markers is written by hand.
+
+The README, [quickstart.md](quickstart.md) and `examples/demo/README.md` quote figures from `cutscene demo`. `docs/internals/check_demo_quotes.py` compares the frame counts, lengths and cut counts they quote with the demo's edit lists, and in CI with what the demo printed. `make check` runs both checks.

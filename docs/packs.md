@@ -22,7 +22,7 @@ cutscene context example-studio                     # the tool load_context, as 
 cutscene pack brief example-studio --task talking_head --budget 1500
 ```
 
-The brief is plain text: the pack's rules in sentences (colors, the logo's place, the safe area, caption limits, the loudness target, banned words, spellings) followed by `rules.md`, then the style targets, the licensed assets with their `pack:` paths, the reference frames, and corrections drawn from past review notes. It is cut to the budget you give it (1,500 tokens by default) and says when it was cut. On the example pack the demo's brief measured 1,190 tokens. Over MCP the brief is also the resource `cutscene://packs/<name>/brief`.
+The brief is plain text: the pack's rules in sentences (colors, the logo's place, the safe area, caption limits, the loudness target, banned words, spellings) followed by `rules.md`, then the style targets, the licensed assets with their `pack:` paths, the reference frames, and corrections drawn from past review notes. It is cut to the budget you give it (1,500 tokens by default) and says when it was cut. On the example pack the demo's brief measured 1,322 tokens. A result names the pack's reference frames by path, and those paths count toward the budget: when the pack sits outside your project they are absolute, so in a deep folder the brief is cut sooner, and it says so. Over MCP the brief is also the resource `cutscene://packs/<name>/brief`.
 
 The validator uses the pack too: `pack:` paths must resolve inside it, captions must fit its limits and safe area, and banned words may not appear in cards, overlays or captions. The checks use its logo (`logo_persistent`), its caption limits (`caption_layout`) and its style targets (`cutscene check --pack <name>`).
 

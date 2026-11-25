@@ -12,7 +12,7 @@ No. cutscene does not generate or interpolate frames, voices or music. Every fra
 
 ### What does an edit cost, and will my plan cover it?
 
-cutscene spends no tokens. Your agent does, and what it spends depends on its turns and the context it re-reads on each turn. `cutscene estimate --model <id> --task <task>` prints a labeled range. For scale, one agent cutting a 30 s talking-head intro with a shell and ffmpeg, before cutscene existed, used 35.1M tokens, $12.61 at list price and 48 minutes. Whether a plan covers your edits depends on the plan's limits; cutscene does not know them. See [cost.md](cost.md).
+cutscene spends no tokens and has no account, credits or paid tier. Your agent does the spending, and what it spends depends on its turns and the context it re-reads on each turn. Two recorded sessions that cut a 7-second reel through the MCP server cost $2.21 and $1.25 at list price and took 2.7 and 2.3 minutes. `cutscene estimate --model <id> --task <task>` prints a labeled range before a run. No session on speech footage has been recorded with cutscene; for scale, one agent cutting a 30 s talking-head intro with a shell and ffmpeg, before cutscene existed, used 35.1M tokens, $12.61 at list price and 48 minutes. Whether a plan covers your edits depends on that plan's limits, which cutscene cannot see. See [cost.md](cost.md).
 
 ### Does my footage leave my machine?
 

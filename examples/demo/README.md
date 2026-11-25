@@ -16,14 +16,14 @@ The source paths in these files are relative to `../media/`, the layout `cutscen
 uv run cutscene demo
 ```
 
-The demo copies the sample set into `out/demo/`, then runs probe, beat grid, the pack brief, a contact sheet, a render of each reel (validate, render and checks in one call), three exports and a cost estimate. Its last lines on the development machine (an M4 Mac at a load average near 5, shared with other jobs, so the time is an upper bound):
+The demo copies the sample set into `out/demo/`, then runs probe, beat grid, the pack brief, a contact sheet, a render of each reel (validate, render and checks in one call), the exports this install can write (SRT and Final Cut Pro 7 XML, and OpenTimelineIO with the `otio` extra) and a cost estimate. Its last lines in a fresh clone with the core packages only, on Nov 25, 2026 (an Apple M4 Mac at a load average of 4, shared with other jobs, so the time is an upper bound):
 
 ```
-tokens handed: 3,527
+tokens handed: 3,356
 image tokens: 896
 model tokens: 0 (no model runs in the demo)
 profile: quality (quality_max)
-elapsed: 16.3 s
+elapsed: 19.8 s
 result: ok
 ```
 

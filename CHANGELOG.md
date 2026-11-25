@@ -20,7 +20,8 @@ The first public state of the repository. What it contains:
 - `cutscene mcp`: an MCP server over stdio with 9 core tools, or 12 with `--tools all`. It reads only inside `--root` folders and writes only inside `--out`.
 - Every tool is also a CLI command that prints the same JSON result envelope.
 - Profiles `lean`, `quality` and `max`, which set token budgets, contact-sheet sizes and the agent guide (`cutscene guide`).
-- `cutscene demo`: the whole loop on the sample media through the same tool registry an agent calls, with no API key and no network.
+- `cutscene demo`: the whole loop on the sample media through the same tool registry an agent calls, with no API key and no network. Each render line counts hard checks apart from style targets.
+- Runs from a clone with `uv run`, or without one with `uvx --from git+https://github.com/BryceOB13/cutscene cutscene`. There is no PyPI release; a fix line for a missing extra names the command that works for the install.
 
 **Style and cost**
 

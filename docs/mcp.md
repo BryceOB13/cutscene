@@ -8,7 +8,7 @@ This page sets up `cutscene mcp` in an MCP client, lists its flags, tools, resou
 
 ## Setup
 
-cutscene has no PyPI release yet, so every client starts the server from a clone with `uv run --project <clone>`. Install the clone first ([quickstart.md](quickstart.md#install-from-a-clone)). `--project` keeps the client's working folder, which clients set to your project, so relative paths in the agent's calls resolve inside your project and results print short relative paths. (`uv --directory <clone> run` moves the working folder to the clone instead; in a recorded Claude Code session started that way, three calls with relative paths were refused with `path_outside_roots` before the agent switched to absolute paths.) Write the clone, root and output paths in full: clients start the server without a shell. `~` is expanded by the server itself.
+cutscene has no PyPI release yet. A client starts the server one of two ways: from a clone with `uv run --project <clone>`, which is what the commands below show and what the two recorded sessions used, or with no clone through `uvx --from git+https://github.com/BryceOB13/cutscene cutscene mcp ...`, which builds the package from the repository on first use. The flags after `cutscene mcp` are the same either way. For the clone form, install the clone first ([quickstart.md](quickstart.md#install-from-a-clone)). `--project` keeps the client's working folder, which clients set to your project, so relative paths in the agent's calls resolve inside your project and results print short relative paths. (`uv --directory <clone> run` moves the working folder to the clone instead; in a recorded Claude Code session started that way, three calls with relative paths were refused with `path_outside_roots` before the agent switched to absolute paths.) Write the clone, root and output paths in full: clients start the server without a shell. `~` is expanded by the server itself.
 
 Two flags matter for every client:
 
@@ -19,6 +19,12 @@ Two flags matter for every client:
 
 ```
 claude mcp add cutscene -- uv run --project /path/to/cutscene cutscene mcp --root /path/to/footage --out /path/to/footage/out
+```
+
+With no clone, run this in the folder that holds your footage. `--root .` and `--out ./out` resolve against the folder the client starts the server in, which Claude Code sets to your project:
+
+```
+claude mcp add cutscene -- uvx --from git+https://github.com/BryceOB13/cutscene cutscene mcp --root . --out ./out
 ```
 
 `claude mcp add --scope project` writes the same entry into the project's `.mcp.json` instead of your local settings.
@@ -59,6 +65,7 @@ Clients that read an `mcpServers` JSON object (Claude Desktop's `claude_desktop_
 
 ### What has been run
 
+- The MCP SDK's own stdio client, on Nov 25, 2026, started `uvx --from <a git URL of this repository> cutscene mcp --root . --out ./out` from inside a footage folder: `tools/list` returned the nine core tools, `probe` on `.` returned both clips with relative paths, and `contact_sheet` returned its text result and its image.
 - The MCP SDK's own stdio client, from a fresh clone on Nov 24, 2026, started the command above from inside a footage folder: `initialize` answered in 0.8 s, `tools/list` returned the nine core tools, and `probe` on the relative path `hold_front.mp4` returned its row with a relative detail path.
 - Codex CLI 0.163.0 (GPT-6 Astra), started by `cutscene bench run --variant mcp` on the sample media: 10 cutscene calls, one fix round, a 6.7 s reel with 6 of 6 cuts on the beat that passed 19 of 19 checks, in 2.7 minutes, 1,068,587 tokens and $2.21 at list price.
 - Claude Code 2.1.331 (Claude Opus 5.5), started with `claude -p` and an MCP config file: 9 cutscene calls (3 of them the refusals described above), a 7.2 s reel with 6 of 6 cuts on the beat that passed 18 of 18 checks, in 2.3 minutes, 1,258,359 tokens and $1.25 at list price. The person's own Claude Code plugins were loaded too, so the context was larger than a bare client's.

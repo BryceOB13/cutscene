@@ -50,7 +50,7 @@ All commands run through uv, so the locked environment in `.venv` is the one use
 | Command | What it does |
 |---|---|
 | `make sync` | `uv sync --all-extras`, then the path fix below |
-| `make check` | ruff lint and format check, mypy (strict), the schema files, the privacy scan |
+| `make check` | ruff lint and format check, mypy (strict), the schema files, the generated docs and quoted demo figures, the privacy scan |
 | `make test` | the whole pytest suite |
 | `make test-fast` | the tests not marked `slow` |
 | `make fmt` | format and apply safe lint fixes |
@@ -62,6 +62,7 @@ All commands run through uv, so the locked environment in `.venv` is the one use
 | `uv run cutscene scan` | the privacy scan on its own |
 | `uv run cutscene <tool> --help` | flags for any tool, generated from its input model |
 | `uv run python docs/internals/generate.py` | rewrite the generated blocks in `docs/` from the code; `--check` exits 1 when one is stale |
+| `uv run python docs/internals/check_demo_quotes.py` | compare the demo figures quoted in `README.md`, `docs/quickstart.md` and `examples/demo/README.md` with the demo edit lists |
 
 `make check` and `make test` must pass before work is done.
 
@@ -88,4 +89,4 @@ On a Mac whose Desktop or Documents folder syncs to iCloud, files in dot-folders
 
 ## Extras
 
-`pip install 'cutscene[mcp]'` for the MCP server, `[otio]` for OpenTimelineIO export, `[asr]` or `[asr-mlx]` for speech recognition, `[reference]` for reference-edit analysis (OpenCV 5), `[photo]` for HEIC and raw photos, `[dev]` for the test and lint tools. cutscene ships no downloader extra: a reference given as a URL is fetched, when the person asks for it at a terminal, with their own yt-dlp.
+The MCP server is in the core install. `uv sync --inexact --extra NAME` adds one extra to a clone and keeps the others: `otio` for OpenTimelineIO export, `asr` or `asr-mlx` for speech recognition, `reference` for reference-edit analysis (OpenCV 5), `photo` for HEIC and raw photos, `dev` for the test and lint tools. `make sync` installs all of them. cutscene is not on PyPI, so a fix line never says `pip install cutscene`; `cutscene.errors.install_hint` writes the command that works for the install. cutscene ships no downloader extra: a reference given as a URL is fetched, when the person asks for it at a terminal, with their own yt-dlp.
