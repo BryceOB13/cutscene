@@ -1,0 +1,241 @@
+{
+  "schema": "edl/1",
+  "title": "Lineup reel",
+  "notes": "Runs on the sample set (examples/media/). Paths are relative to the set's folder. The track is 125 BPM and starts on a downbeat, so a beat falls every 0.48 s; each clip holds two beats and each photo one, and every cut lands on a beat. The 9:16 crops sit on each subject, read from a contact sheet of the clips.",
+  "timeline": {
+    "fps": "30/1",
+    "width": 360,
+    "height": 640,
+    "background": "#000000"
+  },
+  "sources": {
+    "hold_front": {
+      "path": "clips/hold_front.mp4"
+    },
+    "hand_on_hip": {
+      "path": "clips/hand_on_hip.mp4"
+    },
+    "back_print": {
+      "path": "clips/back_print.mp4"
+    },
+    "garment_back": {
+      "path": "clips/garment_back.mp4"
+    },
+    "pair_hold": {
+      "path": "clips/pair_hold.mp4"
+    },
+    "leaves": {
+      "path": "clips/leaves_5994.mp4"
+    },
+    "look_01": {
+      "path": "photos/look_01.jpg"
+    },
+    "look_03": {
+      "path": "photos/look_03.jpg"
+    },
+    "look_05": {
+      "path": "photos/look_05.jpg"
+    },
+    "look_07": {
+      "path": "photos/look_07.jpg"
+    }
+  },
+  "video": [
+    {
+      "id": "l1",
+      "kind": "clip",
+      "source": "hold_front",
+      "in": 0.5,
+      "out": 1.46,
+      "duration": 0.96,
+      "crop": [
+        358,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Opens square to the camera, centered."
+    },
+    {
+      "id": "l2",
+      "kind": "clip",
+      "source": "hand_on_hip",
+      "in": 0.8,
+      "out": 1.76,
+      "duration": 0.96,
+      "crop": [
+        358,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "A second front look, a different stance."
+    },
+    {
+      "id": "l3",
+      "kind": "clip",
+      "source": "back_print",
+      "in": 1.0,
+      "out": 1.96,
+      "duration": 0.96,
+      "crop": [
+        362,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Turns to the back, head to feet."
+    },
+    {
+      "id": "l4",
+      "kind": "clip",
+      "source": "garment_back",
+      "in": 0.8,
+      "out": 1.76,
+      "duration": 0.96,
+      "crop": [
+        340,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Closes in on the back print."
+    },
+    {
+      "id": "l5",
+      "kind": "clip",
+      "source": "pair_hold",
+      "in": 1.0,
+      "out": 1.96,
+      "duration": 0.96,
+      "crop": [
+        436,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Both faces inside the vertical crop."
+    },
+    {
+      "id": "l6",
+      "kind": "clip",
+      "source": "leaves",
+      "in": 1.0,
+      "out": 1.96,
+      "duration": 0.96,
+      "crop": [
+        440,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Real time from the 59.94 fps clip."
+    },
+    {
+      "id": "l7",
+      "kind": "still",
+      "source": "look_01",
+      "duration": 0.48,
+      "crop": [
+        70,
+        0,
+        760,
+        1350
+      ],
+      "reason": "Photos one beat each."
+    },
+    {
+      "id": "l8",
+      "kind": "still",
+      "source": "look_03",
+      "duration": 0.48,
+      "crop": [
+        70,
+        0,
+        760,
+        1350
+      ]
+    },
+    {
+      "id": "l9",
+      "kind": "still",
+      "source": "look_05",
+      "duration": 0.48,
+      "crop": [
+        70,
+        0,
+        760,
+        1350
+      ]
+    },
+    {
+      "id": "l10",
+      "kind": "still",
+      "source": "look_07",
+      "duration": 0.48,
+      "crop": [
+        70,
+        0,
+        760,
+        1350
+      ],
+      "reason": "Ends on the pair, as the clips did."
+    }
+  ],
+  "transitions": [
+    {
+      "into": "end",
+      "kind": "dip",
+      "duration": 0.3
+    }
+  ],
+  "captions": {
+    "style": "plate",
+    "cues": [
+      {
+        "from": 0.0,
+        "to": 1.92,
+        "text": "Front"
+      },
+      {
+        "from": 1.92,
+        "to": 3.84,
+        "text": "Back"
+      },
+      {
+        "from": 3.84,
+        "to": 4.8,
+        "text": "Together"
+      },
+      {
+        "from": 4.8,
+        "to": 5.76,
+        "text": "Leaves"
+      },
+      {
+        "from": 5.76,
+        "to": 7.38,
+        "text": "Stills"
+      }
+    ]
+  },
+  "audio": {
+    "music": {
+      "file": "audio/beat_125bpm.m4a",
+      "in": 0.0,
+      "gain_db": 0,
+      "fade_out": 0.3,
+      "reason": "Starts on the downbeat at frame 0."
+    },
+    "master": {
+      "lufs": -14,
+      "true_peak_db": -1.0
+    }
+  }
+}

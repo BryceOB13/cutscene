@@ -1,0 +1,157 @@
+{
+  "schema": "edl/1",
+  "title": "Ramp reel",
+  "notes": "Runs on the sample set (examples/media/). Paths are relative to the set's folder. The 59.94 fps clip slows to half speed by frame selection, which still shows about 30 real frames per second; the 29.97 fps clip only speeds up, so no shot drops under 23.976 real frames per second. Each fitted duration is a whole number of beats of the 125 BPM track.",
+  "timeline": {
+    "fps": "30/1",
+    "width": 360,
+    "height": 640,
+    "background": "#000000"
+  },
+  "sources": {
+    "leaves": {
+      "path": "clips/leaves_5994.mp4"
+    },
+    "hand_on_hip": {
+      "path": "clips/hand_on_hip.mp4"
+    },
+    "garment_back": {
+      "path": "clips/garment_back.mp4"
+    },
+    "look_06": {
+      "path": "photos/look_06.jpg"
+    }
+  },
+  "video": [
+    {
+      "id": "r1",
+      "kind": "clip",
+      "source": "leaves",
+      "in": 0.4,
+      "out": 2.92,
+      "speed": [
+        [
+          0,
+          1
+        ],
+        [
+          0.35,
+          1
+        ],
+        [
+          0.55,
+          0.5
+        ],
+        [
+          1,
+          0.5
+        ]
+      ],
+      "duration": 3.84,
+      "crop": [
+        440,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Real time, then down to half speed while the leaves fall."
+    },
+    {
+      "id": "r2",
+      "kind": "clip",
+      "source": "hand_on_hip",
+      "in": 0.2,
+      "out": 2.8,
+      "speed": [
+        [
+          0,
+          1
+        ],
+        [
+          0.4,
+          1
+        ],
+        [
+          0.6,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "duration": 1.92,
+      "crop": [
+        358,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Real time, then up to double speed into the cut."
+    },
+    {
+      "id": "r3",
+      "kind": "clip",
+      "source": "garment_back",
+      "in": 1.0,
+      "out": 1.96,
+      "duration": 0.96,
+      "crop": [
+        340,
+        0,
+        342,
+        608
+      ],
+      "audio": "none",
+      "reason": "Two beats of the back print in real time."
+    },
+    {
+      "id": "r4",
+      "kind": "still",
+      "source": "look_06",
+      "duration": 0.96,
+      "crop": [
+        [
+          0,
+          [
+            70,
+            0,
+            760,
+            1350
+          ]
+        ],
+        [
+          1,
+          [
+            100,
+            54,
+            704,
+            1250
+          ]
+        ]
+      ],
+      "reason": "A slow push in on the last photo."
+    }
+  ],
+  "transitions": [
+    {
+      "into": "end",
+      "kind": "dip",
+      "duration": 0.3
+    }
+  ],
+  "audio": {
+    "music": {
+      "file": "audio/beat_125bpm.m4a",
+      "in": 0.0,
+      "gain_db": 0,
+      "fade_out": 0.3
+    },
+    "master": {
+      "lufs": -14,
+      "true_peak_db": -1.0
+    }
+  }
+}

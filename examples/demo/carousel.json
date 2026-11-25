@@ -1,0 +1,97 @@
+{
+  "schema": "post/1",
+  "title": "Carousel",
+  "width": 1080,
+  "height": 1350,
+  "sources": {
+    "look_01": {
+      "path": "photos/look_01.jpg"
+    },
+    "look_02": {
+      "path": "photos/look_02.jpg"
+    },
+    "look_03": {
+      "path": "photos/look_03.jpg"
+    },
+    "look_06": {
+      "path": "photos/look_06.jpg"
+    },
+    "look_07": {
+      "path": "photos/look_07.jpg"
+    }
+  },
+  "slides": [
+    {
+      "id": "s1",
+      "source": "look_01",
+      "crop": [
+        0,
+        112,
+        900,
+        1124
+      ],
+      "alt": "One person standing square to the camera, knees up, neutral face.",
+      "reason": "The front look leads."
+    },
+    {
+      "id": "s2",
+      "source": "look_02",
+      "crop": [
+        0,
+        112,
+        900,
+        1124
+      ],
+      "alt": "The same person from the back, the print on the back readable.",
+      "reason": "Turns to the back print."
+    },
+    {
+      "id": "s3",
+      "source": "look_03",
+      "crop": [
+        0,
+        112,
+        900,
+        1124
+      ],
+      "alt": "One person from the waist up, the front print readable.",
+      "reason": "Closer on the front print."
+    },
+    {
+      "id": "s4",
+      "source": "look_06",
+      "crop": [
+        0,
+        112,
+        900,
+        1124
+      ],
+      "alt": "One person from the back with hands behind the head.",
+      "reason": "A second back view."
+    },
+    {
+      "id": "s5",
+      "source": "look_07",
+      "crop": [
+        0,
+        112,
+        900,
+        1124
+      ],
+      "alt": "Two people in profile turned toward each other.",
+      "reason": "Closes on the pair."
+    }
+  ],
+  "cover": "s1",
+  "caption": "Front, back, together. Five frames from one shoot.",
+  "hashtags": [
+    "cutscene"
+  ],
+  "storyboard": [
+    "Lead with the front look.",
+    "Turn to the back print.",
+    "Step closer on the front.",
+    "A second back view.",
+    "Close on the pair."
+  ]
+}
