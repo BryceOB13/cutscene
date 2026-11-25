@@ -1,7 +1,7 @@
 {
   "schema": "edl/1",
   "title": "Grade match",
-  "notes": "Runs on the sample media in examples/media, with paths relative to the repository root. One render is the before and after: the base segment is the ungraded S-Log3 clip, and a clip overlay of the same frames, cropped to the right half and graded, covers the right half of the frame. The grade is the sample set's reference answer, S-Log3 / S-Gamut3.Cine to Rec.709 at a +1.00 EV step, as a LUT computed from the published curve and matrix by make_lut.py in this folder. The master is the clip's own 1080x608, so nothing is scaled. The sound is the sample beat at -16 LUFS under a -6 dBTP master ceiling: this beat gains about 4.4 dB of true peak in the AAC encode, and at -14 LUFS the limiter could not hold a ceiling low enough to keep the file under -1 dBTP (-5.5 failed with master_unreachable, -5.2 measured exactly -1.0 dBTP).",
+  "notes": "Runs on the sample media in examples/media, with paths relative to the repository root. One render is the before and after: the base segment is the ungraded S-Log3 clip, and a clip overlay of the same frames, cropped to the right half and graded, covers the right half of the frame. The grade is S-Log3 / S-Gamut3.Cine to Rec.709 with no exposure step, as a LUT computed from the published curve and matrix by make_lut.py in this folder. The set's other clips were graded one stop brighter; at that step this clip's white wall clips, so the example leaves it out. The master is the clip's own 1080x608, so nothing is scaled. The sound is the sample beat at -16 LUFS under a -6 dBTP master ceiling: this beat gains about 4.4 dB of true peak in the AAC encode, and at -14 LUFS the limiter could not hold a ceiling low enough to keep the file under -1 dBTP (-5.5 failed with master_unreachable, -5.2 measured exactly -1.0 dBTP).",
   "timeline": {
     "fps": "30000/1001",
     "width": 1080,
@@ -22,7 +22,7 @@
   },
   "looks": {
     "rec709": {
-      "intent": "Camera log to a Rec.709 picture at the sample set's reference exposure step of +1.00 EV.",
+      "intent": "Camera log to a Rec.709 picture with no exposure change, so the white wall keeps its detail.",
       "lut": "docs/assets/grade_match/slog3_to_rec709.cube"
     }
   },

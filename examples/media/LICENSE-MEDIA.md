@@ -2,7 +2,7 @@
 
 Copyright (c) 2026 Bryce Bailey. All rights reserved except as granted below.
 
-All media files in this folder (everything under `clips/`, `photos/` and `audio/`), and the preview images rendered from them in `../demo/previews/`, are licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International license (CC BY-NC-ND 4.0), for use with this repository's examples. Bryce Bailey is the rights holder.
+All media files in this folder (everything under `clips/`, `photos/` and `audio/`), the preview images rendered from them in `../demo/previews/`, and the pictures rendered from them in `../../docs/assets/` (every `.gif`, `.jpg` and `.png` file there, `grade_match/divider.png` included) are licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International license (CC BY-NC-ND 4.0), for use with this repository's examples. Bryce Bailey is the rights holder.
 
 Full license text: https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode
 

@@ -2,9 +2,9 @@
 
 Every picture here was rendered by cutscene from the sample media in [`examples/media`](../../examples/media/). The only steps outside cutscene are scaling, placing two cutscene outputs side by side and converting to GIF, one ffmpeg command each. All commands run from the repository root. GIFs have no sound; render the edit lists to hear the cuts on the beat.
 
-Made on Nov 24, 2026 on an Apple M4 Mac, with ffmpeg 8.1.
+Made on Nov 24 and 25, 2026 on an Apple M4 Mac, with ffmpeg 8.1. The hero and the carousel are from Nov 24; the two reels and the grade example were rendered again on Nov 25 from the edit lists as they stand.
 
-These files are not under the MIT license. They are made from the sample media and carry its license: [LICENSE-MEDIA.md](../../LICENSE-MEDIA.md).
+The pictures here (every `.gif`, `.jpg` and `.png` file, `grade_match/divider.png` included) are not under the MIT license. They are made from the sample media and carry its license: [LICENSE-MEDIA.md](../../LICENSE-MEDIA.md). The edit lists, the run record, the LUT and its script are text and are MIT.
 
 | File | Shows | Made from |
 |---|---|---|
@@ -65,12 +65,12 @@ The two reels are what `cutscene demo` renders:
 ```sh
 uv run cutscene demo
 ffmpeg -i out/demo/out/lineup_reel/lineup_reel_9x16.mp4 -filter_complex \
-  "hqdn3d=4:4:8:8,fps=12,scale=216:384:flags=lanczos,split[a][b];\
-[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+  "hqdn3d=4:4:8:8,fps=12,scale=252:448:flags=lanczos,split[a][b];\
+[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" \
   -loop 0 docs/assets/gallery_lineup.gif
 ffmpeg -i out/demo/out/ramp_reel/ramp_reel_9x16.mp4 -filter_complex \
-  "hqdn3d=4:4:8:8,fps=15,scale=216:384:flags=lanczos,split[a][b];\
-[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+  "hqdn3d=4:4:8:8,fps=12,scale=252:448:flags=lanczos,split[a][b];\
+[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" \
   -loop 0 docs/assets/gallery_ramp.gif
 ```
 
@@ -93,11 +93,11 @@ uv run cutscene render docs/assets/grade_match/edl.json --out-dir out/grade_matc
 uv run cutscene check out/grade_match --spec @docs/assets/grade_match/spec.json      # 18 of 18
 ffmpeg -i out/grade_match/grade_match_16x9.mp4 -filter_complex \
   "hqdn3d=4:4:8:8,fps=12,scale=540:304:flags=lanczos,split[a][b];\
-[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" \
   -loop 0 docs/assets/gallery_grade.gif
 ```
 
-`grade_match/slog3_to_rec709.cube` is written by `grade_match/make_lut.py` from the published S-Log3 curve and the S-Gamut3.Cine to BT.709 matrix, with a +1.00 EV exposure step. No camera maker's LUT file is copied. The white wall clips at that step, which is why the graded half is bright.
+`grade_match/slog3_to_rec709.cube` is written by `grade_match/make_lut.py` from the published S-Log3 curve and the S-Gamut3.Cine to BT.709 matrix, with no exposure step. No camera maker's LUT file is copied. The set's other clips were graded one stop brighter; at that step this clip's white wall clips, so the example leaves it out.
 
 ## The three agent runs
 
