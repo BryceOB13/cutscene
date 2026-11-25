@@ -72,7 +72,7 @@ class EngineStatus(Model):
     fix: str | None = Field(
         default=None,
         description="How to make the engine available.",
-        examples=["uv sync --inexact --extra asr"],
+        examples=["in the cutscene clone: uv sync --inexact --extra asr"],
     )
 
 

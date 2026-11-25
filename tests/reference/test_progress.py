@@ -188,6 +188,58 @@ def test_missing_vision_rows_count_as_no_text_and_warn(
     assert warnings == [], "1 of 40 (2.5%) is under the 5% warning line"
 
 
+def test_helper_builds_that_start_together_do_not_take_each_others_files(
+    r1_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three analyses on a fresh cache each build the helper; all three must get it.
+
+    They used to share one build folder, so the first to finish deleted the
+    sources and moved the binary the others were still making, and those calls
+    failed with a missing-file error.
+    """
+    started = threading.Barrier(3)
+
+    def fake_swiftc(argv: list[str], **kwargs: Any) -> Any:
+        started.wait(timeout=10)
+        source, out = Path(argv[2]), Path(argv[4])
+        assert source.is_file()
+        time.sleep(0.05)
+        out.write_bytes(b"#!/bin/sh\n")
+        out.chmod(out.stat().st_mode | stat.S_IXUSR)
+
+        class Done:
+            returncode = 0
+            stderr = ""
+
+        return Done()
+
+    monkeypatch.setattr(text_mod, "DISABLED_REASON", None)
+    monkeypatch.setattr(text_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(text_mod.shutil, "which", lambda name: "/usr/bin/swiftc")
+    monkeypatch.setattr(text_mod, "os_build", lambda: "test-build")
+    monkeypatch.setattr(text_mod.subprocess, "run", fake_swiftc)
+    results: list[Any] = []
+
+    def build() -> None:
+        try:
+            results.append(text_mod.find_vision_helper(r1_config))
+        except BaseException as exc:  # the old code raised FileNotFoundError here
+            results.append(exc)
+
+    threads = [threading.Thread(target=build) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert len(results) == 3
+    for item in results:
+        assert not isinstance(item, BaseException), item
+        helper, reason = item
+        assert reason == "" and helper is not None and helper.is_file()
+    leftovers = [p.name for p in results[0][0].parent.iterdir() if p.name.endswith(".build")]
+    assert leftovers == []
+
+
 def test_a_failed_helper_build_names_no_path() -> None:
     stderr = (
         "/var/cache/cutscene/reference/vision0a1b.build/vision_ocr.swift:"

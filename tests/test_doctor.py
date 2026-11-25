@@ -117,8 +117,8 @@ def test_install_hints_name_a_command_that_exists_for_this_install(
 
     # In a clone the extra comes from uv, kept inexact so earlier extras stay.
     monkeypatch.setattr(errors, "_in_checkout", lambda: True)
-    assert errors.install_hint("asr") == "uv sync --inexact --extra asr"
-    assert errors.reinstall_hint() == "uv sync --reinstall-package cutscene"
+    assert errors.install_hint("asr") == "in the cutscene clone: uv sync --inexact --extra asr"
+    assert errors.reinstall_hint() == "in the cutscene clone: uv sync --reinstall-package cutscene"
     # Anywhere else it is installed from the repository, since there is no PyPI release.
     monkeypatch.setattr(errors, "_in_checkout", lambda: False)
     assert errors.install_hint("otio") == (

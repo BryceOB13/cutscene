@@ -65,18 +65,18 @@ def _in_checkout() -> bool:
 def install_hint(extra: str) -> str:
     """The command that adds one of cutscene's optional extras to this install.
 
-    In a clone that is ``uv sync``, kept inexact so that extras installed
-    earlier stay. Anywhere else it is a pip install from the repository.
+    In a clone that is ``uv sync`` run in the clone, kept inexact so that
+    extras installed earlier stay. Anywhere else it is a pip install from the repository.
     """
     if _in_checkout():
-        return f"uv sync --inexact --extra {extra}"
+        return f"in the cutscene clone: uv sync --inexact --extra {extra}"
     return f"pip install 'cutscene[{extra}] @ git+{REPOSITORY_URL}'"
 
 
 def reinstall_hint() -> str:
     """The command that puts back a file or module the installed package should hold."""
     if _in_checkout():
-        return "uv sync --reinstall-package cutscene"
+        return "in the cutscene clone: uv sync --reinstall-package cutscene"
     return f"pip install --force-reinstall 'cutscene @ git+{REPOSITORY_URL}'"
 
 

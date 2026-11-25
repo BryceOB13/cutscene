@@ -101,7 +101,7 @@ def test_a_target_whose_extra_is_missing_is_unavailable(
     tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "opentimelineio", None)
-    assert "cutscene[otio]" in available_targets()["otio"]
+    assert "--extra otio" in available_targets()["otio"]
     envelope = call_tool(
         "export",
         {
@@ -112,7 +112,7 @@ def test_a_target_whose_extra_is_missing_is_unavailable(
         tool_ctx,
     )
     assert envelope.status == "unavailable", envelope
-    assert envelope.error is not None and "cutscene[otio]" in (envelope.error.fix or "")
+    assert envelope.error is not None and "--extra otio" in (envelope.error.fix or "")
     assert envelope.exit_code() == 4
 
 

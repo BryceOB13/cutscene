@@ -466,7 +466,7 @@ def test_heic_and_raw_without_decoders_are_unavailable(
     monkeypatch.setitem(sys.modules, "pillow_heif", None)
     with pytest.raises(Unavailable) as caught:
         open_image(heic)
-    assert caught.value.feature == "heif" and "cutscene[photo]" in (caught.value.fix or "")
+    assert caught.value.feature == "heif" and "--extra photo" in (caught.value.fix or "")
     raw = tmp_path / "a.arw"
     raw.write_bytes(b"\0" * 64)
     monkeypatch.setitem(sys.modules, "rawpy", None)

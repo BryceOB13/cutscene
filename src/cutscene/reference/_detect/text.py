@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
@@ -113,8 +114,9 @@ def find_vision_helper(config: Config) -> tuple[Path | None, str]:
     binary = config.cache_path("reference", f"vision{key}")
     if binary.is_file() and os.access(binary, os.X_OK):
         return binary, ""
-    work = binary.with_suffix(".build")
-    work.mkdir(parents=True, exist_ok=True)
+    # A folder of this call's own: two analyses that start together on a fresh cache each
+    # build the helper, and neither may delete the other's sources or move its binary.
+    work = Path(tempfile.mkdtemp(prefix=f"{binary.name}-", suffix=".build", dir=binary.parent))
     src_path = work / "vision_ocr.swift"
     src_path.write_bytes(code)
     tmp_bin = work / "vision_ocr"
