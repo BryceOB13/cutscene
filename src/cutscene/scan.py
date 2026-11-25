@@ -69,8 +69,20 @@ _ALLOW = "scan: allow"
 _GENERATED = frozenset({"uv.lock", "package-lock.json"})
 _PUBLIC_PACKS = ("packs/example-studio/", "packs/README.md", "packs/.gitkeep")
 
+# The folder names are joined here so this file holds no literal private path,
+# which would match its own rule.
+_MAC_HOME, _MAC_DISKS, _LINUX_HOME = "Users", "Volumes", "home"
 _PRIVATE_PATH = re.compile(
-    r"(?:/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]|/home/[a-z_][a-z0-9_-]*/|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+)"
+    "(?:"
+    + "|".join(
+        (
+            rf"/{_MAC_HOME}/[A-Za-z0-9._-]+/",
+            rf"/{_MAC_DISKS}/[A-Za-z0-9._-]",
+            rf"/{_LINUX_HOME}/[a-z_][a-z0-9_-]*/",
+            rf"[A-Za-z]:\\+{_MAC_HOME}\\+[A-Za-z0-9._-]+",
+        )
+    )
+    + ")"
 )
 _EMAIL = re.compile(
     r"(?<![A-Za-z0-9._%+/-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"

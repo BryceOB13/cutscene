@@ -17,7 +17,7 @@ Layout of a work root (it must sit outside any repository)::
     <work root>/runs/<run id>/     the run folder the agent starts in
     <work root>/logs/<run id>/     transcript.jsonl, stderr.txt, record.json, the harness's render and checks
 
-The token budget (TOKEN_EFFICIENCY.md section 2.12). Before each run the runner
+The token budget (docs/benchmark.md). Before each run the runner
 prints M9's estimate (tokens by type as a labeled range with its run count,
 then dollars, then minutes) against the budget. When the top of the range is
 over the budget it asks on a terminal, and otherwise refuses with
@@ -508,6 +508,11 @@ def _loadavg() -> float | None:
         return round(os.getloadavg()[0], 2)
     except OSError:
         return None
+
+
+def _on_mounted_volume(path: Path) -> bool:
+    """True when ``path`` sits on a disk macOS mounted beside the startup disk."""
+    return Path(path).parts[1:2] == ("Volumes",)
 
 
 def _machine() -> str:
@@ -1533,7 +1538,7 @@ def run_one(
             concurrent_runs=concurrent,
             load_avg_1m_start=load_start,
             load_avg_1m=samples,
-            disk="external" if str(run_dir).startswith("/Volumes/") else "internal",
+            disk="external" if _on_mounted_volume(run_dir) else "internal",
         ).model_dump(),
         "capabilities": capabilities,
         "tools_enabled": handoff.tools,
