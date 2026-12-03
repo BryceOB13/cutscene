@@ -3,7 +3,7 @@
 
 **Video editing for Claude Code, Codex and any MCP client.**
 
-[Quickstart](#quickstart) · [Use it from your agent](#use-it-from-your-agent) · [Gallery](#gallery) · [Measured](#measured-on-real-footage) · [Cost](#what-an-edit-costs) · [Exports](#exports) · [Limits](#limits) · [Docs](docs/README.md)
+[Quickstart](#quickstart) · [Use it from your agent](#use-it-from-your-agent) · [Talk](https://youtu.be/tV86svTVzSg) · [Demo edits](#demo-edits) · [Measured](#measured-on-real-footage) · [Cost](#what-an-edit-costs) · [Exports](#exports) · [Limits](#limits) · [Docs](docs/README.md)
 
 [![CI](https://github.com/BryceOB13/cutscene/actions/workflows/ci.yml/badge.svg)](https://github.com/BryceOB13/cutscene/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -13,11 +13,11 @@
 [![MCP tools: 9 core, 12 in all](https://img.shields.io/badge/MCP%20tools-9%20core%2C%2012%20in%20all-blue)](#mcp-server-and-tools)
 
 <p align="center">
-  <img src="docs/assets/hero.gif" width="740"
-       alt="Left: a contact sheet of fifteen labeled frames from seven studio clips and eight photos of people in printed sweatshirts and tees. Right: a seven-second vertical reel cut from six of them, one look every two beats, ending on a text card.">
+  <a href="https://youtu.be/tV86svTVzSg"><img src="https://img.youtube.com/vi/tV86svTVzSg/maxresdefault.jpg" width="720"
+       alt="Bryce Bailey presenting Edit With Agents at Gen AI DC: editing real footage with Claude Code, Codex and FFmpeg."></a>
 </p>
 <p align="center"><sub>
-An agent looked at the contact sheet on the left and wrote <a href="docs/assets/hero_edl.json">the edit list</a> that cutscene rendered on the right: GPT-6 Astra in Codex CLI, $2.21 at list price, 2.7 minutes, 10 tool calls, every check passed. <a href="docs/assets/agent_runs.json">The full record</a>.
+<b><a href="https://youtu.be/tV86svTVzSg">Watch the talk: Edit With Agents, Gen AI DC, Dec 1, 2026</a></b>. How cutscene came out of editing real shoots with agents, six models on the same editing jobs and what each one cost. The video itself was edited with cutscene. Nothing in it is generated.
 </sub></p>
 
 cutscene is an open-source, non-generative video and photo editor for coding agents. Your agent writes the edit as a JSON file, an edit decision list. cutscene checks that file before anything renders, renders it from your own footage with FFmpeg, measures the finished video, and reports what the edit cost in tokens, dollars and minutes.
@@ -129,28 +129,31 @@ The nine core tools are 1,692 tokens as a client receives them, and 2,560 with o
 - **Checks run on the files.** 30 checks, from loudness and true peak to caption sync and logo persistence, plus 14 for photo posts ([docs/checks.md](docs/checks.md)).
 - **Cost is counted per edit.** Tokens by type, list-price dollars and minutes, read from Claude Code and Codex transcripts at a dated price snapshot in [prices/](prices/).
 
-## Gallery
+## Demo edits
+
+Two renders straight from cutscene, shown at their full 30 frames a second. Each one's MP4, with sound, is linked under it.
 
 <table>
 <tr>
-<td align="center"><img src="docs/assets/gallery_lineup.gif" width="216" alt="A vertical reel that cuts on the beat between six shots of people in printed sweatshirts and tees in a white studio, with a short caption on each shot and a text card at the end."></td>
-<td align="center"><img src="docs/assets/gallery_ramp.gif" width="216" alt="A vertical reel in which studio shots slow down and speed up, each change landing on the beat, ending on a text card."></td>
-<td align="center"><img src="docs/assets/gallery_grade.gif" width="420" alt="One wide shot split down the middle: the left half is flat grey camera log, the right half is the same frames graded, with a label on each half."></td>
+<td align="center" valign="top"><img src="docs/assets/grade_match.webp" width="540" alt="One wide shot of a person in a printed sweatshirt in a white studio, split down the middle: the left half is flat grey camera log, the right half is the same moving frames graded, with a label on each half."></td>
+<td align="center" valign="top"><img src="docs/assets/lineup_reel.webp" width="216" alt="A vertical reel that cuts on the beat between shots of people in printed sweatshirts and tees in a white studio, including a half-speed shot, ending on a text card."></td>
 </tr>
 <tr>
-<td valign="top"><b>Beat-cut reel.</b> Seven segments on a 125 BPM beat: five clips, one of them at half speed from 59.94 fps footage, a photo and an end card, with captions and a logo. 6 of 6 cuts on the beat, 18 of 18 hard checks. <a href="examples/demo/lineup_reel.json">examples/demo/lineup_reel.json</a></td>
-<td valign="top"><b>Speed-ramp reel.</b> Speed curves scaled so each cut lands on the beat. Only the 59.94 fps clip goes below real time, so every slowed frame is a camera frame. 5 of 5 cuts on the beat, 18 of 18 hard checks. <a href="examples/demo/ramp_reel.json">examples/demo/ramp_reel.json</a></td>
-<td valign="top"><b>Grade before and after.</b> One render: the camera-log clip on the left, the same frames through a log-to-Rec.709 LUT on the right. 18 of 18 checks. <a href="docs/assets/grade_match/edl.json">docs/assets/grade_match/edl.json</a></td>
-</tr>
-<tr>
-<td colspan="3" align="center"><img src="docs/assets/gallery_carousel.jpg" width="820" alt="Six portrait photos in a row from one studio shoot, front and back views of printed sweatshirts, all cropped to the same shape and graded alike."></td>
-</tr>
-<tr>
-<td colspan="3"><b>Photo carousel.</b> Six photos cropped to 4:5 at 1080x1350 under one grade, with alt text and a caption in the file. 11 of 13 checks; the other two are soft. <a href="examples/demo/carousel.json">examples/demo/carousel.json</a></td>
+<td valign="top"><b>Grade before and after.</b> One render of a camera-log clip: the left half as shot, the right half through a log-to-Rec.709 LUT. <a href="docs/assets/grade_match.mp4">MP4</a> · <a href="docs/assets/grade_match/edl.json">edit list</a></td>
+<td valign="top"><b>Beat-cut reel.</b> Five clips cut on a 125 BPM beat, one at half speed from 59.94 fps footage. <a href="docs/assets/lineup_reel.mp4">MP4</a> · <a href="examples/demo/lineup_reel.json">edit list</a></td>
 </tr>
 </table>
 
-`cutscene demo` renders the two reels. The GIFs are silent; render the edit lists to hear the cuts land. How every picture on this page was made, command by command: [docs/assets/README.md](docs/assets/README.md). The sample media has its own license: [LICENSE-MEDIA.md](LICENSE-MEDIA.md).
+`cutscene demo` renders the reels from the sample media. Every edit list:
+
+| Edit list | What it shows | Hard checks |
+|---|---|---|
+| [examples/demo/lineup_reel.json](examples/demo/lineup_reel.json) | **Beat-cut reel.** Seven segments on a 125 BPM beat: five clips, one of them at half speed from 59.94 fps footage, a photo and an end card, with captions and a logo. 6 of 6 cuts on the beat. | 18 of 18 |
+| [examples/demo/ramp_reel.json](examples/demo/ramp_reel.json) | **Speed-ramp reel.** Speed curves scaled so each cut lands on the beat. Only the 59.94 fps clip goes below real time, so every slowed frame is a camera frame. 5 of 5 cuts on the beat. | 18 of 18 |
+| [docs/assets/grade_match/edl.json](docs/assets/grade_match/edl.json) | **Grade before and after.** One render: the camera-log clip on the left, the same frames through a log-to-Rec.709 LUT on the right. | 18 of 18 |
+| [examples/demo/carousel.json](examples/demo/carousel.json) | **Photo carousel.** Six photos cropped to 4:5 at 1080x1350 under one grade, with alt text and a caption in the file. The other two of 13 checks are soft. | 11 of 11 |
+
+The sample media has its own license: [LICENSE-MEDIA.md](LICENSE-MEDIA.md).
 
 ## Measured on real footage
 
@@ -202,7 +205,7 @@ cutscene itself spends nothing. Dollar figures are list prices times token count
   export: OpenTimelineIO, FCP 7 XML, SRT, VTT, Remotion, CapCut handoff
 ```
 
-A worked example on the hero's edit list (a crop the validator corrects, the rows of `provenance.csv`) is in [docs/edl.md](docs/edl.md#a-worked-example). The modules: [docs/architecture.md](docs/architecture.md). Why it is built this way: [docs/decisions.md](docs/decisions.md).
+A worked example on an edit list an agent wrote (a crop the validator corrects, the rows of `provenance.csv`) is in [docs/edl.md](docs/edl.md#a-worked-example). The modules: [docs/architecture.md](docs/architecture.md). Why it is built this way: [docs/decisions.md](docs/decisions.md).
 
 ## Exports
 
@@ -296,7 +299,7 @@ Add a task, an adapter or a check: [CONTRIBUTING.md](CONTRIBUTING.md) says how, 
 
 The code is MIT: [LICENSE](LICENSE).
 
-The sample media in `examples/media/` and the pictures in `examples/demo/previews/` and `docs/assets/` made from it are not MIT. They belong to Bryce Bailey and are licensed CC BY-NC-ND 4.0: [LICENSE-MEDIA.md](LICENSE-MEDIA.md). You may run the examples and edit the files on your own machine. You may not use them commercially or share edited versions.
+The sample media in `examples/media/` and `docs/assets/grade_match/divider.png` are not MIT. They belong to Bryce Bailey and are licensed CC BY-NC-ND 4.0: [LICENSE-MEDIA.md](LICENSE-MEDIA.md). You may run the examples and edit the files on your own machine. You may not use them commercially or share edited versions.
 
 ## Acknowledgments
 

@@ -31,8 +31,6 @@ The carousel is a `post/1` file, which the demo does not render; the commands fo
 
 ## Lineup reel
 
-![Frames from the lineup reel: a title over the first shot, a back view, a close detail of a printed back, a pair, a photo, the slow-motion shot and the end card](previews/lineup_reel.jpg)
-
 Five clips and one photo cut to a 125 BPM instrumental, every cut on a beat, with the example pack's look, logo and caption style. It is the edit to read first: it uses most of what `edl/1` can say about picture.
 
 What to look at in the file:
@@ -70,8 +68,6 @@ What they returned (load average near 5, so times are upper bounds):
 
 ## Ramp reel
 
-![Frames from the ramp reel: a front view, a second front view, a printed back pulled tight, a full-length back view, a photo of a back with hands behind the head, and the end card](previews/ramp_reel.jpg)
-
 Four clips with speed curves and one panned photo. Every ramp is fitted to a whole number of beats, and only the 59.94 fps clip ever plays slower than real time.
 
 What to look at in the file:
@@ -98,8 +94,6 @@ uv run cutscene check ../../out/ramp_reel --spec '{"format": "ramp"}'
 | check | 18 of 18 hard checks pass. 6 of 13 soft style targets pass, 3 cannot be measured on a reel with no captions or punch-ins, and 4 differ from the talking-head targets of the example pack (median shot length, speed changes, slow motion, dissolves). 5.0 s |
 
 ## Carousel
-
-![Six carousel slides: front view, back view, waist-up front view, front view with hands at the hips, back view with hands behind the head, and two people turned toward each other](previews/carousel.jpg)
 
 Six photos cropped to 4:5 at 1080x1350 under one grade, with alt text, a cover, a caption and a storyboard. Every crop is at least 1080 px wide, so no slide is enlarged.
 

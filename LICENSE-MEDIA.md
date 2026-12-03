@@ -2,7 +2,7 @@
 
 Copyright (c) 2026 Bryce Bailey. All rights reserved except as granted below.
 
-The media files in `examples/media/` (everything under `examples/media/clips/`, `examples/media/photos/` and `examples/media/audio/`), the preview images rendered from them in `examples/demo/previews/`, and the pictures rendered from them in `docs/assets/` (every `.gif`, `.jpg` and `.png` file there, `docs/assets/grade_match/divider.png` included) are licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International license (CC BY-NC-ND 4.0), for use with this repository's examples. Bryce Bailey is the rights holder.
+The media files in `examples/media/` (everything under `examples/media/clips/`, `examples/media/photos/` and `examples/media/audio/`) and `docs/assets/grade_match/divider.png` and the four renders beside it (`grade_match.mp4`, `grade_match.webp`, `lineup_reel.mp4`, `lineup_reel.webp`) are licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International license (CC BY-NC-ND 4.0), for use with this repository's examples. Bryce Bailey is the rights holder.
 
 Full license text: https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode
 

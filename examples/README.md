@@ -12,11 +12,11 @@ Every file here is complete: an edit an agent could have written, with a `reason
 
 ## The demo edits
 
-| | Edit | Shows | Hard checks |
-|---|---|---|---|
-| <img src="demo/previews/lineup_reel.jpg" width="320" alt="Frames from the lineup reel"> | [`demo/lineup_reel.json`](demo/lineup_reel.json) | Cuts on the beat, 9:16 crops of 16:9 clips, crop keyframes, a punch-in, a photo push-in, half speed from 59.94 fps, a LUT look, a dissolve and a dip, a logo, a beat-anchored title, captions, a sound effect on a cut | 18 of 18 |
-| <img src="demo/previews/ramp_reel.jpg" width="320" alt="Frames from the ramp reel"> | [`demo/ramp_reel.json`](demo/ramp_reel.json) | Speed curves fitted to whole beats, slow motion only from 59.94 fps footage, a pan across a photo, music started at bar 9 | 18 of 18 |
-| <img src="demo/previews/carousel.jpg" width="320" alt="Six carousel slides"> | [`demo/carousel.json`](demo/carousel.json) | Six 4:5 slides at 1080x1350, one grade, alt text, a cover, a caption and a storyboard | 11 of 11 |
+| Edit | Shows | Hard checks |
+|---|---|---|
+| [`demo/lineup_reel.json`](demo/lineup_reel.json) | Cuts on the beat, 9:16 crops of 16:9 clips, crop keyframes, a punch-in, a photo push-in, half speed from 59.94 fps, a LUT look, a dissolve and a dip, a logo, a beat-anchored title, captions, a sound effect on a cut | 18 of 18 |
+| [`demo/ramp_reel.json`](demo/ramp_reel.json) | Speed curves fitted to whole beats, slow motion only from 59.94 fps footage, a pan across a photo, music started at bar 9 | 18 of 18 |
+| [`demo/carousel.json`](demo/carousel.json) | Six 4:5 slides at 1080x1350, one grade, alt text, a cover, a caption and a storyboard | 11 of 11 |
 
 Run the two reels, their checks and three exports in one command, with no API key:
 
